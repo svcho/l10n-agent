@@ -6,7 +6,7 @@
 
 - **lints** Swift code for text that reaches the UI without being localized, and String Catalogs (`.xcstrings`) for missing, stale and broken translations
 - **fixes** code automatically: adds semantic keys with translator comments to the catalog and rewrites the code to use them (Xcode 26+ generated symbols such as `Text(.settingsTitle)`, or `String(localized:defaultValue:comment:)`)
-- **translates** missing strings with a **local LLM** (Ollama, LM Studio or any OpenAI-compatible server on your machine), including plural forms, and protects format specifiers
+- **translates** missing strings with a **local LLM** (Ollama, LM Studio or any OpenAI-compatible server on your machine, or Apple's on-device model on macOS 26+), including plural forms, and protects format specifiers
 - plugs into **Xcode** (inline warnings from a build phase), **CI** (SARIF), and **coding agents** (an MCP server and a Claude Code skill)
 
 The String Catalog is the single source of truth. There is no separate JSON store to keep in sync, and git provides history and rollback.
@@ -15,7 +15,7 @@ The String Catalog is the single source of truth. There is no separate JSON stor
 
 - macOS 14+ with Xcode 15+ (Xcode 26+ for generated symbols)
 - Swift 6 toolchain (ships with Xcode)
-- For `translate`: [Ollama](https://ollama.com) or another local OpenAI-compatible server with a model installed (for example `ollama pull qwen3`)
+- For `translate`: [Ollama](https://ollama.com) or another local OpenAI-compatible server with a model installed (for example `ollama pull qwen3`), or, with no setup, Apple's on-device model on macOS 26+ with Apple Intelligence turned on (`provider: apple`)
 
 ## Install
 
@@ -33,7 +33,7 @@ From your app repository (the folder with the `.xcodeproj` or `Package.swift`):
 
 ```bash
 l10n-agent migrate --apply    # only for legacy .lproj/*.strings: converts them to String Catalogs
-l10n-agent init               # writes .l10n-agent.yml, detects locales, the key scheme and a local model
+l10n-agent init               # writes .l10n-agent.yml, detects locales, the key scheme and a local model (Ollama, else Apple's on-device model)
 l10n-agent doctor             # checks Xcode, catalogs, locales and the translator
 l10n-agent lint               # what is not localized or not translated
 l10n-agent fix                # preview code + catalog fixes
@@ -164,22 +164,24 @@ Rule severities can be changed or turned off in `.l10n-agent.yml` under `rules:`
 
 ```yaml
 translator:
-  provider: ollama            # or: openai (LM Studio, llama.cpp server, vLLM)
+  provider: ollama            # or: openai (LM Studio, llama.cpp server, vLLM), apple (on-device, macOS 26+)
   baseURL: http://localhost:11434
   model: qwen3                # any installed local model
   batchSize: 20
   maxRetries: 2
+  timeoutSeconds: 600         # per HTTP request; no effect for provider apple
   allowRemote: false
   instructions:               # style guide for the model, by locale ("*" for all); not checked by lint
     de: "Use informal du. Say Konto/Konten, never Account."
 ```
 
 - Strings are sent in batches with their key and comment as context, plus your glossary and `instructions`.
-- Format specifiers are replaced by tokens (`⟦1⟧`, `⟦@files⟧`) before sending and restored afterwards. If the model reorders arguments, positional specifiers (`%2$lld … %1$@`) are written. Positional named substitutions such as `%2$#@COUNT@` are masked as `⟦@COUNT⟧` (distinct spellings of the same name get numbered tokens such as `⟦@COUNT#2⟧`) and restored with their original spelling, including the explicit index. Answers that drop, add or retype a placeholder are rejected and retried with feedback.
+- Format specifiers are replaced by tokens (`⟦1⟧`, `⟦@files⟧`) before sending and restored afterwards. If the model reorders arguments, positional specifiers (`%2$lld … %1$@`) are written. Positional named substitutions such as `%2$#@COUNT@` are masked as `⟦@COUNT⟧` (distinct spellings of the same name get numbered tokens such as `⟦@COUNT#2⟧`) and restored with their original spelling, including the explicit index. Answers that drop, add or retype a placeholder are rejected and retried with feedback. Translations without letters (`110`, `❤️`, `→`, `%@`) are valid; only a copied `...` from the reply format is rejected (unless the source is itself an ellipsis), and values you set yourself never get that check.
 - Plural keys get exactly the CLDR categories of the target language (`one/few/many/other` for Polish, `other` for Japanese, `one/two/few/many/other` for Maltese). A language missing from the built-in table is never guessed: its plural keys are reported until you list its categories under `pluralCategories`. `%#@name@` substitutions keep their `argNum` and `formatSpecifier`.
-- Each request numbers its items 1…n, and retries go one item at a time. Answers that look shifted between items (different sources, identical translations) are retried individually.
+- Each request numbers its items 1…n, and retries go one item at a time. A reply that uses an id outside 1…n (`0`, negative, huge, `01`) is discarded as a whole, because its numbering may be shifted; in a batch, so is a reply with an answer that has no id. An id answered twice with different text is treated as missing. Those items are retried one at a time, and a one-item request accepts only id 1 with one consistent answer (or a single unlabeled or bare-text answer); items whose retries fail are reported as failed and the command exits non-zero. Answers that look shifted between items (different sources, identical translations) are retried individually.
 - Machine translations (`needs_review`) whose placeholders are broken are retranslated. Approved translations are never touched, not even single plural categories. They are listed under *approved skipped* when their source changed or their structure differs (for example plain text where the source is now plural).
 - Progress is written after each batch, so an interrupted run just continues where it stopped the next time.
+- **Apple's on-device model** (`provider: apple`): on macOS 26+ with Apple Intelligence turned on, `translator: { provider: apple }` is enough: no server, `baseURL` or `model`, and strings never leave the Mac (FoundationModels runs in-process). `batchSize` defaults to 8 because the model's context window is small (about 4K tokens); lower it if a run reports the context window was exceeded. Each request starts a fresh session. `timeoutSeconds` has no effect (the model runs in-process; FoundationModels has no request timeout). The model is much smaller than typical Ollama models and supports fewer languages: in our runs it sometimes left strings in English or missed plural forms, so review its output closely (everything is written as `needs_review`). Before translating, each target locale (and the source language) is checked with `SystemLanguageModel.supportsLocale`: a locale it does not support (for example Swahili) is skipped with a warning naming it (reported before any request, so it appears even when another locale aborts the run), its strings are listed as failed, and its catalog values and fingerprints are left exactly as they were (approved values included), while supported locales still translate. `--dry-run` and `doctor` list the locales a real run would skip. `init` picks it when no local Ollama model is installed, and `doctor` reports why it is unavailable (Mac not eligible, Apple Intelligence turned off, model still downloading, or macOS older than 26).
 - **Local only by default.** Non-localhost endpoints and Ollama `:cloud` models are refused. Remote use needs both `allowRemote: true` in the config **and** `L10N_AGENT_ALLOW_REMOTE=1` in your environment, so a cloned repository cannot send your strings elsewhere on its own. For OpenAI-compatible servers that need a key, set `L10N_AGENT_API_KEY`.
 - Small models work for checking the pipeline: the test runs used `translategemma` (4B) and `qwen3.8:27b`. A 4B model may fail to return plural forms. Those keys are reported as failed and left untouched, so you can rerun with a larger model or translate them in Xcode.
 

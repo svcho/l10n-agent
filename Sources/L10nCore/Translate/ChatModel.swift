@@ -9,6 +9,14 @@ public protocol ChatModel: Sendable {
     /// Human-readable model identifier recorded in reports.
     var name: String { get }
     func complete(system: String, user: String) async throws -> String
+    /// Why this model cannot translate from `source` into `target` (both locale
+    /// identifiers), or nil when it can or cannot tell. Checked once per target locale
+    /// before anything is sent; an unsupported locale is reported and nothing is written for it.
+    func unsupportedLanguageReason(source: String, target: String) -> String?
+}
+
+extension ChatModel {
+    public func unsupportedLanguageReason(source: String, target: String) -> String? { nil }
 }
 
 /// Test double: answers from a closure.
@@ -170,8 +178,9 @@ public struct OpenAICompatibleChatModel: ChatModel {
 
 public enum ChatModelFactory {
     /// Whether strings sent to this translator leave the machine: a non-localhost endpoint
-    /// or an Ollama cloud model.
+    /// or an Ollama cloud model. The Apple provider runs on-device and never is.
     public static func isRemote(_ config: TranslatorConfig, model: String) async -> Bool {
+        if config.provider == .apple { return false }
         guard let baseURL = URL(string: config.baseURL), HTTP.isLocal(baseURL) else { return true }
         if OllamaChatModel.isCloudName(model) { return true }
         guard config.provider == .ollama, let installed = try? await OllamaChatModel.installedModels(baseURL: baseURL) else { return false }
@@ -180,6 +189,8 @@ public enum ChatModelFactory {
 
     /// Builds the configured backend, refusing remote endpoints and cloud models unless allowed.
     public static func make(_ config: TranslatorConfig, modelOverride: String? = nil) async throws -> ChatModel {
+        // In-process model: baseURL and allowRemote do not apply.
+        if config.provider == .apple { return try makeApple(config, modelOverride: modelOverride) }
         guard let baseURL = URL(string: config.baseURL), baseURL.scheme != nil else {
             throw L10nError.config("translator.baseURL is not a valid URL: \(config.baseURL)")
         }
@@ -221,6 +232,15 @@ public enum ChatModelFactory {
                 model = first
             }
             return OpenAICompatibleChatModel(baseURL: baseURL, model: model, temperature: config.temperature, timeout: config.timeoutSeconds)
+        case .apple:
+            return try makeApple(config, modelOverride: modelOverride)
         }
+    }
+
+    static func makeApple(_ config: TranslatorConfig, modelOverride: String?, availability: AppleFoundationAvailability = AppleFoundationChatModel.currentAvailability()) throws -> ChatModel {
+        if let requested = modelOverride ?? config.model, requested != AppleFoundationChatModel.modelName {
+            throw L10nError.config("provider apple has a single on-device model (\(AppleFoundationChatModel.modelName)); remove translator.model / --model \(requested), or choose provider ollama or openai.")
+        }
+        return try AppleFoundationChatModel(temperature: config.temperature, availability: availability)
     }
 }

@@ -101,7 +101,7 @@ public struct L10nMCPServer: Sendable {
         ),
         Tool(
             name: "l10n_translate",
-            description: "Translate missing and stale strings with the configured local LLM (Ollama/LM Studio). Writes state needs_review; never touches approved translations. Use dry_run to see the work list first. Can take minutes.",
+            description: "Translate missing and stale strings with the configured local model (translator.provider: ollama, openai for LM Studio/llama.cpp/vLLM, or apple for Apple's on-device FoundationModels model on macOS 26+). Target locales the model does not support are reported and skipped. Writes state needs_review; never touches approved translations. Use dry_run to see the work list first. Can take minutes.",
             inputSchema: schema([
                 "locales": stringArray,
                 "keys": stringArray,
@@ -246,7 +246,10 @@ public struct L10nMCPServer: Sendable {
                 let input = try decode(TranslateInput.self, arguments)
                 let dryRun = input.dry_run ?? false
                 let model = dryRun ? nil : try await ChatModelFactory.make(project.config.translator)
-                let report = try await TranslationEngine(project: project).run(TranslateOptions(locales: input.locales, keys: input.keys, dryRun: dryRun), model: model)
+                var report = try await TranslationEngine(project: project).run(TranslateOptions(locales: input.locales, keys: input.keys, dryRun: dryRun), model: model)
+                if dryRun, report.planned > 0 {
+                    report.warnings += await TranslationEngine.dryRunWarnings(project.config.translator, sourceLanguage: project.sourceLanguage, locales: (report.units ?? []).map(\.locale))
+                }
                 return success(report)
             case "l10n_set_translations":
                 let input = try decode(SetTranslationsInput.self, arguments)

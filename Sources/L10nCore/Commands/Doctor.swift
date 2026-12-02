@@ -52,6 +52,9 @@ public enum DoctorCommand {
             let model = try await ChatModelFactory.make(config)
             let remote = await ChatModelFactory.isRemote(config, model: model.name)
             checks.append(DoctorCheck(name: "translator", status: .ok, detail: translatorDetail(config, model: model.name, remote: remote)))
+            if let detail = languageSupportDetail(model, sourceLanguage: project.sourceLanguage, locales: locales) {
+                checks.append(DoctorCheck(name: "translator-languages", status: .warning, detail: detail))
+            }
         } catch {
             checks.append(DoctorCheck(name: "translator", status: .warning, detail: "\(error) (lint and fix still work; translate needs a local model)"))
         }
@@ -68,7 +71,17 @@ public enum DoctorCommand {
         return "\(scanned) Swift file(s) scanned\(skipped > 0 ? " (\(skipped) test or generated file(s) skipped)" : "")"
     }
 
+    /// Target locales the translator reports it cannot handle (`translate` skips them).
+    static func languageSupportDetail(_ model: ChatModel, sourceLanguage: String, locales: [String]) -> String? {
+        let reasons = locales.compactMap { model.unsupportedLanguageReason(source: sourceLanguage, target: $0) }
+        guard !reasons.isEmpty else { return nil }
+        return "translate will skip these locales and write nothing for them: " + reasons.joined(separator: " ")
+    }
+
     static func translatorDetail(_ config: TranslatorConfig, model: String, remote: Bool) -> String {
+        if config.provider == .apple {
+            return "apple (on-device FoundationModels), model \(model), local only"
+        }
         let where_ = remote
             ? "runs remotely (allowed by translator.allowRemote and L10N_AGENT_ALLOW_REMOTE=1; strings leave this machine)"
             : "local only"

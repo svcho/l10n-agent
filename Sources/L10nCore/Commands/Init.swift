@@ -11,6 +11,11 @@ public enum InitCommand {
     /// Writes `.l10n-agent.yml` with detected settings and records fingerprints for the
     /// existing translations so later source edits are detected.
     public static func run(root: URL, model: String? = nil, force: Bool = false, allowRemote: Bool = false) async throws -> InitResult {
+        try await run(root: root, model: model, force: force, allowRemote: allowRemote, appleAvailable: { AppleFoundationChatModel.isAvailableOnThisMachine })
+    }
+
+    /// `appleAvailable` is a test seam for the on-device model check.
+    static func run(root: URL, model: String?, force: Bool, allowRemote: Bool, appleAvailable: () -> Bool) async throws -> InitResult {
         let project = try Project.discover(root: root)
         let configURL = project.root.appendingPathComponent(L10nConfig.fileName)
         var notes: [String] = []
@@ -27,6 +32,9 @@ public enum InitCommand {
             detectedModel = installed.first { !$0.isRemote }?.name
         }
 
+        // Without a local Ollama model, Apple's on-device model needs no setup at all.
+        let provider: TranslatorConfig.Provider = needsConfig && detectedModel == nil && appleAvailable() ? .apple : .ollama
+
         var remoteModel = false
         if needsConfig, let detectedModel {
             remoteModel = await ChatModelFactory.isRemote(project.config.translator, model: detectedModel)
@@ -40,6 +48,7 @@ public enum InitCommand {
                     sourceLanguage: project.sourceLanguage,
                     locales: locales,
                     catalog: unambiguousCatalog(project).map(project.relativePath),
+                    provider: provider,
                     model: detectedModel,
                     allowRemote: allowRemote,
                     keys: keyPolicy
@@ -56,7 +65,9 @@ public enum InitCommand {
                 if locales.isEmpty {
                     notes.append("No target locales detected. Add languages in Xcode (Project > Info > Localizations) or list them under `locales:`.")
                 }
-                if detectedModel == nil {
+                if provider == .apple {
+                    notes.append("No local Ollama model found; configured Apple's on-device model (translator.provider: apple, batchSize \(TranslatorConfig.defaultBatchSize(for: .apple))). For higher quality, install a larger local model (e.g. `ollama pull qwen3`) and switch to provider: ollama.")
+                } else if detectedModel == nil {
                     notes.append("No local Ollama model found. Install one (e.g. `ollama pull qwen3`) and set translator.model.")
                 }
             } else {
@@ -99,9 +110,24 @@ public enum InitCommand {
         return policy
     }
 
-    static func configTemplate(sourceLanguage: String, locales: [String], catalog: String?, model: String?, allowRemote: Bool = false, keys: KeyPolicy = KeyPolicy()) -> String {
+    static func configTemplate(sourceLanguage: String, locales: [String], catalog: String?, provider: TranslatorConfig.Provider = .ollama, model: String?, allowRemote: Bool = false, keys: KeyPolicy = KeyPolicy()) -> String {
         func yamlList(_ values: [String]) -> String {
             values.isEmpty ? "[]" : "[" + values.map { "\"\($0)\"" }.joined(separator: ", ") + "]"
+        }
+        let translator: String
+        if provider == .apple {
+            translator = """
+              provider: apple            # ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device, macOS 26+)
+              # baseURL, model and timeoutSeconds are not used by apple
+              batchSize: \(TranslatorConfig.defaultBatchSize(for: .apple))               # small context window on the on-device model
+            """
+        } else {
+            translator = """
+              provider: ollama           # ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device, macOS 26+)
+              baseURL: http://localhost:11434
+              \(model.map { "model: \"\($0)\"" } ?? "# model: qwen3")
+              batchSize: \(TranslatorConfig.defaultBatchSize(for: .ollama))
+            """
         }
         return """
         # l10n-agent configuration. All keys are optional.
@@ -124,10 +150,7 @@ public enum InitCommand {
         rules: {}                    # e.g. { L10N105: off, L10N101: error }
         glossary: {}                 # e.g. { "Acme Cloud": { de: "Acme Cloud" }, account: { de: [Konto, Konten] } }
         translator:
-          provider: ollama           # ollama | openai (LM Studio, llama.cpp, vLLM)
-          baseURL: http://localhost:11434
-          \(model.map { "model: \"\($0)\"" } ?? "# model: qwen3")
-          batchSize: 20
+        \(translator)
           allowRemote: \(allowRemote)          # remote endpoints and :cloud models also need L10N_AGENT_ALLOW_REMOTE=1
           instructions: {}           # style guide for the model, e.g. { de: "Use informal du." }
 

@@ -114,7 +114,7 @@ public struct LLMKeyNamer {
         return String(decoding: data, as: UTF8.self)
     }
 
-    struct Suggestion {
+    struct Suggestion: Equatable {
         var key: String?
         var comment: String?
     }
@@ -129,10 +129,15 @@ public struct LLMKeyNamer {
               case .array(let list)? = value["keys"] ?? value["items"]
         else { return [:] }
         var result: [String: Suggestion] = [:]
+        var conflicting: Set<String> = []
         for element in list {
             guard let id = element["id"]?.stringValue else { continue }
-            result[id] = Suggestion(key: element["key"]?.stringValue, comment: element["comment"]?.stringValue)
+            let suggestion = Suggestion(key: element["key"]?.stringValue, comment: element["comment"]?.stringValue)
+            // An id answered twice differently is ambiguous: keep the deterministic key.
+            if let previous = result[id], previous != suggestion { conflicting.insert(id) }
+            result[id] = suggestion
         }
+        for id in conflicting { result[id] = nil }
         return result
     }
 }
