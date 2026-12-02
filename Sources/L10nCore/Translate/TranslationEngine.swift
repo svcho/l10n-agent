@@ -130,6 +130,9 @@ public final class TranslationEngine: @unchecked Sendable {
         var order: [String]
         var fingerprints: FingerprintStore
         var locales: [String]
+        /// Locales the translator cannot handle: their catalog values and fingerprints are
+        /// never changed (no baseline adoption, no pruning, no writes).
+        var untouchedLocales: Set<String> = []
     }
 
     func load(_ options: TranslateOptions) throws -> Loaded {
@@ -263,7 +266,7 @@ public final class TranslationEngine: @unchecked Sendable {
                     for note in approvedNotes.sorted() {
                         staleApproved.append(TranslationIssue(catalog: path, key: key, locale: locale, reason: note))
                     }
-                    if adoptBaselines, complete, !isStale, recorded == nil, target != nil {
+                    if adoptBaselines, complete, !isStale, recorded == nil, target != nil, !loaded.untouchedLocales.contains(locale) {
                         // Existing translations made before the tool tracked them: adopt the current source.
                         loaded.fingerprints.set(catalog: path, key: key, locale: locale, fingerprint: fingerprint)
                     }
@@ -384,32 +387,37 @@ public final class TranslationEngine: @unchecked Sendable {
 
     private func runLocked(_ options: TranslateOptions, model: ChatModel) async throws -> TranslateReport {
         var loaded = try load(options)
+        // Resolved before planning: an unsupported locale gets no request, no catalog write and
+        // no fingerprint change (not even baseline adoption for approved values), and is
+        // reported before any request can abort the run.
+        let unsupportedLocales = Dictionary(uniqueKeysWithValues: loaded.locales.compactMap { locale in
+            model.unsupportedLanguageReason(source: project.sourceLanguage, target: locale).map { (locale, $0) }
+        })
+        loaded.untouchedLocales = Set(unsupportedLocales.keys)
         let planned = plan(&loaded, options: options, adoptBaselines: true)
         var report = TranslateReport(model: model.name, dryRun: false, planned: planned.units.count, translated: 0, perLocale: [:], failed: planned.unsupported, approvedSkipped: planned.staleApproved, warnings: [], units: nil, aborted: nil)
+        for (locale, reason) in unsupportedLocales.sorted(by: { $0.key < $1.key }) {
+            let units = planned.units.filter { $0.locale == locale }
+            report.warnings.append("\(LanguageNames.displayName(locale)) (\(locale)): skipped \(units.count) string(s); nothing was written for it. \(reason)")
+            progress?("Skipping \(LanguageNames.displayName(locale)) (\(locale)): \(units.count) string(s); \(model.name) does not support it")
+            for unit in units {
+                report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "\(LanguageNames.displayName(locale)) (\(locale)) is not supported by \(model.name); nothing was written"))
+            }
+        }
         try saveTouched(&loaded, catalogs: [])
 
         let batchSize = max(1, options.batchSize ?? project.config.translator.batchSize)
-        let byLocale = Dictionary(grouping: planned.units, by: \.locale)
+        let translatable = planned.units.filter { unsupportedLocales[$0.locale] == nil }
+        let byLocale = Dictionary(grouping: translatable, by: \.locale)
         // Units still outstanding per key and locale; a fingerprint is recorded once all succeed.
-        var outstanding = Dictionary(grouping: planned.units, by: { GroupKey($0.catalog, $0.key, $0.locale) }).mapValues { Set($0.map(\.id)) }
+        var outstanding = Dictionary(grouping: translatable, by: { GroupKey($0.catalog, $0.key, $0.locale) }).mapValues { Set($0.map(\.id)) }
         // Keys with approved translations that still need a human keep their old fingerprint.
         var failedGroups: Set<GroupKey> = Set((planned.staleApproved + planned.unsupported).map { GroupKey($0.catalog, $0.key, $0.locale) })
         var done = 0
 
         outer: for locale in byLocale.keys.sorted() {
-            // Checked before anything is sent: an unsupported locale gets no request and no writes.
-            if let reason = model.unsupportedLanguageReason(source: project.sourceLanguage, target: locale) {
-                let units = byLocale[locale]!
-                report.warnings.append("\(LanguageNames.displayName(locale)) (\(locale)): skipped \(units.count) string(s); nothing was written for it. \(reason)")
-                for unit in units {
-                    report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "\(LanguageNames.displayName(locale)) (\(locale)) is not supported by \(model.name); nothing was written"))
-                    failedGroups.insert(GroupKey(unit.catalog, unit.key, unit.locale))
-                }
-                done += units.count
-                continue
-            }
             for batch in Self.batches(byLocale[locale]!, size: batchSize) {
-                progress?("Translating \(LanguageNames.displayName(locale)) (\(locale)): \(done + 1)-\(done + batch.count) of \(planned.units.count)")
+                progress?("Translating \(LanguageNames.displayName(locale)) (\(locale)): \(done + 1)-\(done + batch.count) of \(translatable.count)")
                 let outcome: BatchOutcome
                 do {
                     outcome = try await translate(batch, locale: locale, model: model)
@@ -431,7 +439,7 @@ public final class TranslationEngine: @unchecked Sendable {
                     report.perLocale[locale, default: 0] += 1
                     let group = GroupKey(unit.catalog, unit.key, unit.locale)
                     outstanding[group]?.remove(unit.id)
-                    if outstanding[group]?.isEmpty == true, !failedGroups.contains(group),
+                    if outstanding[group]?.isEmpty == true, !failedGroups.contains(group), !loaded.untouchedLocales.contains(unit.locale),
                        let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key) {
                         loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: unit.locale, fingerprint: FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage)))
                     }
@@ -447,8 +455,11 @@ public final class TranslationEngine: @unchecked Sendable {
     /// everything written in this call is restored, so translations never land without
     /// their fingerprints (which would make the next run retranslate them).
     func saveTouched(_ loaded: inout Loaded, catalogs: Set<String>) throws {
+        let untouched = loaded.untouchedLocales
         for (path, catalog) in loaded.catalogs {
-            loaded.fingerprints.prune(catalog: path) { key, locale in catalog.entry(key)?.localization(locale) != nil }
+            loaded.fingerprints.prune(catalog: path) { key, locale in
+                untouched.contains(locale) || catalog.entry(key)?.localization(locale) != nil
+            }
         }
         var transaction = FileTransaction()
         do {
@@ -525,11 +536,12 @@ public final class TranslationEngine: @unchecked Sendable {
                 if ProcessInfo.processInfo.environment["L10N_AGENT_DEBUG"] != nil {
                     progress?("model reply (attempt \(attempt), \(group.count) item(s)):\n\(response)")
                 }
-                let parsed = Self.parseResponse(response, expecting: group)
+                let reply = Self.parseReply(response, expecting: group)
+                let parsed = reply.results
                 var accepted: [(TranslationUnit, UnitResult)] = []
                 for (index, unit) in group.enumerated() {
                     guard let raw = parsed[String(index + 1)] else {
-                        feedback[unit.id] = parsed.isEmpty ? "The reply was not valid JSON." : "This id was missing from the reply or answered more than once."
+                        feedback[unit.id] = reply.rejection ?? (parsed.isEmpty ? "The reply was not valid JSON." : "This id was missing from the reply or answered more than once.")
                         stillPending.append(unit)
                         continue
                     }
@@ -760,9 +772,25 @@ public final class TranslationEngine: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    struct ParsedReply {
+        /// Results keyed by the request's local item id ("1"…"n").
+        var results: [String: UnitResult] = [:]
+        /// Why the whole reply was discarded (feedback for the retry), if it was.
+        var rejection: String?
+    }
+
     /// Parses a model reply into results keyed by the request's local item id ("1"…"n").
-    /// With a single expected item, any single answer (or a bare-text reply) is accepted.
     static func parseResponse(_ response: String, expecting units: [TranslationUnit] = []) -> [String: UnitResult] {
+        parseReply(response, expecting: units).results
+    }
+
+    /// Ids come from the model and are trusted only when they match the request exactly:
+    /// a reply that answers an id outside "1"…"n", or answers without an id next to other
+    /// answers, may have shifted its numbering, so none of its answers is used. An id answered
+    /// twice with different results is ambiguous and not used either; with a single expected
+    /// item that discards the reply. A single expected item also accepts one unlabeled answer
+    /// (or a bare-text reply for a plain item) when nothing else was answered.
+    static func parseReply(_ response: String, expecting units: [TranslationUnit] = []) -> ParsedReply {
         var text = response
         while let start = text.range(of: "<think>"), let end = text.range(of: "</think>", range: start.upperBound..<text.endIndex) {
             text.removeSubrange(start.lowerBound..<end.upperBound)
@@ -770,8 +798,11 @@ public final class TranslationEngine: @unchecked Sendable {
         var results: [String: UnitResult] = [:]
         var unlabeled: [UnitResult] = []
         var conflicting: Set<String> = []
+        var unknownIDs: [String] = []
+        var parsedJSON = false
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
            let value = try? JSONParser.parse(String(text[first...last])) {
+            parsedJSON = true
             let list: [JSONValue]
             if case .array(let array)? = value["translations"] {
                 list = array
@@ -786,7 +817,19 @@ public final class TranslationEngine: @unchecked Sendable {
                 switch object["id"] {
                 case .string(let value)?: id = value
                 case .number(let value)?: id = value
-                default: id = nil
+                case nil: id = nil
+                case .some: id = "(not a string)"
+                }
+                // Only "1"…"n" map to an item, checked before any arithmetic (Int.min - 1 traps).
+                let index: Int?
+                if let id {
+                    index = Int(id).flatMap { $0 >= 1 && $0 <= units.count && String($0) == id ? $0 - 1 : nil }
+                    if index == nil, !units.isEmpty {
+                        unknownIDs.append(id)
+                        continue
+                    }
+                } else {
+                    index = units.count == 1 ? 0 : nil
                 }
                 let forms = object["forms"]?.objectValue.map { forms in
                     var dictionary: [String: String] = [:]
@@ -797,9 +840,6 @@ public final class TranslationEngine: @unchecked Sendable {
                 }
                 // Small models sometimes add a "text" (often the translated comment) next to
                 // the forms of a plural item; the forms are the answer there.
-                // A single expected item accepts any id (see below). Ids come from the model:
-                // only 1…n map to an item, checked before any arithmetic (Int.min - 1 traps).
-                let index = units.count == 1 ? 0 : id.flatMap(Int.init).flatMap { $0 >= 1 && $0 <= units.count ? $0 - 1 : nil }
                 let expectsForms = index.map { units[$0].isPlural } ?? false
                 let result: UnitResult
                 if expectsForms, let forms, !forms.isEmpty {
@@ -815,22 +855,36 @@ public final class TranslationEngine: @unchecked Sendable {
                     unlabeled.append(result)
                     continue
                 }
-                // An id answered twice with different results is ambiguous: neither is used.
                 if let previous = results[id], previous != result { conflicting.insert(id) }
                 results[id] = result
             }
         }
+        if !unknownIDs.isEmpty {
+            let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
+            let expected = units.count == 1 ? "\"1\"" : "\"1\"…\"\(units.count)\""
+            return ParsedReply(rejection: "The reply used ids that were not in the request (\(shown)). Answer only ids \(expected), each exactly once.")
+        }
         for id in conflicting { results[id] = nil }
-
-        if units.count == 1, results["1"] == nil {
-            let answers = Array(results.values) + unlabeled
-            if answers.count == 1 {
-                results["1"] = answers[0]
-            } else if answers.isEmpty, units[0].sourceForms == nil {
-                let bare = Self.stripCodeFence(text).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
-                if !bare.isEmpty, !bare.hasPrefix("{"), !bare.contains("\n") {
-                    results["1"] = .text(bare)
+        if !units.isEmpty {
+            if units.count == 1 {
+                if !conflicting.isEmpty {
+                    return ParsedReply(rejection: "The reply answered id \"1\" more than once with different text. Return exactly one answer.")
                 }
+                var distinct: [UnitResult] = []
+                for answer in Array(results.values) + unlabeled where !distinct.contains(answer) { distinct.append(answer) }
+                if distinct.count > 1 {
+                    return ParsedReply(rejection: "The reply contained several different answers. Return exactly one answer for id \"1\".")
+                }
+                if let only = distinct.first {
+                    results = ["1": only]
+                } else if !parsedJSON, units[0].sourceForms == nil {
+                    let bare = Self.stripCodeFence(text).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
+                    if !bare.isEmpty, !bare.hasPrefix("{"), !bare.contains("\n") {
+                        results["1"] = .text(bare)
+                    }
+                }
+            } else if !unlabeled.isEmpty {
+                return ParsedReply(rejection: "Some answers had no id. Give every answer the id of its item.")
             }
         }
         for (index, unit) in units.enumerated() {
@@ -845,7 +899,7 @@ public final class TranslationEngine: @unchecked Sendable {
                 results[id] = .forms([category: text])
             }
         }
-        return results
+        return ParsedReply(results: results)
     }
 
     static func stripCodeFence(_ text: String) -> String {

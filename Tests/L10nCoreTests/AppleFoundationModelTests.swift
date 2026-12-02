@@ -176,6 +176,79 @@ struct AppleFoundationModelTests {
         #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "home.title", locale: "de") != nil)
     }
 
+    /// Round-2 review: an approved Swahili value gained a fingerprint (baseline adoption)
+    /// although the CLI said nothing was written. Unsupported locales are resolved before
+    /// planning; their catalog values and fingerprints stay exactly as they were.
+    @Test func unsupportedLocaleStateIsLeftUntouched() async throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de, sw]\ntranslator: { provider: apple }\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([
+                "home.title": TestSupport.manual("Home", translations: ["sw": TestSupport.unit("Nyumbani")]),
+                "home.back": TestSupport.manual("Back", translations: ["sw": TestSupport.unit("Rudi")]),
+                "home.done": TestSupport.manual("Done"),
+                "home.gone": TestSupport.manual("Gone"),
+            ]),
+        ])
+        let path = "App/Localizable.xcstrings"
+        // A stale approved value and an orphaned fingerprint (no sw localization) are kept too.
+        var seeded = try FingerprintStore.load(root: root)
+        seeded.set(catalog: path, key: "home.back", locale: "sw", fingerprint: "stale")
+        seeded.set(catalog: path, key: "home.gone", locale: "sw", fingerprint: "orphan")
+        try seeded.save()
+        let catalogURL = root.appendingPathComponent(path)
+        let before = try StringCatalog.load(catalogURL)
+        let swBefore = before.keys.map { ($0, before.entry($0)?.localization("sw")?.raw) }
+        let project = try Project.discover(root: root)
+        let calls = Calls()
+        let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: Self.echoBackend(calls: calls), localeSupport: { $0 != "sw" })
+
+        func swFingerprints() throws -> [String?] {
+            let store = try FingerprintStore.load(root: root)
+            return ["home.title", "home.back", "home.done", "home.gone"].map { store.fingerprint(catalog: path, key: $0, locale: "sw") }
+        }
+        #expect(try swFingerprints() == [nil, "stale", nil, "orphan"])
+
+        let dryRun = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: model)
+        #expect(dryRun.planned > 0)
+        #expect(try swFingerprints() == [nil, "stale", nil, "orphan"])
+
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.perLocale == ["de": 4])
+        #expect(report.warnings.first?.contains("Swahili (sw): skipped 2 string(s); nothing was written for it.") == true)
+        #expect(Set(report.failed.filter { $0.locale == "sw" }.map(\.key)) == ["home.done", "home.gone"])
+        #expect(await calls.values.allSatisfy { !$0.contains("Swahili") })
+        #expect(try swFingerprints() == [nil, "stale", nil, "orphan"])
+        let after = try StringCatalog.load(catalogURL)
+        for (key, raw) in swBefore {
+            #expect(after.entry(key)?.localization("sw")?.raw == raw, "\(key)")
+        }
+        #expect(after.entry("home.title")?.localization("sw")?.stringUnit?.value == "Nyumbani")
+        #expect(after.entry("home.title")?.localization("sw")?.stringUnit?.state == "translated")
+        #expect(try FingerprintStore.load(root: root).fingerprint(catalog: path, key: "home.title", locale: "de") != nil)
+    }
+
+    /// Round-2 review: an oversized German item aborted generation before Swahili was
+    /// reported. The unsupported locale is reported first, whatever happens to the others.
+    @Test func unsupportedLocaleIsReportedEvenWhenAnotherLocaleAborts() async throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de, sw]\ntranslator: { provider: apple }\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home"), "home.done": TestSupport.manual("Done")]),
+        ])
+        let project = try Project.discover(root: root)
+        let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: { _, _, _ in
+            throw L10nError.translator("The on-device Apple model's context window (about 4K tokens, prompt included) was exceeded.")
+        }, localeSupport: { $0 != "sw" })
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.aborted?.contains("context window") == true)
+        #expect(report.translated == 0)
+        #expect(report.warnings.first?.contains("Swahili (sw): skipped 2 string(s); nothing was written for it.") == true)
+        #expect(report.failed.filter { $0.locale == "sw" }.count == 2)
+        #expect(report.failed.filter { $0.locale == "de" }.allSatisfy { $0.reason.hasPrefix("not attempted") })
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+        #expect(catalog.entry("home.title")?.localization("sw") == nil)
+        #expect(catalog.entry("home.title")?.localization("de") == nil)
+    }
+
     @Test func unsupportedSourceLanguageSkipsEveryLocale() async throws {
         let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: { _, _, _ in "" }, localeSupport: { $0 != "sw" })
         #expect(model.unsupportedLanguageReason(source: "en", target: "de") == nil)

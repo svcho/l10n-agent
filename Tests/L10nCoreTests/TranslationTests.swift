@@ -269,8 +269,9 @@ struct TranslationTests {
         #expect(parsed["2"] == .forms(["one": "b"]))
 
         let unit = TranslationUnit(id: "37", catalog: "c", key: "k", locale: "de", path: [], source: "Hello", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
-        // Single item: a reply with the wrong id, a bare string, or a lone form is still used.
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"37","text":"Hallo"}]}"#, expecting: [unit])["1"] == .text("Hallo"))
+        // Single item: a bare string, an unlabeled answer or a lone form is still used; a wrong id is not.
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"37","text":"Hallo"}]}"#, expecting: [unit]).isEmpty)
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"text":"Hallo"}]}"#, expecting: [unit])["1"] == .text("Hallo"))
         #expect(TranslationEngine.parseResponse("```\n\"Hallo\"\n```", expecting: [unit])["1"] == .text("Hallo"))
         #expect(TranslationEngine.parseResponse(#"{"id":"1","forms":{"other":"Hallo"}}"#, expecting: [unit])["1"] == .text("Hallo"))
         // Several items: ids must match.
@@ -285,7 +286,7 @@ struct TranslationTests {
         let parsed = TranslationEngine.parseResponse(reply, expecting: [plain, plural])
         #expect(parsed["1"] == .text("Dunkler Modus"))
         #expect(parsed["2"] == .forms(["one": "⟦1⟧ Datei", "other": "⟦1⟧ Dateien"]))
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"9","text":"Abzeichen","forms":{"one":"a","other":"b"}}]}"#, expecting: [plural])["1"] == .forms(["one": "a", "other": "b"]))
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Abzeichen","forms":{"one":"a","other":"b"}}]}"#, expecting: [plural])["1"] == .forms(["one": "a", "other": "b"]))
         // A plain item keeps its text even when forms are present.
         #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Hallo","forms":{"other":"x"}},{"id":"2","forms":{"one":"a","other":"b"}}]}"#, expecting: [plain, plural])["1"] == .text("Hallo"))
     }
@@ -306,11 +307,119 @@ struct TranslationTests {
                 #expect(parsed["1"] == nil && parsed["2"] == nil, "id \(literal)")
             }
         }
-        // Int.min and Int.max next to valid ids: the valid ones still parse.
+        // Int.min and Int.max next to valid ids: the numbering cannot be trusted, so nothing is used.
         let mixed = #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":"1","text":"Dunkel"},{"id":2,"forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#
-        let parsed = TranslationEngine.parseResponse(mixed, expecting: units)
-        #expect(parsed["1"] == .text("Dunkel"))
-        #expect(parsed["2"] == .forms(["one": "⟦1⟧ Datei", "other": "⟦1⟧ Dateien"]))
+        let parsed = TranslationEngine.parseReply(mixed, expecting: units)
+        #expect(parsed.results.isEmpty)
+        #expect(parsed.rejection?.contains("ids that were not in the request") == true)
+        // Without the junk ids the same answers are used.
+        let clean = TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Dunkel"},{"id":2,"forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#, expecting: units)
+        #expect(clean["1"] == .text("Dunkel"))
+        #expect(clean["2"] == .forms(["one": "⟦1⟧ Datei", "other": "⟦1⟧ Dateien"]))
+    }
+
+    /// A model that shifts its numbering ("2", "3" for items 1 and 2) would otherwise write
+    /// item 1's translation into item 2. Unlabeled answers next to labeled ones are just as
+    /// ambiguous in a batch.
+    @Test func shiftedOrUnlabeledIdsInABatchDiscardTheReply() {
+        let first = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Open", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let second = TranslationUnit(id: "b", catalog: "c", key: "l", locale: "de", path: [], source: "Close", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        for reply in [
+            #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"3","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2b"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":true,"text":"Schließen"}]}"#,
+        ] {
+            let parsed = TranslationEngine.parseReply(reply, expecting: [first, second])
+            #expect(parsed.results.isEmpty, "\(reply)")
+            #expect(parsed.rejection != nil, "\(reply)")
+        }
+    }
+
+    /// Single-item requests (retries, batch size 1) accept only id "1" with one consistent
+    /// answer, or one unlabeled answer. Anything else is a failed answer, never a fallback.
+    @Test func singleItemRepliesAcceptOnlyIdOne() {
+        let unit = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Open", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let rejected = [
+            // Round-2 review: conflicting id 1 plus an unrelated id 2 wrote id 2's text.
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"},{"id":"2","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"},{"text":"Zu"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"37","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"0","text":"Null"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":-1,"text":"Minus"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":-9223372036854775808,"text":"x"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":9223372036854775808,"text":"x"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"01","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1.0","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Auf"}]}"#,
+            #"{"translations":[{"text":"Öffnen"},{"text":"Auf"}]}"#,
+            // JSON that parsed is never reread as a bare-text answer.
+            #"Sure: {"id":"2","text":"Schließen"}"#,
+        ]
+        for reply in rejected {
+            #expect(TranslationEngine.parseResponse(reply, expecting: [unit]).isEmpty, "\(reply)")
+        }
+        let accepted = [
+            #"{"translations":[{"id":"1","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":1,"text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":1,"text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Öffnen"}]}"#,
+            #"{"text":"Öffnen"}"#,
+            "Öffnen",
+        ]
+        for reply in accepted {
+            #expect(TranslationEngine.parseResponse(reply, expecting: [unit]) == ["1": .text("Öffnen")], "\(reply)")
+        }
+        // The same rules hold for plural items.
+        let plural = TranslationUnit(id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"], comment: nil, reason: "missing")
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","forms":{"one":"a","other":"b"}},{"id":"1","forms":{"one":"c","other":"d"}},{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]).isEmpty)
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]).isEmpty)
+    }
+
+    /// Key naming shares the risk: an id answered twice differently keeps the deterministic key.
+    @Test func keyNamerIgnoresConflictingIds() {
+        let parsed = LLMKeyNamer.parse(#"{"keys":[{"id":"a","key":"home.title"},{"id":"a","key":"settings.title"},{"id":"b","key":"home.done"},{"id":"b","key":"home.done"}]}"#)
+        #expect(parsed["a"] == nil)
+        #expect(parsed["b"]?.key == "home.done")
+    }
+
+    /// End to end: item 2 conflicts in the batch, then every retry reply is ambiguous. The
+    /// item fails (non-zero exit in the CLI), nothing is written for it, and item 1 is kept.
+    @Test func ambiguousRetryRepliesFailTheItem() async throws {
+        let retryReplies = [
+            #"{"translations":[{"id":"1","text":"Schließen"},{"id":"1","text":"Zu"},{"id":"2","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Schließen"},{"id":"1","text":"Zu"}]}"#,
+            #"{"translations":[{"id":"1","text":"Schließen"},{"id":"2","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Schließen"},{"id":9223372036854775807,"text":"Öffnen"}]}"#,
+        ]
+        for retry in retryReplies {
+            let (root, project) = try project([
+                "a": TestSupport.manual("Open"),
+                "b": TestSupport.manual("Close"),
+            ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
+            let calls = CallLog()
+            let model = ScriptedChatModel { _, user in
+                await calls.append(user)
+                return user.contains("Open")
+                    ? #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2","text":"Zu"}]}"#
+                    : retry
+            }
+            let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+            #expect(report.translated == 1, "\(retry)")
+            #expect(report.failed.map(\.key) == ["b"], "\(retry)")
+            #expect(report.aborted == nil)
+            let written = try catalog(root)
+            #expect(written.entry("a")?.localization("de")?.stringUnit?.value == "Öffnen")
+            #expect(written.entry("b")?.localization("de") == nil, "\(retry)")
+            #expect(try FingerprintStore.load(root: root).fingerprint(catalog: "App/Localizable.xcstrings", key: "b", locale: "de") == nil)
+            // One batch request plus two single-item retries.
+            #expect(await calls.prompts.count == 3)
+        }
     }
 
     @Test func conflictingDuplicateIdsAreNotUsed() {
@@ -326,7 +435,7 @@ struct TranslationTests {
     }
 
     /// End to end: a multi-item batch whose reply uses Int.min, Int.max, 0, negative and
-    /// duplicate ids. The run must not trap; the unmatched items fail and nothing is written.
+    /// duplicate ids. The run must not trap; every item fails and nothing is written.
     @Test func badReplyIdsFailItemsInsteadOfCrashing() async throws {
         let (root, project) = try project([
             "a": TestSupport.manual("Open"),
@@ -340,11 +449,12 @@ struct TranslationTests {
             #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":0,"text":"Null"},{"id":-1,"text":"Minus"},{"id":"2","text":"Schließen"},{"id":"2","text":"Zu"},{"id":"1","text":"Öffnen"}]}"#
         }
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
-        #expect(report.translated == 1)
-        #expect(Set(report.failed.map(\.key)) == ["b", "c"])
-        #expect(report.failed.allSatisfy { $0.reason.contains("missing from the reply") })
+        // Ids outside the request make the whole reply untrustworthy: every item fails.
+        #expect(report.translated == 0)
+        #expect(Set(report.failed.map(\.key)) == ["a", "b", "c"])
+        #expect(report.failed.allSatisfy { $0.reason.contains("ids that were not in the request") })
         let written = try catalog(root)
-        #expect(written.entry("a")?.localization("de")?.stringUnit?.value == "Öffnen")
+        #expect(written.entry("a")?.localization("de") == nil)
         #expect(written.entry("b")?.localization("de") == nil)
         #expect(written.entry("c")?.localization("de") == nil)
     }
@@ -392,9 +502,11 @@ struct TranslationTests {
         ], config: "locales: [de]\ntranslator: { maxRetries: 1 }\n")
         // The model copies the prompt's reply format.
         let model = ScriptedChatModel { _, user in
-            user.contains("\"forms\"") && !user.contains("Welcome")
-                ? #"{"translations":[{"id":"1","forms":{"one":"⟦1⟧ Element","other":"..."}}]}"#
-                : #"{"translations":[{"id":"1","text":"..."},{"id":"2","forms":{"one":"…","other":"⟦1⟧ Elemente"}}]}"#
+            switch (user.contains("Welcome"), user.contains("\"forms\"")) {
+            case (true, true): #"{"translations":[{"id":"1","text":"..."},{"id":"2","forms":{"one":"…","other":"⟦1⟧ Elemente"}}]}"#
+            case (true, false): #"{"translations":[{"id":"1","text":"..."}]}"#
+            default: #"{"translations":[{"id":"1","forms":{"one":"⟦1⟧ Element","other":"..."}}]}"#
+            }
         }
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
         #expect(report.translated == 0)
