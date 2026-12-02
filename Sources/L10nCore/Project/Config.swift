@@ -169,6 +169,14 @@ public struct TranslatorConfig: Codable, Sendable, Equatable {
         case ollama
         /// Any OpenAI-compatible server such as LM Studio or llama.cpp (`/v1/chat/completions`).
         case openai
+        /// Apple's on-device model through the FoundationModels framework (macOS 26+ with
+        /// Apple Intelligence). No server, `baseURL` or `model` needed; never leaves the machine.
+        case apple
+    }
+
+    /// Default batch size: the on-device Apple model has a small (~4K token) context window.
+    public static func defaultBatchSize(for provider: Provider) -> Int {
+        provider == .apple ? 8 : 20
     }
 
     public var provider: Provider
@@ -185,11 +193,16 @@ public struct TranslatorConfig: Codable, Sendable, Equatable {
     /// `{ de: "Use informal du. Say Konto, never Account." }`. Prompt only; lint does not check it.
     public var instructions: [String: String]
 
-    public init(provider: Provider = .ollama, baseURL: String? = nil, model: String? = nil, batchSize: Int = 20, maxRetries: Int = 2, timeoutSeconds: Double = 600, temperature: Double = 0.2, allowRemote: Bool = false, instructions: [String: String] = [:]) {
+    public init(provider: Provider = .ollama, baseURL: String? = nil, model: String? = nil, batchSize: Int? = nil, maxRetries: Int = 2, timeoutSeconds: Double = 600, temperature: Double = 0.2, allowRemote: Bool = false, instructions: [String: String] = [:]) {
         self.provider = provider
-        self.baseURL = baseURL ?? (provider == .ollama ? "http://localhost:11434" : "http://localhost:1234")
+        switch provider {
+        case .ollama: self.baseURL = baseURL ?? "http://localhost:11434"
+        case .openai: self.baseURL = baseURL ?? "http://localhost:1234"
+        // Unused: the Apple model runs in-process.
+        case .apple: self.baseURL = baseURL ?? ""
+        }
         self.model = model
-        self.batchSize = batchSize
+        self.batchSize = batchSize ?? Self.defaultBatchSize(for: provider)
         self.maxRetries = maxRetries
         self.timeoutSeconds = timeoutSeconds
         self.temperature = temperature
@@ -204,7 +217,7 @@ public struct TranslatorConfig: Codable, Sendable, Equatable {
             provider: provider,
             baseURL: try container.decodeIfPresent(String.self, forKey: .baseURL),
             model: try container.decodeIfPresent(String.self, forKey: .model),
-            batchSize: try container.decodeIfPresent(Int.self, forKey: .batchSize) ?? 20,
+            batchSize: try container.decodeIfPresent(Int.self, forKey: .batchSize),
             maxRetries: try container.decodeIfPresent(Int.self, forKey: .maxRetries) ?? 2,
             timeoutSeconds: try container.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? 600,
             temperature: try container.decodeIfPresent(Double.self, forKey: .temperature) ?? 0.2,

@@ -47,6 +47,8 @@ struct L10nAgent: AsyncParsableCommand {
           l10n-agent fix                  # preview code + catalog fixes
           l10n-agent fix --apply          # apply them
           l10n-agent translate            # fill translations with a local LLM (needs_review)
+
+        translator.provider: ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device FoundationModels, macOS 26+)
         """,
         version: version,
         subcommands: [Lint.self, Fix.self, Translate.self, SetTranslation.self, Status.self, Accept.self, Doctor.self, Init.self, Migrate.self, Keys.self, ListRules.self, MCP.self]
@@ -145,7 +147,7 @@ struct Fix: AsyncParsableCommand {
 struct Translate: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Translate missing and stale strings with a local LLM.",
-        discussion: "Results are written with state needs_review. Approved (translated) entries are never overwritten."
+        discussion: "Uses translator.provider: ollama, openai (LM Studio, llama.cpp, vLLM) or apple (on-device FoundationModels, macOS 26+ with Apple Intelligence). Results are written with state needs_review. Approved (translated) entries are never overwritten."
     )
 
     @OptionGroup var global: GlobalOptions

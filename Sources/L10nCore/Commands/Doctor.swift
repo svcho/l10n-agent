@@ -69,6 +69,9 @@ public enum DoctorCommand {
     }
 
     static func translatorDetail(_ config: TranslatorConfig, model: String, remote: Bool) -> String {
+        if config.provider == .apple {
+            return "apple (on-device FoundationModels), model \(model), local only"
+        }
         let where_ = remote
             ? "runs remotely (allowed by translator.allowRemote and L10N_AGENT_ALLOW_REMOTE=1; strings leave this machine)"
             : "local only"

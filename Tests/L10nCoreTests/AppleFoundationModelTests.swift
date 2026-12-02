@@ -1,0 +1,137 @@
+import Foundation
+import Testing
+@testable import L10nCore
+
+/// `translator.provider: apple` (on-device FoundationModels). The real model is never
+/// called: availability and the generation backend are injected.
+@Suite("Apple FoundationModels provider")
+struct AppleFoundationModelTests {
+    func decode(_ yaml: String) throws -> TranslatorConfig {
+        try L10nConfig.load(root: try TestSupport.makeProject([".l10n-agent.yml": yaml])).translator
+    }
+
+    @Test func appleConfigNeedsNoBaseURLOrModelAndDefaultsToSmallBatches() throws {
+        let config = try decode("translator: { provider: apple }\n")
+        #expect(config.provider == .apple)
+        #expect(config.model == nil)
+        #expect(config.baseURL == "")
+        #expect(config.batchSize == 8)
+        #expect(try decode("translator: { provider: apple, batchSize: 3 }\n").batchSize == 3)
+        // Other providers keep their defaults.
+        #expect(try decode("translator: { provider: ollama }\n").batchSize == 20)
+        #expect(try decode("translator: { provider: openai }\n").batchSize == 20)
+        #expect(TranslatorConfig().batchSize == 20)
+        #expect(TranslatorConfig(provider: .apple).batchSize == 8)
+    }
+
+    @Test func appleIsNeverRemote() async {
+        #expect(await !ChatModelFactory.isRemote(TranslatorConfig(provider: .apple), model: AppleFoundationChatModel.modelName))
+        #expect(await !ChatModelFactory.isRemote(TranslatorConfig(provider: .apple, baseURL: "https://api.example.com"), model: "x:cloud"))
+        #expect(await !ChatModelFactory.isRemote(TranslatorConfig(provider: .apple, baseURL: "https://api.example.com", allowRemote: true), model: "m"))
+    }
+
+    @Test func unavailableReasonsBecomeSpecificTranslatorErrors() throws {
+        let cases: [(AppleFoundationAvailability, String)] = [
+            (.deviceNotEligible, "deviceNotEligible"),
+            (.appleIntelligenceNotEnabled, "System Settings > Apple Intelligence"),
+            (.modelNotReady, "modelNotReady"),
+            (.unsupportedOS("15.5"), "needs macOS 26 or later"),
+            (.frameworkUnavailable, "without the FoundationModels framework"),
+            (.other("futureReason"), "futureReason"),
+        ]
+        for (availability, expected) in cases {
+            do {
+                _ = try AppleFoundationChatModel(temperature: 0.2, availability: availability, backend: { _, _, _ in "" })
+                Issue.record("expected \(availability) to throw")
+            } catch let L10nError.translator(message) {
+                #expect(message.contains(expected), "\(message)")
+                #expect(message.contains("provider"), "names the alternative: \(message)")
+            }
+        }
+        #expect(AppleFoundationAvailability.available.unavailableMessage == nil)
+    }
+
+    @Test func factoryBuildsTheAppleModelWithoutABaseURL() async throws {
+        let config = TranslatorConfig(provider: .apple, baseURL: "not a url")
+        let model = try ChatModelFactory.makeApple(config, modelOverride: nil, availability: .available)
+        #expect(model.name == AppleFoundationChatModel.modelName)
+        #expect(try ChatModelFactory.makeApple(config, modelOverride: AppleFoundationChatModel.modelName, availability: .available).name == AppleFoundationChatModel.modelName)
+
+        #expect(throws: L10nError.self) { try ChatModelFactory.makeApple(config, modelOverride: nil, availability: .appleIntelligenceNotEnabled) }
+        // A different model name is a mistake, not something to ignore silently.
+        #expect(throws: L10nError.self) { try ChatModelFactory.makeApple(config, modelOverride: "qwen3", availability: .available) }
+        #expect(throws: L10nError.self) { try ChatModelFactory.makeApple(TranslatorConfig(provider: .apple, model: "qwen3"), modelOverride: nil, availability: .available) }
+    }
+
+    @Test func factoryMatchesThisMachinesAvailability() async throws {
+        let config = TranslatorConfig(provider: .apple)
+        switch AppleFoundationChatModel.currentAvailability() {
+        case .available:
+            #expect(try await ChatModelFactory.make(config).name == AppleFoundationChatModel.modelName)
+        default:
+            await #expect(throws: L10nError.self) { _ = try await ChatModelFactory.make(config) }
+            #expect(await TranslationEngine.refusal(config) != nil)
+        }
+    }
+
+    @Test func completePassesEachRequestToTheBackend() async throws {
+        let calls = Calls()
+        let model = try AppleFoundationChatModel(temperature: 0.3, availability: .available) { system, user, temperature in
+            await calls.append("\(system)|\(user)|\(temperature)")
+            return "{\"1\": \"Hallo\"}"
+        }
+        #expect(try await model.complete(system: "sys", user: "one") == "{\"1\": \"Hallo\"}")
+        _ = try await model.complete(system: "sys", user: "two")
+        // A fresh request each time; the rules are also repeated in the prompt.
+        #expect(await calls.values == ["sys|sys\n\nInput:\none|0.3", "sys|sys\n\nInput:\ntwo|0.3"])
+    }
+
+    @Test func doctorDescribesAppleWithoutAnEmptyURL() {
+        let detail = DoctorCommand.translatorDetail(TranslatorConfig(provider: .apple), model: AppleFoundationChatModel.modelName, remote: false)
+        #expect(detail == "apple (on-device FoundationModels), model apple-foundation-model, local only")
+        #expect(!detail.contains(" at "))
+    }
+
+    @Test func appleConfigTemplateRoundTrips() throws {
+        let template = InitCommand.configTemplate(sourceLanguage: "en", locales: ["de"], catalog: nil, provider: .apple, model: nil)
+        let root = try TestSupport.makeProject([".l10n-agent.yml": template])
+        let config = try L10nConfig.load(root: root)
+        #expect(config.translator.provider == .apple)
+        #expect(config.translator.batchSize == 8)
+        #expect(config.translator.model == nil)
+        #expect(config.translator.allowRemote == false)
+        #expect(config.locales == ["de"])
+
+        let ollama = try L10nConfig.load(root: try TestSupport.makeProject([".l10n-agent.yml": InitCommand.configTemplate(sourceLanguage: "en", locales: [], catalog: nil, model: "qwen3")]))
+        #expect(ollama.translator.provider == .ollama)
+        #expect(ollama.translator.model == "qwen3")
+        #expect(ollama.translator.batchSize == 20)
+    }
+
+    @Test func initFallsBackToAppleOnlyWithoutAnOllamaModel() async throws {
+        // Nothing listens on port 9, so the Ollama probe finds no model.
+        let files = [".l10n-agent.yml": "translator: { baseURL: \"http://127.0.0.1:9\" }\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:])]
+
+        let apple = try TestSupport.makeProject(files)
+        let result = try await InitCommand.run(root: apple, model: nil, force: true, allowRemote: false, appleAvailable: { true })
+        #expect(try L10nConfig.load(root: apple).translator.provider == .apple)
+        #expect(result.notes.contains { $0.contains("provider: apple") })
+
+        let unavailable = try TestSupport.makeProject(files)
+        let fallback = try await InitCommand.run(root: unavailable, model: nil, force: true, allowRemote: false, appleAvailable: { false })
+        #expect(try L10nConfig.load(root: unavailable).translator.provider == .ollama)
+        #expect(fallback.notes.contains { $0.contains("No local Ollama model found. Install one") })
+
+        // A local Ollama model (here given explicitly) still takes precedence.
+        let ollama = try TestSupport.makeProject(files)
+        _ = try await InitCommand.run(root: ollama, model: "qwen3", force: true, allowRemote: false, appleAvailable: { true })
+        let config = try L10nConfig.load(root: ollama).translator
+        #expect(config.provider == .ollama)
+        #expect(config.model == "qwen3")
+    }
+}
+
+private actor Calls {
+    var values: [String] = []
+    func append(_ value: String) { values.append(value) }
+}

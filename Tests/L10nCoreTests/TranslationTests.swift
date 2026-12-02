@@ -277,6 +277,29 @@ struct TranslationTests {
         #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"37","text":"Hallo"}]}"#, expecting: [unit, unit])["1"] == nil)
     }
 
+    @Test func pluralItemsPreferFormsOverAnExtraText() {
+        let plain = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Dark mode", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let plural = TranslationUnit(id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"], comment: "Badge", reason: "missing")
+        // Small models add the translated comment as "text" next to the plural forms.
+        let reply = #"{"translations":[{"id":"1","text":"Dunkler Modus","forms":["Dark mode"]},{"id":"2","text":"Abzeichen","forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#
+        let parsed = TranslationEngine.parseResponse(reply, expecting: [plain, plural])
+        #expect(parsed["1"] == .text("Dunkler Modus"))
+        #expect(parsed["2"] == .forms(["one": "⟦1⟧ Datei", "other": "⟦1⟧ Dateien"]))
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"9","text":"Abzeichen","forms":{"one":"a","other":"b"}}]}"#, expecting: [plural])["1"] == .forms(["one": "a", "other": "b"]))
+        // A plain item keeps its text even when forms are present.
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Hallo","forms":{"other":"x"}},{"id":"2","forms":{"one":"a","other":"b"}}]}"#, expecting: [plain, plural])["1"] == .text("Hallo"))
+    }
+
+    @Test func rejectsTranslationsWithoutWords() async throws {
+        let (root, project) = try project(["greet": TestSupport.manual("Welcome back")], config: "locales: [de]\ntranslator: { maxRetries: 1 }\n")
+        // The model copies the prompt's "..." example.
+        let model = ScriptedChatModel { _, _ in #"{"translations":[{"id":"1","text":"..."}]}"# }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 0)
+        #expect(report.failed.first?.reason.contains("no words") == true)
+        #expect(try catalog(root).entry("greet")?.localization("de") == nil)
+    }
+
     // MARK: Catalog scope
 
     /// Two targets that share `color.name.blue`, plus a second iOS key and a French

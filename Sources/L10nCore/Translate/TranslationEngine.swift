@@ -577,6 +577,10 @@ public final class TranslationEngine: @unchecked Sendable {
             if let problem = FormatParity.wrapperProblem(source: source, target: restored) {
                 return .failure(Problem(message: "The translation \(problem); return only the translated text."))
             }
+            // Small models sometimes return the prompt's "..." example instead of a translation.
+            if FormatSpecifier.hasText(source), !FormatSpecifier.hasText(restored) {
+                return .failure(Problem(message: "The translation has no words; translate the text."))
+            }
             return .success(.text(restored))
         case (.forms(let forms), let sourceForms?):
             let categories = unit.categories ?? ["one", "other"]
@@ -596,6 +600,9 @@ public final class TranslationEngine: @unchecked Sendable {
                 let restored = restoredForms[category]!
                 if let problem = FormatParity.wrapperProblem(source: reference, target: restored) {
                     return .failure(Problem(message: "Form \(category) \(problem); return only the translated text."))
+                }
+                if FormatSpecifier.hasText(reference), !FormatSpecifier.hasText(restored) {
+                    return .failure(Problem(message: "Form \(category) has no words; translate the text."))
                 }
                 // "other" covers arbitrary counts and must keep every argument; other
                 // categories may drop the count ("One file") but must not hard-code it.
@@ -723,23 +730,35 @@ public final class TranslationEngine: @unchecked Sendable {
             }
             for element in list {
                 guard let object = element.objectValue else { continue }
-                let result: UnitResult
-                if let text = object["text"]?.stringValue {
-                    result = .text(text)
-                } else if let forms = object["forms"]?.objectValue {
+                let id: String?
+                switch object["id"] {
+                case .string(let value)?: id = value
+                case .number(let value)?: id = value
+                default: id = nil
+                }
+                let forms = object["forms"]?.objectValue.map { forms in
                     var dictionary: [String: String] = [:]
                     for member in forms.members {
                         if let value = member.value.stringValue { dictionary[member.key] = value }
                     }
-                    result = .forms(dictionary)
+                    return dictionary
+                }
+                // Small models sometimes add a "text" (often the translated comment) next to
+                // the forms of a plural item; the forms are the answer there.
+                // A single expected item accepts any id (see below).
+                let index = units.count == 1 ? 0 : id.flatMap(Int.init).map { $0 - 1 }
+                let expectsForms = index.map { units.indices.contains($0) && units[$0].isPlural } ?? false
+                let result: UnitResult
+                if expectsForms, let forms, !forms.isEmpty {
+                    result = .forms(forms)
+                } else if let text = object["text"]?.stringValue {
+                    result = .text(text)
+                } else if let forms {
+                    result = .forms(forms)
                 } else {
                     continue
                 }
-                switch object["id"] {
-                case .string(let id)?: results[id] = result
-                case .number(let id)?: results[id] = result
-                default: unlabeled.append(result)
-                }
+                if let id { results[id] = result } else { unlabeled.append(result) }
             }
         }
 
