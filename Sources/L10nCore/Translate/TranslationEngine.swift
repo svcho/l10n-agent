@@ -149,7 +149,10 @@ public final class TranslationEngine: @unchecked Sendable {
         }
         // Target locales come from the whole project, even when only some catalogs are processed.
         let allLocales = project.targetLocales(catalogs: allCatalogs)
-        let locales = options.locales.map { requested in requested.filter { $0 != project.sourceLanguage } } ?? allLocales
+        // Repeated locales (`--locale sw sw`, or a config that lists one twice) count once.
+        var seen: Set<String> = []
+        let locales = (options.locales.map { requested in requested.filter { $0 != project.sourceLanguage } } ?? allLocales)
+            .filter { seen.insert($0).inserted }
         return Loaded(catalogs: catalogs, order: order, fingerprints: try FingerprintStore.load(root: project.root), locales: locales)
     }
 
@@ -789,7 +792,9 @@ public final class TranslationEngine: @unchecked Sendable {
     /// answers, may have shifted its numbering, so none of its answers is used. An id answered
     /// twice with different results is ambiguous and not used either; with a single expected
     /// item that discards the reply. A single expected item also accepts one unlabeled answer
-    /// (or a bare-text reply for a plain item) when nothing else was answered.
+    /// (or a bare-text reply for a plain item) when nothing else was answered, and a lone
+    /// off-numbered id (only id "2", or only "17", answered consistently) when no other id
+    /// and no unlabeled answer appears: with one item there is nothing it could be shifted to.
     static func parseReply(_ response: String, expecting units: [TranslationUnit] = []) -> ParsedReply {
         var text = response
         while let start = text.range(of: "<think>"), let end = text.range(of: "</think>", range: start.upperBound..<text.endIndex) {
@@ -799,6 +804,10 @@ public final class TranslationEngine: @unchecked Sendable {
         var unlabeled: [UnitResult] = []
         var conflicting: Set<String> = []
         var unknownIDs: [String] = []
+        /// Answers under ids outside "1"…"n"; kept only for a single expected item.
+        var offNumbered: [UnitResult] = []
+        var malformedID = false
+        var labeledInRange = false
         var parsedJSON = false
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
            let value = try? JSONParser.parse(String(text[first...last])) {
@@ -818,15 +827,23 @@ public final class TranslationEngine: @unchecked Sendable {
                 case .string(let value)?: id = value
                 case .number(let value)?: id = value
                 case nil: id = nil
-                case .some: id = "(not a string)"
+                case .some:
+                    id = "(not a string)"
+                    malformedID = true
                 }
                 // Only "1"…"n" map to an item, checked before any arithmetic (Int.min - 1 traps).
-                let index: Int?
+                var index: Int?
+                var isOffNumbered = false
                 if let id {
                     index = Int(id).flatMap { $0 >= 1 && $0 <= units.count && String($0) == id ? $0 - 1 : nil }
                     if index == nil, !units.isEmpty {
                         unknownIDs.append(id)
-                        continue
+                        // A single expected item may still take a lone off-numbered answer (below).
+                        guard units.count == 1 else { continue }
+                        index = 0
+                        isOffNumbered = true
+                    } else {
+                        labeledInRange = true
                     }
                 } else {
                     index = units.count == 1 ? 0 : nil
@@ -851,6 +868,10 @@ public final class TranslationEngine: @unchecked Sendable {
                 } else {
                     continue
                 }
+                if isOffNumbered {
+                    offNumbered.append(result)
+                    continue
+                }
                 guard let id else {
                     unlabeled.append(result)
                     continue
@@ -860,9 +881,17 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         if !unknownIDs.isEmpty {
-            let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
-            let expected = units.count == 1 ? "\"1\"" : "\"1\"…\"\(units.count)\""
-            return ParsedReply(rejection: "The reply used ids that were not in the request (\(shown)). Answer only ids \(expected), each exactly once.")
+            // One item, and the reply answered only one other id, consistently, with nothing
+            // under id "1" and no unlabeled answer: that answer can only belong to the item.
+            var distinct: [UnitResult] = []
+            for answer in offNumbered where !distinct.contains(answer) { distinct.append(answer) }
+            if units.count == 1, !malformedID, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
+                results = ["1": only]
+            } else {
+                let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
+                let expected = units.count == 1 ? "\"1\"" : "\"1\"…\"\(units.count)\""
+                return ParsedReply(rejection: "The reply used ids that were not in the request (\(shown)). Answer only ids \(expected), each exactly once.")
+            }
         }
         for id in conflicting { results[id] = nil }
         if !units.isEmpty {

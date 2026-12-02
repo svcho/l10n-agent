@@ -269,8 +269,8 @@ struct TranslationTests {
         #expect(parsed["2"] == .forms(["one": "b"]))
 
         let unit = TranslationUnit(id: "37", catalog: "c", key: "k", locale: "de", path: [], source: "Hello", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
-        // Single item: a bare string, an unlabeled answer or a lone form is still used; a wrong id is not.
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"37","text":"Hallo"}]}"#, expecting: [unit]).isEmpty)
+        // Single item: a bare string, an unlabeled answer, a lone off-numbered id or a lone form is still used.
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"37","text":"Hallo"}]}"#, expecting: [unit])["1"] == .text("Hallo"))
         #expect(TranslationEngine.parseResponse(#"{"translations":[{"text":"Hallo"}]}"#, expecting: [unit])["1"] == .text("Hallo"))
         #expect(TranslationEngine.parseResponse("```\n\"Hallo\"\n```", expecting: [unit])["1"] == .text("Hallo"))
         #expect(TranslationEngine.parseResponse(#"{"id":"1","forms":{"other":"Hallo"}}"#, expecting: [unit])["1"] == .text("Hallo"))
@@ -329,6 +329,9 @@ struct TranslationTests {
             #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Schließen"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2b"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":true,"text":"Schließen"}]}"#,
+            // The single-item fallback never applies to a batch.
+            #"{"translations":[{"id":"3","text":"Öffnen"}]}"#,
+            #"{"translations":[{"text":"Öffnen"}]}"#,
         ] {
             let parsed = TranslationEngine.parseReply(reply, expecting: [first, second])
             #expect(parsed.results.isEmpty, "\(reply)")
@@ -336,9 +339,10 @@ struct TranslationTests {
         }
     }
 
-    /// Single-item requests (retries, batch size 1) accept only id "1" with one consistent
-    /// answer, or one unlabeled answer. Anything else is a failed answer, never a fallback.
-    @Test func singleItemRepliesAcceptOnlyIdOne() {
+    /// Single-item requests (retries, batch size 1) accept id "1" with one consistent answer,
+    /// one unlabeled answer, or a lone off-numbered id answered consistently. Extra, mixed or
+    /// conflicting ids are a failed answer, never a fallback.
+    @Test func singleItemRepliesAcceptOnlyOneConsistentAnswer() {
         let unit = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Open", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
         let rejected = [
             // Round-2 review: conflicting id 1 plus an unrelated id 2 wrote id 2's text.
@@ -346,19 +350,24 @@ struct TranslationTests {
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"},{"text":"Zu"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Schließen"}]}"#,
-            #"{"translations":[{"id":"37","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1"},{"id":"2","text":"Öffnen"}]}"#,
+            // Off-numbered ids are accepted only alone and consistent.
+            #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"3","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"2","text":"Auf"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"},{"text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":true,"text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"0","text":"Null"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":-1,"text":"Minus"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":-9223372036854775808,"text":"x"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":9223372036854775808,"text":"x"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"01","text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"1.0","text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Auf"}]}"#,
             #"{"translations":[{"text":"Öffnen"},{"text":"Auf"}]}"#,
             // JSON that parsed is never reread as a bare-text answer.
-            #"Sure: {"id":"2","text":"Schließen"}"#,
+            #"Sure: {"id":"2"} Öffnen"#,
         ]
         for reply in rejected {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]).isEmpty, "\(reply)")
@@ -370,6 +379,13 @@ struct TranslationTests {
             #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Öffnen"}]}"#,
             #"{"text":"Öffnen"}"#,
             "Öffnen",
+            // A lone off-numbered id: with one item there is nothing it could be shifted to.
+            #"{"translations":[{"id":"2","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":17,"text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1.0","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":-9223372036854775808,"text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"2","text":"Öffnen"}]}"#,
+            #"Sure: {"id":"2","text":"Öffnen"}"#,
         ]
         for reply in accepted {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]) == ["1": .text("Öffnen")], "\(reply)")
@@ -377,7 +393,11 @@ struct TranslationTests {
         // The same rules hold for plural items.
         let plural = TranslationUnit(id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"], comment: nil, reason: "missing")
         #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","forms":{"one":"a","other":"b"}},{"id":"1","forms":{"one":"c","other":"d"}},{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]).isEmpty)
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]).isEmpty)
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]) == ["1": .forms(["one": "e", "other": "f"])])
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}},{"id":"3","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]).isEmpty)
+        // A rejected single-item reply explains itself for the retry.
+        let ambiguous = TranslationEngine.parseReply(#"{"translations":[{"id":"2","text":"Öffnen"},{"id":"3","text":"Öffnen"}]}"#, expecting: [unit])
+        #expect(ambiguous.results.isEmpty && ambiguous.rejection?.contains("ids that were not in the request") == true)
     }
 
     /// Key naming shares the risk: an id answered twice differently keeps the deterministic key.
@@ -394,7 +414,7 @@ struct TranslationTests {
             #"{"translations":[{"id":"1","text":"Schließen"},{"id":"1","text":"Zu"},{"id":"2","text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"1","text":"Schließen"},{"id":"1","text":"Zu"}]}"#,
             #"{"translations":[{"id":"1","text":"Schließen"},{"id":"2","text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"3","text":"Zu"}]}"#,
             #"{"translations":[{"id":"1","text":"Schließen"},{"id":9223372036854775807,"text":"Öffnen"}]}"#,
         ]
         for retry in retryReplies {
@@ -420,6 +440,31 @@ struct TranslationTests {
             // One batch request plus two single-item retries.
             #expect(await calls.prompts.count == 3)
         }
+    }
+
+    /// End to end: the batch reply is discarded for one bad id, and the single-item retry
+    /// answers only an off-numbered id. With one item that answer is used.
+    @Test func loneOffNumberedIdOnARetryIsUsed() async throws {
+        let (root, project) = try project([
+            "a": TestSupport.manual("Open"),
+            "b": TestSupport.manual("Close"),
+        ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
+        let calls = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await calls.append(user)
+            if user.contains("Open"), user.contains("Close") {
+                return #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"3","text":"Schließen"}]}"#
+            }
+            return user.contains("Open") ? #"{"translations":[{"id":"1","text":"Öffnen"}]}"# : #"{"translations":[{"id":"2","text":"Schließen"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 2)
+        #expect(report.failed.isEmpty)
+        let written = try catalog(root)
+        #expect(written.entry("a")?.localization("de")?.stringUnit?.value == "Öffnen")
+        #expect(written.entry("b")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Schließen"))
+        // One discarded batch request plus one single-item request per item.
+        #expect(await calls.prompts.count == 3)
     }
 
     @Test func conflictingDuplicateIdsAreNotUsed() {
