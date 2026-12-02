@@ -794,7 +794,9 @@ public final class TranslationEngine: @unchecked Sendable {
     /// item that discards the reply. A single expected item also accepts one unlabeled answer
     /// (or a bare-text reply for a plain item) when nothing else was answered, and a lone
     /// off-numbered id (only id "2", or only "17", answered consistently) when no other id
-    /// and no unlabeled answer appears: with one item there is nothing it could be shifted to.
+    /// and no unlabeled answer appears and the reply is one JSON object with one answer source
+    /// (leading prose and a code fence aside): with one item there is nothing it could be
+    /// shifted to. An object sliced out of an array or next to other JSON never takes it.
     static func parseReply(_ response: String, expecting units: [TranslationUnit] = []) -> ParsedReply {
         var text = response
         while let start = text.range(of: "<think>"), let end = text.range(of: "</think>", range: start.upperBound..<text.endIndex) {
@@ -814,9 +816,13 @@ public final class TranslationEngine: @unchecked Sendable {
         /// element of the read list that is skipped (not an object, no usable answer, or its own
         /// nested list). An off-numbered answer then cannot be called the only one.
         var unreadAnswers = false
+        /// The parsed object is the whole reply, not a slice of a larger value: only then may a
+        /// lone off-numbered answer be called the only answer.
+        var objectIsWholeReply = false
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
            let value = try? JSONParser.parse(String(text[first...last])) {
             parsedJSON = true
+            objectIsWholeReply = Self.isOnlyJSONValue(prefix: text[..<first], suffix: text[text.index(after: last)...])
             let sources = [
                 value["id"] != nil || value["text"] != nil || value["forms"] != nil,
                 value["translations"] != nil,
@@ -901,12 +907,12 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         if !unknownIDs.isEmpty {
-            // One item, and the reply answered only one other id, consistently, in its only answer
-            // source, with nothing under id "1", no unlabeled answer and nothing left unread: that
-            // answer can only belong to the item.
+            // One item, and the reply is one JSON object that answered only one other id,
+            // consistently, in its only answer source, with nothing under id "1", no unlabeled
+            // answer and nothing left unread: that answer can only belong to the item.
             var distinct: [UnitResult] = []
             for answer in offNumbered where !distinct.contains(answer) { distinct.append(answer) }
-            if units.count == 1, !malformedID, !unreadAnswers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
+            if units.count == 1, objectIsWholeReply, !malformedID, !unreadAnswers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
                 results = ["1": only]
             } else {
                 let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
@@ -950,6 +956,18 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         return ParsedReply(results: results)
+    }
+
+    /// Whether the text around a parsed `{…}` slice holds no other JSON: before the object only
+    /// prose and an opening code fence (no `[`, `]`, `{`, `}` or `"`, so the object is not an
+    /// element or member of a larger value and follows no quoted value), after it only whitespace
+    /// and a closing code fence. An object cut out of an array, or next to another value, fails.
+    static func isOnlyJSONValue(prefix: Substring, suffix: Substring) -> Bool {
+        let trailing = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trailing.isEmpty || trailing == "```" else { return false }
+        // Scalars, not characters: a combining mark must not hide a bracket inside a grapheme.
+        let structural: Set<Unicode.Scalar> = ["[", "]", "{", "}", "\""]
+        return !prefix.unicodeScalars.contains { structural.contains($0) }
     }
 
     static func stripCodeFence(_ text: String) -> String {

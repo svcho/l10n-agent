@@ -401,6 +401,24 @@ struct TranslationTests {
             // Duplicate keys make the JSON invalid instead of hiding one of the answers.
             #"{"id":"2","text":"Schließen","text":"Öffnen"}"#,
             #"{"translations":[{"id":"2","text":"Schließen"}],"translations":[{"id":"1","text":"Öffnen"}]}"#,
+            // PR #9 review round 4: an object sliced out of a larger value is not the whole reply,
+            // so its off-numbered answer is not the only answer. Top-level arrays:
+            #"["Öffnen",{"id":"2","text":"Schließen"}]"#,
+            #"[{"id":"2","text":"Schließen"},"Öffnen"]"#,
+            #"[{"id":"2","text":"Schließen"}]"#,
+            #"[{"translations":[{"id":"2","text":"Schließen"}]},"Öffnen"]"#,
+            "```json\n[\"Öffnen\",{\"id\":\"2\",\"text\":\"Schließen\"}]\n```",
+            // Concatenated objects.
+            #"{"id":"2","text":"Schließen"}{"id":"1","text":"Öffnen"}"#,
+            #"{"id":"2","text":"Schließen"} {"id":"2","text":"Schließen"}"#,
+            // An object nested in an array inside prose, or next to another value.
+            #"Here you go: ["Öffnen", {"id":"2","text":"Schließen"}] Done."#,
+            #"Here you go: [{"id":"2","text":"Schließen"}]"#,
+            #""Öffnen" {"id":"2","text":"Schließen"}"#,
+            #"{"id":"2","text":"Schließen"} ["Öffnen"]"#,
+            #"{"id":"2","text":"Schließen"} "Öffnen""#,
+            // A combining mark does not hide the array bracket.
+            "[\u{301}\"Öffnen\",{\"id\":\"2\",\"text\":\"Schließen\"}]",
         ]
         for reply in rejected {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]).isEmpty, "\(reply)")
@@ -419,6 +437,8 @@ struct TranslationTests {
             #"{"translations":[{"id":-9223372036854775808,"text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"2","text":"Öffnen"}]}"#,
             #"Sure: {"id":"2","text":"Öffnen"}"#,
+            "```json\n{\"translations\":[{\"id\":\"2\",\"text\":\"Öffnen\"}]}\n```",
+            "Sure! ```json\n{\"id\":\"2\",\"text\":\"Öffnen\"}\n```",
             // Id "1" in "translations" is used next to an echoed request "items" list.
             #"{"translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Open"}]}"#,
@@ -428,6 +448,8 @@ struct TranslationTests {
             #"{"items":[{"id":"1","text":"Öffnen"}],"text":"Open"}"#,
             #"{"id":"1","text":"Open","translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Open"}]}"#,
             #"{"items":[{"id":"2","text":"Öffnen"}]}"#,
+            // Id "1" is used as on main, even when its object is sliced out of an array.
+            #"[{"id":"1","text":"Öffnen"}]"#,
         ]
         for reply in accepted {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]) == ["1": .text("Öffnen")], "\(reply)")
@@ -522,6 +544,8 @@ struct TranslationTests {
             #"{"id":"1","text":"Öffnen","items":[{"id":"2","text":"Schließen"}]}"#,
             #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"2","text":"Schließen"}]}"#,
             #"{"translations":[{"id":"2","text":"Schließen"},"Öffnen"]}"#,
+            // Round 4, the reviewer's exact reply: a top-level array sliced down to its object.
+            #"["Öffnen",{"id":"2","text":"Schließen"}]"#,
         ]
         for retry in retryReplies {
             let (root, project) = try project([
