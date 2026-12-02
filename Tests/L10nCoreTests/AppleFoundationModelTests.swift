@@ -250,7 +250,8 @@ struct AppleFoundationModelTests {
     }
 
     /// `--locale sw sw` (or a config listing a locale twice) trapped on a duplicate dictionary
-    /// key. Repeated locales count once: one warning, one request per string, no crash.
+    /// key. Repeated locales count once: one warning, one German batch request
+    /// for both strings (unsupported Swahili gets none), no crash.
     @Test func repeatedLocalesCountOnce() async throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de, sw, de, sw]\ntranslator: { provider: apple }\n",

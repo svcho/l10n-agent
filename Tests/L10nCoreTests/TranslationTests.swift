@@ -368,6 +368,14 @@ struct TranslationTests {
             #"{"translations":[{"text":"Öffnen"},{"text":"Auf"}]}"#,
             // JSON that parsed is never reread as a bare-text answer.
             #"Sure: {"id":"2"} Öffnen"#,
+            // PR #9 review: with both containers, "items" is not read, so an off-numbered
+            // answer in "translations" is not the only answer and never wins.
+            #"{"translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"1","text":"Öffnen"}]}"#,
+            #"{"items":[{"id":"1","text":"Öffnen"}],"translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[{"id":"3","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[{"id":"2","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[{"text":"Open"}]}"#,
+            #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[]}"#,
         ]
         for reply in rejected {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]).isEmpty, "\(reply)")
@@ -386,6 +394,10 @@ struct TranslationTests {
             #"{"translations":[{"id":-9223372036854775808,"text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"2","text":"Öffnen"}]}"#,
             #"Sure: {"id":"2","text":"Öffnen"}"#,
+            // Id "1" in "translations" is used next to an echoed request "items" list.
+            #"{"translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Open"}]}"#,
+            #"{"items":[{"id":"2","text":"Öffnen"}]}"#,
         ]
         for reply in accepted {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]) == ["1": .text("Öffnen")], "\(reply)")
@@ -465,6 +477,38 @@ struct TranslationTests {
         #expect(written.entry("b")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Schließen"))
         // One discarded batch request plus one single-item request per item.
         #expect(await calls.prompts.count == 3)
+    }
+
+    /// PR #9 review: after a discarded batch, a single-item retry answering an off-numbered
+    /// id under "translations" and id "1" under "items" wrote the off-numbered text. The item
+    /// must fail, with nothing written and no fingerprint stamped.
+    @Test func offNumberedAnswerNextToItemsContainerFailsTheRetry() async throws {
+        let (root, project) = try project([
+            "a": TestSupport.manual("Open"),
+            "b": TestSupport.manual("Close"),
+        ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
+        let calls = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await calls.append(user)
+            if user.contains("Open"), user.contains("Close") {
+                return #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"3","text":"Schließen"}]}"#
+            }
+            return user.contains("Close")
+                ? #"{"translations":[{"id":"1","text":"Schließen"}]}"#
+                : #"{"translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"1","text":"Öffnen"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 1)
+        #expect(report.failed.map(\.key) == ["a"])
+        #expect(report.aborted == nil)
+        let written = try catalog(root)
+        #expect(written.entry("a")?.localization("de") == nil)
+        #expect(written.entry("b")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Schließen"))
+        let fingerprints = try FingerprintStore.load(root: root)
+        #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "a", locale: "de") == nil)
+        #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "b", locale: "de") != nil)
+        // One discarded batch request, two failed retries for "a", one retry for "b".
+        #expect(await calls.prompts.count == 4)
     }
 
     @Test func conflictingDuplicateIdsAreNotUsed() {

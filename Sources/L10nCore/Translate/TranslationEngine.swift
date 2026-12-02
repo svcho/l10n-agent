@@ -809,9 +809,13 @@ public final class TranslationEngine: @unchecked Sendable {
         var malformedID = false
         var labeledInRange = false
         var parsedJSON = false
+        /// Both "translations" and "items" present: only one of them is read, so an answer in the
+        /// other is unseen and an off-numbered answer cannot be called the only one.
+        var severalContainers = false
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
            let value = try? JSONParser.parse(String(text[first...last])) {
             parsedJSON = true
+            severalContainers = value["translations"] != nil && value["items"] != nil
             let list: [JSONValue]
             if case .array(let array)? = value["translations"] {
                 list = array
@@ -881,11 +885,12 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         if !unknownIDs.isEmpty {
-            // One item, and the reply answered only one other id, consistently, with nothing
-            // under id "1" and no unlabeled answer: that answer can only belong to the item.
+            // One item, and the reply answered only one other id, consistently, in its only answer
+            // container, with nothing under id "1" and no unlabeled answer: that answer can only
+            // belong to the item.
             var distinct: [UnitResult] = []
             for answer in offNumbered where !distinct.contains(answer) { distinct.append(answer) }
-            if units.count == 1, !malformedID, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
+            if units.count == 1, !malformedID, !severalContainers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
                 results = ["1": only]
             } else {
                 let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
