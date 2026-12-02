@@ -290,14 +290,160 @@ struct TranslationTests {
         #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Hallo","forms":{"other":"x"}},{"id":"2","forms":{"one":"a","other":"b"}}]}"#, expecting: [plain, plural])["1"] == .text("Hallo"))
     }
 
-    @Test func rejectsTranslationsWithoutWords() async throws {
-        let (root, project) = try project(["greet": TestSupport.manual("Welcome back")], config: "locales: [de]\ntranslator: { maxRetries: 1 }\n")
-        // The model copies the prompt's "..." example.
-        let model = ScriptedChatModel { _, _ in #"{"translations":[{"id":"1","text":"..."}]}"# }
+    // MARK: Reply ids
+
+    /// Ids come from the model. In a multi-item batch only "1"…"n" map to an item; any other
+    /// id (Int.min trapped at `id - 1`) must be ignored without arithmetic on it.
+    @Test func parseResponseIgnoresOutOfRangeIdsWithoutTrapping() {
+        let plain = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Dark mode", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let plural = TranslationUnit(id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"], comment: nil, reason: "missing")
+        let units = [plain, plural]
+        let bad = ["-9223372036854775808", "9223372036854775807", "9223372036854775808", "-99999999999999999999", "0", "-1", "3", "+1", "01", "1.0", "1e0", "Infinity"]
+        for id in bad {
+            for literal in [#""\#(id)""#, id] {
+                let reply = #"{"translations":[{"id":\#(literal),"text":"Dunkel","forms":{"one":"a","other":"b"}}]}"#
+                let parsed = TranslationEngine.parseResponse(reply, expecting: units)
+                #expect(parsed["1"] == nil && parsed["2"] == nil, "id \(literal)")
+            }
+        }
+        // Int.min and Int.max next to valid ids: the valid ones still parse.
+        let mixed = #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":"1","text":"Dunkel"},{"id":2,"forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#
+        let parsed = TranslationEngine.parseResponse(mixed, expecting: units)
+        #expect(parsed["1"] == .text("Dunkel"))
+        #expect(parsed["2"] == .forms(["one": "⟦1⟧ Datei", "other": "⟦1⟧ Dateien"]))
+    }
+
+    @Test func conflictingDuplicateIdsAreNotUsed() {
+        let first = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Open", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let second = TranslationUnit(id: "b", catalog: "c", key: "l", locale: "de", path: [], source: "Close", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let parsed = TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2","text":"Öffnen"}]}"#, expecting: [first, second])
+        #expect(parsed["1"] == .text("Öffnen"))
+        #expect(parsed["2"] == nil)
+        // Repeating the same answer is harmless.
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Öffnen"},{"id":1,"text":"Öffnen"}]}"#, expecting: [first, second])["1"] == .text("Öffnen"))
+        // A single expected item answered twice differently is ambiguous too.
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"}]}"#, expecting: [first]).isEmpty)
+    }
+
+    /// End to end: a multi-item batch whose reply uses Int.min, Int.max, 0, negative and
+    /// duplicate ids. The run must not trap; the unmatched items fail and nothing is written.
+    @Test func badReplyIdsFailItemsInsteadOfCrashing() async throws {
+        let (root, project) = try project([
+            "a": TestSupport.manual("Open"),
+            "b": TestSupport.manual("Close"),
+            "c": [
+                "extractionState": "manual",
+                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]]],
+            ],
+        ], config: "locales: [de]\ntranslator: { maxRetries: 0 }\n")
+        let model = ScriptedChatModel { _, _ in
+            #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":0,"text":"Null"},{"id":-1,"text":"Minus"},{"id":"2","text":"Schließen"},{"id":"2","text":"Zu"},{"id":"1","text":"Öffnen"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 1)
+        #expect(Set(report.failed.map(\.key)) == ["b", "c"])
+        #expect(report.failed.allSatisfy { $0.reason.contains("missing from the reply") })
+        let written = try catalog(root)
+        #expect(written.entry("a")?.localization("de")?.stringUnit?.value == "Öffnen")
+        #expect(written.entry("b")?.localization("de") == nil)
+        #expect(written.entry("c")?.localization("de") == nil)
+    }
+
+    // MARK: Letterless values
+
+    /// Letterless translations are valid: a local emergency number, an emoji, a symbol,
+    /// punctuation and a placeholder-only value. Only a copied "..." is rejected.
+    @Test func modelRepliesWithoutLettersAreAccepted() async throws {
+        let (root, project) = try project([
+            "emergency": TestSupport.manual("Emergency number"),
+            "love": TestSupport.manual("Love"),
+            "next": TestSupport.manual("Next"),
+            "wow": TestSupport.manual("Wow"),
+            "name": TestSupport.manual("Name: %@"),
+            "count": [
+                "extractionState": "manual",
+                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
+            ],
+        ], config: "locales: [de]\n")
+        let answers = ["Emergency number": "110", "Love": "❤️", "Next": "→", "Wow": "!", "Name: ⟦1⟧": "⟦1⟧"]
+        let translator = EchoTranslator(transform: { _, text in answers[text] ?? "?" }, formsTransform: { _, categories, _ in
+            Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ ✓") })
+        })
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: translator.model())
+        #expect(report.failed.isEmpty, "\(report.failed)")
+        #expect(report.translated == 6)
+        let written = try catalog(root)
+        #expect(written.entry("emergency")?.localization("de")?.stringUnit?.value == "110")
+        #expect(written.entry("love")?.localization("de")?.stringUnit?.value == "❤️")
+        #expect(written.entry("next")?.localization("de")?.stringUnit?.value == "→")
+        #expect(written.entry("wow")?.localization("de")?.stringUnit?.value == "!")
+        #expect(written.entry("name")?.localization("de")?.stringUnit?.value == "%@")
+        let forms = written.entry("count")?.localization("de")?.leaves.map(\.unit.value)
+        #expect(forms == ["%lld ✓", "%lld ✓"])
+    }
+
+    @Test func copiedEllipsisExampleIsRejectedForModelReplies() async throws {
+        let (root, project) = try project([
+            "greet": TestSupport.manual("Welcome back"),
+            "count": [
+                "extractionState": "manual",
+                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
+            ],
+        ], config: "locales: [de]\ntranslator: { maxRetries: 1 }\n")
+        // The model copies the prompt's reply format.
+        let model = ScriptedChatModel { _, user in
+            user.contains("\"forms\"") && !user.contains("Welcome")
+                ? #"{"translations":[{"id":"1","forms":{"one":"⟦1⟧ Element","other":"..."}}]}"#
+                : #"{"translations":[{"id":"1","text":"..."},{"id":"2","forms":{"one":"…","other":"⟦1⟧ Elemente"}}]}"#
+        }
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
         #expect(report.translated == 0)
-        #expect(report.failed.first?.reason.contains("no words") == true)
+        #expect(report.failed.count == 2)
+        #expect(report.failed.allSatisfy { $0.reason.contains("\"...\" placeholder") }, "\(report.failed)")
         #expect(try catalog(root).entry("greet")?.localization("de") == nil)
+        #expect(try catalog(root).entry("count")?.localization("de") == nil)
+
+        // A source that is itself an ellipsis may keep it.
+        let ellipsis = TranslationUnit(id: "1", catalog: "c", key: "k", locale: "de", path: ["variations", "device", "mac"], source: "…", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        #expect(TranslationEngine.copiedReplyExample(.text("..."), for: ellipsis) == nil)
+        let loading = TranslationUnit(id: "1", catalog: "c", key: "k", locale: "de", path: [], source: "Loading", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        #expect(TranslationEngine.copiedReplyExample(.text(" ... "), for: loading) != nil)
+        #expect(TranslationEngine.copiedReplyExample(.text("Laden …"), for: loading) == nil)
+    }
+
+    /// `set-translation` and MCP `l10n_set_translations` share `applyProvided`: no model-output
+    /// heuristics, so letterless values (and letterless sources) are accepted.
+    @Test func providedLetterlessValuesAreAccepted() async throws {
+        let (root, project) = try project([
+            "emergency": TestSupport.manual("Emergency number"),
+            "love": TestSupport.manual("Love"),
+            "name": TestSupport.manual("Name: %@"),
+            "loading": TestSupport.manual("Loading"),
+            "badge": TestSupport.manual("%lld"),
+            "bullet": TestSupport.manual("•"),
+            "count": [
+                "extractionState": "manual",
+                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
+            ],
+        ], config: "locales: [de]\n")
+        let report = try TranslationEngine(project: project).applyProvided([
+            ProvidedTranslation(key: "emergency", locale: "de", value: "110"),
+            ProvidedTranslation(key: "love", locale: "de", value: "❤️"),
+            ProvidedTranslation(key: "name", locale: "de", value: "%@"),
+            ProvidedTranslation(key: "loading", locale: "de", value: "..."),
+            ProvidedTranslation(key: "badge", locale: "de", value: "%lld"),
+            ProvidedTranslation(key: "bullet", locale: "de", value: "·"),
+            ProvidedTranslation(key: "count", locale: "de", forms: ["one": "%lld ✓", "other": "%lld ✓"]),
+        ])
+        #expect(report.failed.isEmpty, "\(report.failed)")
+        #expect(report.translated == 7)
+        let written = try catalog(root)
+        #expect(written.entry("emergency")?.localization("de")?.stringUnit?.value == "110")
+        #expect(written.entry("name")?.localization("de")?.stringUnit?.value == "%@")
+        #expect(written.entry("loading")?.localization("de")?.stringUnit?.value == "...")
+        #expect(written.entry("badge")?.localization("de")?.stringUnit?.value == "%lld")
+        #expect(written.entry("bullet")?.localization("de")?.stringUnit?.value == "·")
+        #expect(written.entry("count")?.localization("de")?.leaves.map(\.unit.value) == ["%lld ✓", "%lld ✓"])
     }
 
     // MARK: Catalog scope

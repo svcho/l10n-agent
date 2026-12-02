@@ -175,8 +175,8 @@ struct Translate: AsyncParsableCommand {
             }
             var report = try await engine.run(options, model: chatModel)
             // Tell now, not on the real run, when the translator would be refused.
-            if dryRun, report.planned > 0, let refusal = await TranslationEngine.refusal(project.config.translator, modelOverride: model) {
-                report.warnings.append(refusal)
+            if dryRun, report.planned > 0 {
+                report.warnings += await TranslationEngine.dryRunWarnings(project.config.translator, modelOverride: model, sourceLanguage: project.sourceLanguage, locales: (report.units ?? []).map(\.locale))
             }
             if format == .json {
                 print(JSONOutput.encode(report))

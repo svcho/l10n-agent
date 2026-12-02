@@ -51,22 +51,39 @@ public struct AppleFoundationChatModel: ChatModel {
     public static let modelName = "apple-foundation-model"
 
     public typealias Backend = @Sendable (_ system: String, _ user: String, _ temperature: Double) async throws -> String
+    /// Whether the model supports a locale identifier such as `de` or `pt-BR`.
+    public typealias LocaleSupport = @Sendable (_ identifier: String) -> Bool
 
     public let name: String
     let temperature: Double
     private let backend: Backend
+    private let localeSupport: LocaleSupport
 
     /// Checks availability first and throws `L10nError.translator` with the reason when the
-    /// model cannot run. `availability` and `backend` are test seams.
-    public init(temperature: Double, availability: AppleFoundationAvailability = Self.currentAvailability(), backend: Backend? = nil) throws {
+    /// model cannot run. `availability`, `localeSupport` and `backend` are test seams.
+    public init(temperature: Double, availability: AppleFoundationAvailability = Self.currentAvailability(), backend: Backend? = nil, localeSupport: LocaleSupport? = nil) throws {
         if let message = availability.unavailableMessage { throw L10nError.translator(message) }
         self.name = Self.modelName
         self.temperature = temperature
         self.backend = backend ?? Self.onDeviceBackend
+        self.localeSupport = localeSupport ?? Self.onDeviceLocaleSupport
     }
 
     public func complete(system: String, user: String) async throws -> String {
         try await backend(system, Self.prompt(system: system, user: user), temperature)
+    }
+
+    /// The model does not refuse unsupported languages reliably: asked for Swahili it
+    /// answered in English. So locales are checked with `supportsLocale` before any request.
+    public func unsupportedLanguageReason(source: String, target: String) -> String? {
+        let alternative = "Translate it with provider ollama or openai, or in Xcode."
+        if !localeSupport(source) {
+            return "Apple's on-device model does not support the source language \(LanguageNames.displayName(source)) (\(source)). \(alternative)"
+        }
+        if !localeSupport(target) {
+            return "Apple's on-device model does not support \(LanguageNames.displayName(target)) (\(target)). \(alternative)"
+        }
+        return nil
     }
 
     /// The small on-device model echoes the input unless the task is restated next to it:
@@ -88,6 +105,15 @@ public struct AppleFoundationChatModel: ChatModel {
         #else
         return .frameworkUnavailable
         #endif
+    }
+
+    private static let onDeviceLocaleSupport: LocaleSupport = { identifier in
+        #if canImport(FoundationModels)
+        if #available(macOS 26, *) {
+            return AppleFoundationBridge.supportsLocale(identifier)
+        }
+        #endif
+        return false
     }
 
     private static let onDeviceBackend: Backend = { system, user, temperature in
@@ -117,6 +143,10 @@ enum AppleFoundationBridge {
         }
     }
 
+    static func supportsLocale(_ identifier: String) -> Bool {
+        SystemLanguageModel.default.supportsLocale(Locale(identifier: identifier))
+    }
+
     static func respond(system: String, user: String, temperature: Double) async throws -> String {
         // Translation is a content transformation: the permissive guardrails avoid false
         // refusals on ordinary UI strings. Still the same on-device system model.
@@ -132,7 +162,7 @@ enum AppleFoundationBridge {
     static func message(for error: LanguageModelSession.GenerationError) -> String {
         switch error {
         case .exceededContextWindowSize:
-            return "The on-device Apple model's context window was exceeded. Lower translator.batchSize (or pass --batch-size)."
+            return "The on-device Apple model's context window (about 4K tokens, prompt included) was exceeded. Lower translator.batchSize (or pass --batch-size). A single string can also be too long on its own (even with batch size 1): translate that key with provider ollama or openai, or in Xcode."
         case .unsupportedLanguageOrLocale:
             return "The on-device Apple model does not support this language. Translate it with provider ollama or openai, or in Xcode."
         case .guardrailViolation, .refusal:

@@ -129,6 +129,65 @@ struct AppleFoundationModelTests {
         #expect(config.provider == .ollama)
         #expect(config.model == "qwen3")
     }
+
+    /// Answers every item of a request with "[locale] text", like a model that does translate.
+    fileprivate static func echoBackend(calls: Calls) -> AppleFoundationChatModel.Backend {
+        { system, prompt, _ in
+            await calls.append(prompt)
+            let locale = system.firstMatch(of: /\(([a-zA-Z-]+)\)\./).map { String($0.1) } ?? "?"
+            let input = prompt.components(separatedBy: "Input:\n").last ?? ""
+            let request = try JSONSerialization.jsonObject(with: Data(input.utf8)) as! [String: Any]
+            let translations: [[String: Any]] = (request["items"] as! [[String: Any]]).map { item in
+                ["id": item["id"] as! String, "text": "[\(locale)] \(item["text"] as? String ?? "")"]
+            }
+            return String(decoding: try JSONSerialization.data(withJSONObject: ["translations": translations]), as: UTF8.self)
+        }
+    }
+
+    /// The live model answered Swahili requests in English instead of refusing. Unsupported
+    /// locales are checked up front: reported by name, never requested, never written.
+    @Test func unsupportedTargetLocalesAreSkippedAndReported() async throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de, sw, fr]\ntranslator: { provider: apple }\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home"), "home.done": TestSupport.manual("Done")]),
+        ])
+        let project = try Project.discover(root: root)
+        let calls = Calls()
+        let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: Self.echoBackend(calls: calls), localeSupport: { $0 != "sw" })
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+
+        #expect(report.translated == 4)
+        #expect(report.perLocale == ["de": 2, "fr": 2])
+        #expect(report.failed.count == 2)
+        #expect(report.failed.allSatisfy { $0.locale == "sw" && $0.reason.contains("Swahili (sw)") && $0.reason.contains("nothing was written") })
+        #expect(report.warnings.count == 1)
+        #expect(report.warnings.first?.contains("Swahili (sw): skipped 2 string(s); nothing was written for it.") == true)
+        #expect(report.aborted == nil)
+        #expect(await calls.values.count == 2)
+        #expect(await calls.values.allSatisfy { !$0.contains("Swahili") })
+
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+        #expect(catalog.entry("home.title")?.localization("sw") == nil)
+        #expect(catalog.entry("home.done")?.localization("sw") == nil)
+        #expect(catalog.entry("home.title")?.localization("de")?.stringUnit?.value == "[de] Home")
+        #expect(catalog.entry("home.title")?.localization("fr")?.stringUnit?.value == "[fr] Home")
+        let fingerprints = try FingerprintStore.load(root: root)
+        #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "home.title", locale: "sw") == nil)
+        #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "home.title", locale: "de") != nil)
+    }
+
+    @Test func unsupportedSourceLanguageSkipsEveryLocale() async throws {
+        let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: { _, _, _ in "" }, localeSupport: { $0 != "sw" })
+        #expect(model.unsupportedLanguageReason(source: "en", target: "de") == nil)
+        let target = try #require(model.unsupportedLanguageReason(source: "en", target: "sw"))
+        #expect(target.contains("does not support Swahili (sw)") && target.contains("provider ollama or openai"))
+        let source = try #require(model.unsupportedLanguageReason(source: "sw", target: "de"))
+        #expect(source.contains("source language Swahili (sw)"))
+        #expect(DoctorCommand.languageSupportDetail(model, sourceLanguage: "en", locales: ["de", "fr"]) == nil)
+        #expect(DoctorCommand.languageSupportDetail(model, sourceLanguage: "en", locales: ["de", "sw"])?.contains("skip these locales and write nothing for them: Apple's on-device model does not support Swahili (sw).") == true)
+        // Other providers never claim to know.
+        #expect(ScriptedChatModel { _, _ in "" }.unsupportedLanguageReason(source: "en", target: "sw") == nil)
+    }
 }
 
 private actor Calls {

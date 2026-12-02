@@ -99,6 +99,22 @@ public final class TranslationEngine: @unchecked Sendable {
         }
     }
 
+    /// Warnings for `--dry-run`: why a real run would stop, or which planned target locales
+    /// the translator does not support (a real run skips them and writes nothing for them).
+    public static func dryRunWarnings(_ config: TranslatorConfig, modelOverride: String? = nil, sourceLanguage: String, locales: [String]) async -> [String] {
+        let model: ChatModel
+        do {
+            model = try await ChatModelFactory.make(config, modelOverride: modelOverride)
+        } catch {
+            return ["a real run would stop: \(error)"]
+        }
+        return Set(locales).sorted().compactMap { locale in
+            model.unsupportedLanguageReason(source: sourceLanguage, target: locale).map {
+                "\(LanguageNames.displayName(locale)) (\(locale)): a real run would skip it and write nothing for it. \($0)"
+            }
+        }
+    }
+
     public let project: Project
     public var progress: (@Sendable (String) -> Void)?
 
@@ -381,6 +397,17 @@ public final class TranslationEngine: @unchecked Sendable {
         var done = 0
 
         outer: for locale in byLocale.keys.sorted() {
+            // Checked before anything is sent: an unsupported locale gets no request and no writes.
+            if let reason = model.unsupportedLanguageReason(source: project.sourceLanguage, target: locale) {
+                let units = byLocale[locale]!
+                report.warnings.append("\(LanguageNames.displayName(locale)) (\(locale)): skipped \(units.count) string(s); nothing was written for it. \(reason)")
+                for unit in units {
+                    report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "\(LanguageNames.displayName(locale)) (\(locale)) is not supported by \(model.name); nothing was written"))
+                    failedGroups.insert(GroupKey(unit.catalog, unit.key, unit.locale))
+                }
+                done += units.count
+                continue
+            }
             for batch in Self.batches(byLocale[locale]!, size: batchSize) {
                 progress?("Translating \(LanguageNames.displayName(locale)) (\(locale)): \(done + 1)-\(done + batch.count) of \(planned.units.count)")
                 let outcome: BatchOutcome
@@ -502,7 +529,12 @@ public final class TranslationEngine: @unchecked Sendable {
                 var accepted: [(TranslationUnit, UnitResult)] = []
                 for (index, unit) in group.enumerated() {
                     guard let raw = parsed[String(index + 1)] else {
-                        feedback[unit.id] = parsed.isEmpty ? "The reply was not valid JSON." : "This id was missing from the reply."
+                        feedback[unit.id] = parsed.isEmpty ? "The reply was not valid JSON." : "This id was missing from the reply or answered more than once."
+                        stillPending.append(unit)
+                        continue
+                    }
+                    if let problem = Self.copiedReplyExample(raw, for: unit) {
+                        feedback[unit.id] = problem
                         stillPending.append(unit)
                         continue
                     }
@@ -544,6 +576,32 @@ public final class TranslationEngine: @unchecked Sendable {
         return outcome
     }
 
+    /// Model replies only: the reply format in the prompt uses "..." as the value, and small
+    /// models sometimes copy it instead of translating. Nothing else is rejected for lacking
+    /// letters: "110", "❤️", "→" or "%@" are valid translations, and manual values never get
+    /// this check. A source that is itself an ellipsis may keep it.
+    static func copiedReplyExample(_ raw: UnitResult, for unit: TranslationUnit) -> String? {
+        func isEllipsis(_ text: String) -> Bool {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed == "..." || trimmed == "…"
+        }
+        switch raw {
+        case .text(let text):
+            if isEllipsis(text), !isEllipsis(unit.source ?? "") {
+                return "The translation is the \"...\" placeholder from the reply format; translate the text."
+            }
+        case .forms(let forms):
+            for category in (unit.categories ?? forms.keys.sorted()) {
+                guard let text = forms[category], isEllipsis(text) else { continue }
+                let reference = unit.sourceForms?[category] ?? unit.sourceForms?["other"] ?? ""
+                if !isEllipsis(reference) {
+                    return "Form \(category) is the \"...\" placeholder from the reply format; translate the text."
+                }
+            }
+        }
+        return nil
+    }
+
     /// IDs of plain units whose translation equals another unit's translation although
     /// their sources differ.
     static func mixedUpUnits(_ results: [(TranslationUnit, UnitResult)]) -> Set<String> {
@@ -577,10 +635,6 @@ public final class TranslationEngine: @unchecked Sendable {
             if let problem = FormatParity.wrapperProblem(source: source, target: restored) {
                 return .failure(Problem(message: "The translation \(problem); return only the translated text."))
             }
-            // Small models sometimes return the prompt's "..." example instead of a translation.
-            if FormatSpecifier.hasText(source), !FormatSpecifier.hasText(restored) {
-                return .failure(Problem(message: "The translation has no words; translate the text."))
-            }
             return .success(.text(restored))
         case (.forms(let forms), let sourceForms?):
             let categories = unit.categories ?? ["one", "other"]
@@ -600,9 +654,6 @@ public final class TranslationEngine: @unchecked Sendable {
                 let restored = restoredForms[category]!
                 if let problem = FormatParity.wrapperProblem(source: reference, target: restored) {
                     return .failure(Problem(message: "Form \(category) \(problem); return only the translated text."))
-                }
-                if FormatSpecifier.hasText(reference), !FormatSpecifier.hasText(restored) {
-                    return .failure(Problem(message: "Form \(category) has no words; translate the text."))
                 }
                 // "other" covers arbitrary counts and must keep every argument; other
                 // categories may drop the count ("One file") but must not hard-code it.
@@ -718,6 +769,7 @@ public final class TranslationEngine: @unchecked Sendable {
         }
         var results: [String: UnitResult] = [:]
         var unlabeled: [UnitResult] = []
+        var conflicting: Set<String> = []
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
            let value = try? JSONParser.parse(String(text[first...last])) {
             let list: [JSONValue]
@@ -745,9 +797,10 @@ public final class TranslationEngine: @unchecked Sendable {
                 }
                 // Small models sometimes add a "text" (often the translated comment) next to
                 // the forms of a plural item; the forms are the answer there.
-                // A single expected item accepts any id (see below).
-                let index = units.count == 1 ? 0 : id.flatMap(Int.init).map { $0 - 1 }
-                let expectsForms = index.map { units.indices.contains($0) && units[$0].isPlural } ?? false
+                // A single expected item accepts any id (see below). Ids come from the model:
+                // only 1…n map to an item, checked before any arithmetic (Int.min - 1 traps).
+                let index = units.count == 1 ? 0 : id.flatMap(Int.init).flatMap { $0 >= 1 && $0 <= units.count ? $0 - 1 : nil }
+                let expectsForms = index.map { units[$0].isPlural } ?? false
                 let result: UnitResult
                 if expectsForms, let forms, !forms.isEmpty {
                     result = .forms(forms)
@@ -758,9 +811,16 @@ public final class TranslationEngine: @unchecked Sendable {
                 } else {
                     continue
                 }
-                if let id { results[id] = result } else { unlabeled.append(result) }
+                guard let id else {
+                    unlabeled.append(result)
+                    continue
+                }
+                // An id answered twice with different results is ambiguous: neither is used.
+                if let previous = results[id], previous != result { conflicting.insert(id) }
+                results[id] = result
             }
         }
+        for id in conflicting { results[id] = nil }
 
         if units.count == 1, results["1"] == nil {
             let answers = Array(results.values) + unlabeled

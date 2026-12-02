@@ -184,6 +184,8 @@ public struct TranslatorConfig: Codable, Sendable, Equatable {
     public var model: String?
     public var batchSize: Int
     public var maxRetries: Int
+    /// HTTP request timeout for `ollama` and `openai`. No effect for `apple`: the on-device
+    /// model runs in-process and FoundationModels offers no request timeout.
     public var timeoutSeconds: Double
     public var temperature: Double
     /// Allow non-localhost endpoints and Ollama `:cloud` models. Off by default so

@@ -118,7 +118,7 @@ public enum InitCommand {
         if provider == .apple {
             translator = """
               provider: apple            # ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device, macOS 26+)
-              # baseURL and model are not used by apple
+              # baseURL, model and timeoutSeconds are not used by apple
               batchSize: \(TranslatorConfig.defaultBatchSize(for: .apple))               # small context window on the on-device model
             """
         } else {

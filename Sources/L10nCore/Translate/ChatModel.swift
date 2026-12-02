@@ -9,6 +9,14 @@ public protocol ChatModel: Sendable {
     /// Human-readable model identifier recorded in reports.
     var name: String { get }
     func complete(system: String, user: String) async throws -> String
+    /// Why this model cannot translate from `source` into `target` (both locale
+    /// identifiers), or nil when it can or cannot tell. Checked once per target locale
+    /// before anything is sent; an unsupported locale is reported and nothing is written for it.
+    func unsupportedLanguageReason(source: String, target: String) -> String?
+}
+
+extension ChatModel {
+    public func unsupportedLanguageReason(source: String, target: String) -> String? { nil }
 }
 
 /// Test double: answers from a closure.
