@@ -809,23 +809,38 @@ public final class TranslationEngine: @unchecked Sendable {
         var malformedID = false
         var labeledInRange = false
         var parsedJSON = false
-        /// Both "translations" and "items" present: only one of them is read, so an answer in the
-        /// other is unseen and an off-numbered answer cannot be called the only one.
-        var severalContainers = false
+        /// The reply holds an answer the parser does not read: more than one answer source on the
+        /// reply object (a top-level answer, "translations", "items"; only one is read), or an
+        /// element of the read list that is skipped (not an object, no usable answer, or its own
+        /// nested list). An off-numbered answer then cannot be called the only one.
+        var unreadAnswers = false
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
            let value = try? JSONParser.parse(String(text[first...last])) {
             parsedJSON = true
-            severalContainers = value["translations"] != nil && value["items"] != nil
+            let sources = [
+                value["id"] != nil || value["text"] != nil || value["forms"] != nil,
+                value["translations"] != nil,
+                value["items"] != nil,
+            ]
+            unreadAnswers = sources.filter { $0 }.count > 1
             let list: [JSONValue]
+            let readsList: Bool
             if case .array(let array)? = value["translations"] {
                 list = array
+                readsList = true
             } else if case .array(let array)? = value["items"] {
                 list = array
+                readsList = true
             } else {
                 list = [value]
+                readsList = false
             }
             for element in list {
-                guard let object = element.objectValue else { continue }
+                guard let object = element.objectValue else {
+                    unreadAnswers = true
+                    continue
+                }
+                if readsList, object["translations"] != nil || object["items"] != nil { unreadAnswers = true }
                 let id: String?
                 switch object["id"] {
                 case .string(let value)?: id = value
@@ -870,6 +885,7 @@ public final class TranslationEngine: @unchecked Sendable {
                 } else if let forms {
                     result = .forms(forms)
                 } else {
+                    unreadAnswers = true
                     continue
                 }
                 if isOffNumbered {
@@ -886,11 +902,11 @@ public final class TranslationEngine: @unchecked Sendable {
         }
         if !unknownIDs.isEmpty {
             // One item, and the reply answered only one other id, consistently, in its only answer
-            // container, with nothing under id "1" and no unlabeled answer: that answer can only
-            // belong to the item.
+            // source, with nothing under id "1", no unlabeled answer and nothing left unread: that
+            // answer can only belong to the item.
             var distinct: [UnitResult] = []
             for answer in offNumbered where !distinct.contains(answer) { distinct.append(answer) }
-            if units.count == 1, !malformedID, !severalContainers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
+            if units.count == 1, !malformedID, !unreadAnswers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
                 results = ["1": only]
             } else {
                 let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")

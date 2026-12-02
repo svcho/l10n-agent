@@ -376,6 +376,31 @@ struct TranslationTests {
             #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[{"id":"2","text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[{"text":"Open"}]}"#,
             #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[]}"#,
+            // PR #9 review round 3: a top-level answer next to a list is not read either, so the
+            // list's off-numbered answer is not the only answer (any key order, either list).
+            #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Schließen"}],"id":"1","text":"Öffnen"}"#,
+            #"{"text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"id":"1","translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"forms":{"other":"Öffnen"},"translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"id":"2","text":"Schließen","translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"id":"1","text":"Öffnen","items":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"items":[{"id":"2","text":"Schließen"}],"text":"Öffnen"}"#,
+            #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"items":[{"id":"1","text":"Öffnen"}],"text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#,
+            // A top-level off-numbered answer next to a list key that is not a list.
+            #"{"id":"2","text":"Schließen","translations":{"id":"1","text":"Öffnen"}}"#,
+            #"{"id":"2","text":"Schließen","items":"Öffnen"}"#,
+            #"{"id":"2","text":"Schließen","translations":null}"#,
+            // List elements the parser skips may hold the real answer.
+            #"{"translations":[{"id":"2","text":"Schließen"},"Öffnen"]}"#,
+            #"{"translations":[{"id":"2","text":"Schließen"},null]}"#,
+            #"{"translations":[{"id":"2","text":"Schließen"},{"translation":"Öffnen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Schließen","translations":[{"id":"1","text":"Öffnen"}]}]}"#,
+            #"{"items":[{"id":"2","text":"Schließen","items":[{"id":"1","text":"Öffnen"}]}]}"#,
+            // Duplicate keys make the JSON invalid instead of hiding one of the answers.
+            #"{"id":"2","text":"Schließen","text":"Öffnen"}"#,
+            #"{"translations":[{"id":"2","text":"Schließen"}],"translations":[{"id":"1","text":"Öffnen"}]}"#,
         ]
         for reply in rejected {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]).isEmpty, "\(reply)")
@@ -397,6 +422,11 @@ struct TranslationTests {
             // Id "1" in "translations" is used next to an echoed request "items" list.
             #"{"translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Open"}]}"#,
+            #"{"items":[{"id":"1","text":"Open"}],"translations":[{"id":"1","text":"Öffnen"}]}"#,
+            // Id "1" in a list is used next to an echoed top-level item.
+            #"{"id":"1","text":"Open","translations":[{"id":"1","text":"Öffnen"}]}"#,
+            #"{"items":[{"id":"1","text":"Öffnen"}],"text":"Open"}"#,
+            #"{"id":"1","text":"Open","translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Open"}]}"#,
             #"{"items":[{"id":"2","text":"Öffnen"}]}"#,
         ]
         for reply in accepted {
@@ -480,35 +510,45 @@ struct TranslationTests {
     }
 
     /// PR #9 review: after a discarded batch, a single-item retry answering an off-numbered
-    /// id under "translations" and id "1" under "items" wrote the off-numbered text. The item
-    /// must fail, with nothing written and no fingerprint stamped.
-    @Test func offNumberedAnswerNextToItemsContainerFailsTheRetry() async throws {
-        let (root, project) = try project([
-            "a": TestSupport.manual("Open"),
-            "b": TestSupport.manual("Close"),
-        ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
-        let calls = CallLog()
-        let model = ScriptedChatModel { _, user in
-            await calls.append(user)
-            if user.contains("Open"), user.contains("Close") {
-                return #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"3","text":"Schließen"}]}"#
+    /// id in one answer source and something else in another (id "1" under "items", or a
+    /// top-level answer next to "translations") wrote the off-numbered text. The item must
+    /// fail, with nothing written and no fingerprint stamped.
+    @Test func offNumberedAnswerNextToAnotherAnswerSourceFailsTheRetry() async throws {
+        let retryReplies = [
+            #"{"translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"1","text":"Öffnen"}]}"#,
+            // Round 3, the reviewer's exact reply: the CLI wrote "Schließen" for "Open".
+            #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Schließen"}],"id":"1","text":"Öffnen"}"#,
+            #"{"id":"1","text":"Öffnen","items":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"translations":[{"id":"2","text":"Schließen"},"Öffnen"]}"#,
+        ]
+        for retry in retryReplies {
+            let (root, project) = try project([
+                "a": TestSupport.manual("Open"),
+                "b": TestSupport.manual("Close"),
+            ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
+            let calls = CallLog()
+            let model = ScriptedChatModel { _, user in
+                await calls.append(user)
+                if user.contains("Open"), user.contains("Close") {
+                    return #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"3","text":"Schließen"}]}"#
+                }
+                return user.contains("Close") ? #"{"translations":[{"id":"1","text":"Schließen"}]}"# : retry
             }
-            return user.contains("Close")
-                ? #"{"translations":[{"id":"1","text":"Schließen"}]}"#
-                : #"{"translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"1","text":"Öffnen"}]}"#
+            let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+            #expect(report.translated == 1, "\(retry)")
+            #expect(report.failed.map(\.key) == ["a"], "\(retry)")
+            #expect(report.aborted == nil)
+            let written = try catalog(root)
+            #expect(written.entry("a")?.localization("de") == nil, "\(retry)")
+            #expect(written.entry("b")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Schließen"))
+            let fingerprints = try FingerprintStore.load(root: root)
+            #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "a", locale: "de") == nil, "\(retry)")
+            #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "b", locale: "de") != nil)
+            // One discarded batch request, two failed retries for "a", one retry for "b".
+            #expect(await calls.prompts.count == 4, "\(retry)")
         }
-        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
-        #expect(report.translated == 1)
-        #expect(report.failed.map(\.key) == ["a"])
-        #expect(report.aborted == nil)
-        let written = try catalog(root)
-        #expect(written.entry("a")?.localization("de") == nil)
-        #expect(written.entry("b")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Schließen"))
-        let fingerprints = try FingerprintStore.load(root: root)
-        #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "a", locale: "de") == nil)
-        #expect(fingerprints.fingerprint(catalog: "App/Localizable.xcstrings", key: "b", locale: "de") != nil)
-        // One discarded batch request, two failed retries for "a", one retry for "b".
-        #expect(await calls.prompts.count == 4)
     }
 
     @Test func conflictingDuplicateIdsAreNotUsed() {
