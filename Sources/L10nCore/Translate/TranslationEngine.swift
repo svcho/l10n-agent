@@ -149,7 +149,10 @@ public final class TranslationEngine: @unchecked Sendable {
         }
         // Target locales come from the whole project, even when only some catalogs are processed.
         let allLocales = project.targetLocales(catalogs: allCatalogs)
-        let locales = options.locales.map { requested in requested.filter { $0 != project.sourceLanguage } } ?? allLocales
+        // Repeated locales (`--locale sw sw`, or a config that lists one twice) count once.
+        var seen: Set<String> = []
+        let locales = (options.locales.map { requested in requested.filter { $0 != project.sourceLanguage } } ?? allLocales)
+            .filter { seen.insert($0).inserted }
         return Loaded(catalogs: catalogs, order: order, fingerprints: try FingerprintStore.load(root: project.root), locales: locales)
     }
 
@@ -789,7 +792,11 @@ public final class TranslationEngine: @unchecked Sendable {
     /// answers, may have shifted its numbering, so none of its answers is used. An id answered
     /// twice with different results is ambiguous and not used either; with a single expected
     /// item that discards the reply. A single expected item also accepts one unlabeled answer
-    /// (or a bare-text reply for a plain item) when nothing else was answered.
+    /// (or a bare-text reply for a plain item) when nothing else was answered, and a lone
+    /// off-numbered id (only id "2", or only "17", answered consistently) when no other id
+    /// and no unlabeled answer appears and the reply is one JSON object with one answer source
+    /// (leading prose and a code fence aside): with one item there is nothing it could be
+    /// shifted to. An object sliced out of an array or next to other JSON never takes it.
     static func parseReply(_ response: String, expecting units: [TranslationUnit] = []) -> ParsedReply {
         var text = response
         while let start = text.range(of: "<think>"), let end = text.range(of: "</think>", range: start.upperBound..<text.endIndex) {
@@ -799,34 +806,69 @@ public final class TranslationEngine: @unchecked Sendable {
         var unlabeled: [UnitResult] = []
         var conflicting: Set<String> = []
         var unknownIDs: [String] = []
+        /// Answers under ids outside "1"…"n"; kept only for a single expected item.
+        var offNumbered: [UnitResult] = []
+        var malformedID = false
+        var labeledInRange = false
         var parsedJSON = false
+        /// The reply holds an answer the parser does not read: more than one answer source on the
+        /// reply object (a top-level answer, "translations", "items"; only one is read), or an
+        /// element of the read list that is skipped (not an object, no usable answer, or its own
+        /// nested list). An off-numbered answer then cannot be called the only one.
+        var unreadAnswers = false
+        /// The parsed object is the whole reply, not a slice of a larger value: only then may a
+        /// lone off-numbered answer be called the only answer.
+        var objectIsWholeReply = false
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
            let value = try? JSONParser.parse(String(text[first...last])) {
             parsedJSON = true
+            objectIsWholeReply = Self.isOnlyJSONValue(prefix: text[..<first], suffix: text[text.index(after: last)...])
+            let sources = [
+                value["id"] != nil || value["text"] != nil || value["forms"] != nil,
+                value["translations"] != nil,
+                value["items"] != nil,
+            ]
+            unreadAnswers = sources.filter { $0 }.count > 1
             let list: [JSONValue]
+            let readsList: Bool
             if case .array(let array)? = value["translations"] {
                 list = array
+                readsList = true
             } else if case .array(let array)? = value["items"] {
                 list = array
+                readsList = true
             } else {
                 list = [value]
+                readsList = false
             }
             for element in list {
-                guard let object = element.objectValue else { continue }
+                guard let object = element.objectValue else {
+                    unreadAnswers = true
+                    continue
+                }
+                if readsList, object["translations"] != nil || object["items"] != nil { unreadAnswers = true }
                 let id: String?
                 switch object["id"] {
                 case .string(let value)?: id = value
                 case .number(let value)?: id = value
                 case nil: id = nil
-                case .some: id = "(not a string)"
+                case .some:
+                    id = "(not a string)"
+                    malformedID = true
                 }
                 // Only "1"…"n" map to an item, checked before any arithmetic (Int.min - 1 traps).
-                let index: Int?
+                var index: Int?
+                var isOffNumbered = false
                 if let id {
                     index = Int(id).flatMap { $0 >= 1 && $0 <= units.count && String($0) == id ? $0 - 1 : nil }
                     if index == nil, !units.isEmpty {
                         unknownIDs.append(id)
-                        continue
+                        // A single expected item may still take a lone off-numbered answer (below).
+                        guard units.count == 1 else { continue }
+                        index = 0
+                        isOffNumbered = true
+                    } else {
+                        labeledInRange = true
                     }
                 } else {
                     index = units.count == 1 ? 0 : nil
@@ -849,6 +891,11 @@ public final class TranslationEngine: @unchecked Sendable {
                 } else if let forms {
                     result = .forms(forms)
                 } else {
+                    unreadAnswers = true
+                    continue
+                }
+                if isOffNumbered {
+                    offNumbered.append(result)
                     continue
                 }
                 guard let id else {
@@ -860,9 +907,18 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         if !unknownIDs.isEmpty {
-            let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
-            let expected = units.count == 1 ? "\"1\"" : "\"1\"…\"\(units.count)\""
-            return ParsedReply(rejection: "The reply used ids that were not in the request (\(shown)). Answer only ids \(expected), each exactly once.")
+            // One item, and the reply is one JSON object that answered only one other id,
+            // consistently, in its only answer source, with nothing under id "1", no unlabeled
+            // answer and nothing left unread: that answer can only belong to the item.
+            var distinct: [UnitResult] = []
+            for answer in offNumbered where !distinct.contains(answer) { distinct.append(answer) }
+            if units.count == 1, objectIsWholeReply, !malformedID, !unreadAnswers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
+                results = ["1": only]
+            } else {
+                let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
+                let expected = units.count == 1 ? "\"1\"" : "\"1\"…\"\(units.count)\""
+                return ParsedReply(rejection: "The reply used ids that were not in the request (\(shown)). Answer only ids \(expected), each exactly once.")
+            }
         }
         for id in conflicting { results[id] = nil }
         if !units.isEmpty {
@@ -900,6 +956,18 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         return ParsedReply(results: results)
+    }
+
+    /// Whether the text around a parsed `{…}` slice holds no other JSON: before the object only
+    /// prose and an opening code fence (no `[`, `]`, `{`, `}` or `"`, so the object is not an
+    /// element or member of a larger value and follows no quoted value), after it only whitespace
+    /// and a closing code fence. An object cut out of an array, or next to another value, fails.
+    static func isOnlyJSONValue(prefix: Substring, suffix: Substring) -> Bool {
+        let trailing = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trailing.isEmpty || trailing == "```" else { return false }
+        // Scalars, not characters: a combining mark must not hide a bracket inside a grapheme.
+        let structural: Set<Unicode.Scalar> = ["[", "]", "{", "}", "\""]
+        return !prefix.unicodeScalars.contains { structural.contains($0) }
     }
 
     static func stripCodeFence(_ text: String) -> String {

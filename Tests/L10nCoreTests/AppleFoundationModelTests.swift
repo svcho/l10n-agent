@@ -249,6 +249,31 @@ struct AppleFoundationModelTests {
         #expect(catalog.entry("home.title")?.localization("de") == nil)
     }
 
+    /// `--locale sw sw` (or a config listing a locale twice) trapped on a duplicate dictionary
+    /// key. Repeated locales count once: one warning, one German batch request
+    /// for both strings (unsupported Swahili gets none), no crash.
+    @Test func repeatedLocalesCountOnce() async throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de, sw, de, sw]\ntranslator: { provider: apple }\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home"), "home.done": TestSupport.manual("Done")]),
+        ])
+        let project = try Project.discover(root: root)
+        let calls = Calls()
+        let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: Self.echoBackend(calls: calls), localeSupport: { $0 != "sw" })
+        let dryRun = try await TranslationEngine(project: project).run(TranslateOptions(locales: ["sw", "de", "sw", "de"], dryRun: true), model: model)
+        #expect(dryRun.planned == 4)
+        for options in [TranslateOptions(locales: ["sw", "sw", "de", "de"]), TranslateOptions()] {
+            let report = try await TranslationEngine(project: project).run(options, model: model)
+            #expect(report.warnings.filter { $0.contains("Swahili (sw)") }.count == 1, "\(report.warnings)")
+            #expect(report.failed.filter { $0.locale == "sw" }.count == 2)
+        }
+        // The first run translated German once; the second had nothing left to do there.
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+        #expect(catalog.entry("home.title")?.localization("de")?.stringUnit?.state == "needs_review")
+        #expect(catalog.entry("home.title")?.localization("sw") == nil)
+        #expect(await calls.values.count == 1)
+    }
+
     @Test func unsupportedSourceLanguageSkipsEveryLocale() async throws {
         let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: { _, _, _ in "" }, localeSupport: { $0 != "sw" })
         #expect(model.unsupportedLanguageReason(source: "en", target: "de") == nil)
