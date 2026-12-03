@@ -107,6 +107,25 @@ struct LinterTests {
         #expect(json == report)
     }
 
+    /// A config that lists a locale twice trapped `status` on a duplicate dictionary key and
+    /// doubled the locales in `lint` and `doctor`. It counts once, in first-occurrence order.
+    @Test func repeatedConfiguredLocalesCountOnce() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [ja, en, de, ja, de]\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
+        ])
+        let project = try Project.discover(root: root)
+        #expect(project.targetLocales(catalogs: try project.loadCatalogs()) == ["ja", "de"])
+
+        let status = try StatusCommand.run(project: project)
+        #expect(status.targetLocales == ["ja", "de"])
+        #expect(status.catalogs.map { $0.locales.map(\.locale) } == [["ja", "de"]])
+
+        let missing = try Linter(project: project).run().diagnostics.filter { $0.rule == Rules.missingTranslation.id }
+        #expect(missing.map(\.locales) == [["ja", "de"]])
+        #expect(missing.first?.message == "Key \"home.title\" is missing translations for ja, de")
+    }
+
     @Test func configRejectsUnknownKeys() throws {
         let root = try TestSupport.makeProject([".l10n-agent.yml": "locale: [de]\n"])
         #expect(throws: L10nError.self) { try Project.discover(root: root) }

@@ -253,10 +253,12 @@ public struct Project: Sendable {
     }
 
     /// Locales that must be translated: config, then Xcode `knownRegions`, then catalog contents.
+    /// A locale the config lists twice counts once (first occurrence keeps its place).
     public func targetLocales(catalogs: [StringCatalog]) -> [String] {
         let source = sourceLanguage
         if let configured = config.locales {
-            return configured.filter { $0 != source }
+            var seen: Set<String> = []
+            return configured.filter { $0 != source && seen.insert($0).inserted }
         }
         let regions = xcode.knownRegions.filter { $0 != "Base" && $0 != source }
         if !regions.isEmpty { return regions }

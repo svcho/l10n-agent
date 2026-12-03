@@ -102,6 +102,18 @@ struct MCPServerTests {
         #expect(text(statusContent).contains("\"keys\" : 5"))
     }
 
+    /// `l10n_status` trapped (taking the server down) when the config listed a locale twice.
+    @Test func statusCountsRepeatedConfiguredLocalesOnce() async throws {
+        let root = try makeProject()
+        try "locales: [ja, de, ja]\ncodeStyle: symbols\n".write(to: root.appendingPathComponent(".l10n-agent.yml"), atomically: true, encoding: .utf8)
+        let client = try await connect(root: root)
+        let (content, isError) = try await client.callTool(name: "l10n_status")
+        #expect(isError == false)
+        let report = try JSONDecoder().decode(StatusReport.self, from: Data(text(content).utf8))
+        #expect(report.targetLocales == ["ja", "de"])
+        #expect(report.catalogs.map { $0.locales.map(\.locale) } == [["ja", "de"]])
+    }
+
     @Test func rejectsPathsOutsideTheProject() async throws {
         let client = try await connect(root: try makeProject())
         let (content, isError) = try await client.callTool(name: "l10n_lint", arguments: ["paths": ["../../etc"]])
