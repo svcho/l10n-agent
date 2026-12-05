@@ -77,7 +77,6 @@ public struct LLMKeyNamer {
 
                 let members = Set(groupMembers[group] ?? [index])
                 let candidateKey = ByteKey(key)
-                let candidateSource = ByteKey(item.sourceValue)
                 let targetCatalog = catalogs[item.catalog]
 
                 if targetCatalog?.contains(key) == true { continue }
@@ -87,7 +86,6 @@ public struct LLMKeyNamer {
                         && other.element.status != .skipped
                         && other.element.catalog == item.catalog
                         && ByteKey(other.element.key) == candidateKey
-                        && (other.element.doNotTranslate == true || ByteKey(other.element.sourceValue) != candidateSource)
                 }
                 if usedByOthers { continue }
 

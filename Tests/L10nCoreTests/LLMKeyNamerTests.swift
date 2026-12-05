@@ -210,6 +210,102 @@ struct LLMKeyNamerTests {
         #expect(applied.skipped.isEmpty, "\(applied.skipped)")
     }
 
+    @Test func literalFileDoesNotClashWithSymbolConsumerInSharedCatalog() async throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": """
+            codeStyle: auto
+            catalogRoutes:
+              - files: "**"
+                catalog: App/Localizable.xcstrings
+            """,
+            "Demo.xcodeproj/project.pbxproj": """
+            // !$*UTF8*$!
+            {
+                archiveVersion = 1;
+                classes = {};
+                objectVersion = 56;
+                objects = {
+                    BUILD = {
+                        isa = XCBuildConfiguration;
+                        name = Debug;
+                        buildSettings = {
+                            STRING_CATALOG_GENERATE_SYMBOLS = YES;
+                        };
+                    };
+                    LIST = {
+                        isa = XCConfigurationList;
+                        buildConfigurations = (BUILD);
+                    };
+                    APP = {
+                        isa = PBXNativeTarget;
+                        name = Demo;
+                        productType = "com.apple.product-type.application";
+                        buildConfigurationList = LIST;
+                    };
+                    ROOT = {
+                        isa = PBXProject;
+                        targets = (APP);
+                    };
+                };
+                rootObject = ROOT;
+            }
+            """,
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+            "App/AppView.swift": """
+            import SwiftUI
+            struct AppView: View {
+                var body: some View {
+                    Text("Account summary")
+                }
+            }
+            """,
+            "Packages/Kit/Package.swift": """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(
+                name: "Kit",
+                targets: [.target(name: "Kit")]
+            )
+            """,
+            "Packages/Kit/Sources/Kit/KitView.swift": """
+            import SwiftUI
+            struct KitView: View {
+                var body: some View {
+                    Text("Widget caption")
+                }
+            }
+            """,
+        ])
+        let project = try Project.discover(root: root)
+        let fixer = Fixer(project: project)
+        let plan = try fixer.plan()
+
+        let appItem = try #require(plan.items.first { $0.file.hasSuffix("AppView.swift") })
+        let kitItem = try #require(plan.items.first { $0.file.hasSuffix("KitView.swift") })
+        #expect(project.usesSymbols(for: root.appendingPathComponent(appItem.file)))
+        #expect(!project.usesSymbols(for: root.appendingPathComponent(kitItem.file)))
+        #expect(appItem.catalog == kitItem.catalog)
+
+        let model = ScriptedChatModel(name: "stub") { _, _ in
+            """
+            {"keys":[
+                {"id":"\(appItem.id)","key":"account.summary.title","comment":"Account summary heading."},
+                {"id":"\(kitItem.id)","key":"account.summaryTitle","comment":"Collides with account.summary.title symbol."}
+            ]}
+            """
+        }
+
+        let improved = try await LLMKeyNamer(project: project, model: model).improve(plan)
+        let updatedApp = try #require(improved.items.first { $0.id == appItem.id })
+        let updatedKit = try #require(improved.items.first { $0.id == kitItem.id })
+
+        #expect(updatedApp.key == "account.summary.title")
+        #expect(updatedKit.key == kitItem.key, "literal-file key must not collide with a symbol-file key in the same catalog")
+
+        let applied = try fixer.apply(improved)
+        #expect(applied.skipped.isEmpty, "\(applied.skipped)")
+    }
+
     @Test func preservesReusesExistingKeyAndDistinctScopeGroups() async throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: symbols\n",
@@ -235,6 +331,14 @@ struct LLMKeyNamerTests {
                 }
             }
             """,
+            "App/SummaryView.swift": """
+            import SwiftUI
+            struct SummaryView: View {
+                var body: some View {
+                    Button("Export archive") {}
+                }
+            }
+            """,
         ])
         let project = try Project.discover(root: root)
         let fixer = Fixer(project: project)
@@ -242,16 +346,22 @@ struct LLMKeyNamerTests {
 
         let settingsExport = try #require(plan.items.first { $0.file.hasSuffix("SettingsView.swift") })
         let profileExports = plan.items.filter { $0.file.hasSuffix("ProfileView.swift") }
+        let summaryExport = try #require(plan.items.first { $0.file.hasSuffix("SummaryView.swift") })
         #expect(settingsExport.reusesExistingKey)
         #expect(settingsExport.key == "settings.exportArchive.button")
         #expect(profileExports.count == 2)
         #expect(profileExports.allSatisfy { !$0.reusesExistingKey && $0.key == profileExports[0].key })
+        #expect(!summaryExport.reusesExistingKey)
+        #expect(summaryExport.key != profileExports[0].key)
 
+        // The model proposes the same key for both ProfileView and SummaryView (different scopes).
+        // ProfileView (sorted first) takes it for both items in its group; SummaryView must keep its own distinct key.
         let model = ScriptedChatModel(name: "stub") { _, _ in
             """
             {"keys":[
                 {"id":"\(profileExports[0].id)","key":"profile.downloadArchive.button","comment":"Primary export button."},
-                {"id":"\(profileExports[1].id)","key":"profile.confirmArchive.button","comment":"Secondary export button."}
+                {"id":"\(profileExports[1].id)","key":"profile.confirmArchive.button","comment":"Secondary export button."},
+                {"id":"\(summaryExport.id)","key":"profile.downloadArchive.button","comment":"Summary export button."}
             ]}
             """
         }
@@ -260,12 +370,15 @@ struct LLMKeyNamerTests {
         let updatedSettings = try #require(improved.items.first { $0.id == settingsExport.id })
         let updatedProfile0 = try #require(improved.items.first { $0.id == profileExports[0].id })
         let updatedProfile1 = try #require(improved.items.first { $0.id == profileExports[1].id })
+        let updatedSummary = try #require(improved.items.first { $0.id == summaryExport.id })
 
         #expect(updatedSettings.key == "settings.exportArchive.button")
         #expect(updatedSettings.reusesExistingKey)
         #expect(updatedProfile0.key == "profile.downloadArchive.button")
         #expect(updatedProfile1.key == "profile.downloadArchive.button", "items from the same Fixer.plan group keep sharing one key")
         #expect(updatedProfile1.comment == "Secondary export button.")
+        #expect(updatedSummary.key == summaryExport.key, "distinct scope groups must not collapse even when they share text")
+        #expect(updatedSummary.comment == "Summary export button.")
 
         let applied = try fixer.apply(improved)
         #expect(applied.skipped.isEmpty, "\(applied.skipped)")
