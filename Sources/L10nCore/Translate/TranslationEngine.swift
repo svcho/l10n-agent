@@ -632,7 +632,10 @@ public final class TranslationEngine: @unchecked Sendable {
         return suspicious
     }
 
-    struct Problem: Error { var message: String }
+    struct Problem: Error, CustomStringConvertible {
+        var message: String
+        var description: String { message }
+    }
 
     func validate(_ raw: UnitResult, for unit: TranslationUnit) -> Result<UnitResult, Problem> {
         switch (raw, unit.sourceForms) {
@@ -699,6 +702,84 @@ public final class TranslationEngine: @unchecked Sendable {
         } catch let error as MaskedText.UnmaskError {
             throw Problem(message: error.description)
         }
+    }
+
+    /// Validates a translation supplied by a caller (`set-translation`, `l10n_set_translations`).
+    /// Unlike model replies these are not masked: the caller's specifiers are kept exactly as
+    /// written and checked against the source, never replaced by the source's.
+    func validateProvided(_ raw: UnitResult, for unit: TranslationUnit) -> Result<UnitResult, Problem> {
+        switch (raw, unit.sourceForms) {
+        case (.text(let text), nil):
+            guard let source = unit.source else { return .failure(Problem(message: "internal: missing source")) }
+            return Self.checkProvided(text, reference: source, allowsOmission: false).map(UnitResult.text)
+        case (.forms(let forms), let sourceForms?):
+            let categories = unit.categories ?? ["one", "other"]
+            var checked: [String: String] = [:]
+            for category in categories {
+                let reference = sourceForms[category] ?? sourceForms["other"] ?? sourceForms.values.first ?? ""
+                guard let text = forms[category] else {
+                    return .failure(Problem(message: "Missing plural form \"\(category)\". Provide forms for: \(categories.joined(separator: ", "))."))
+                }
+                switch Self.checkProvided(text, reference: reference, allowsOmission: category != "other") {
+                case .failure(let problem):
+                    return .failure(Problem(message: "Form \(category): \(problem.message)"))
+                case .success(let value):
+                    // Categories other than "other" may drop the count ("One file") but must
+                    // not hard-code it.
+                    let omitsArgument = FormatSpecifier.argumentSignature(of: value).count < FormatSpecifier.argumentSignature(of: reference).count
+                    if omitsArgument, Self.hasDigitOutsideTokens(value), !Self.hasDigitOutsideTokens(reference) {
+                        return .failure(Problem(message: "Form \(category): use a format specifier for the count instead of a literal number."))
+                    }
+                    checked[category] = value
+                }
+            }
+            return .success(.forms(checked))
+        case (.text, .some):
+            return .failure(Problem(message: "This key varies by plural; provide forms for: \((unit.categories ?? []).joined(separator: ", "))."))
+        case (.forms, nil):
+            return .failure(Problem(message: "This key has a single value; provide a value instead of plural forms."))
+        }
+    }
+
+    /// Checks one provided value against its source value. Leading and trailing whitespace
+    /// comes from the source (as for model output), and a `%` that is not part of a specifier
+    /// is written as `%%` when the source has specifiers, so prose such as "100% sicher"
+    /// cannot turn into a `% s` conversion at runtime.
+    static func checkProvided(_ text: String, reference: String, allowsOmission: Bool) -> Result<String, Problem> {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure(Problem(message: "Empty translation.")) }
+        let leading = String(reference.prefix { $0.isWhitespace })
+        let trailing = String(reference.reversed().prefix { $0.isWhitespace }.reversed())
+        let body = FormatSpecifier.tokens(in: reference).isEmpty ? trimmed : escapeRawPercents(trimmed)
+        let value = leading + body + trailing
+        if let problem = FormatParity.problem(source: reference, target: value, allowsOmission: allowsOmission)
+            ?? FormatParity.useProblem(source: reference, target: value, allowsOmission: allowsOmission) {
+            return .failure(Problem(message: "Placeholder problem: \(problem). Keep each argument's conversion and length as in the source; flags, width and precision may change, and positional forms such as %2$@ may reorder arguments."))
+        }
+        if let problem = FormatParity.wrapperProblem(source: reference, target: value) {
+            return .failure(Problem(message: "The translation \(problem); provide only the translated text."))
+        }
+        return .success(value)
+    }
+
+    /// Escapes every `%` that is not part of a format token.
+    static func escapeRawPercents(_ text: String) -> String {
+        var output = ""
+        var cursor = text.startIndex
+        for token in FormatSpecifier.tokens(in: text) {
+            output += MaskedText.escapePercents(String(text[cursor..<token.range.lowerBound]))
+            output += text[token.range]
+            cursor = token.range.upperBound
+        }
+        return output + MaskedText.escapePercents(String(text[cursor...]))
+    }
+
+    /// Whether a value has an ASCII digit outside its format tokens (a positional `%1$lld`
+    /// does not count).
+    static func hasDigitOutsideTokens(_ text: String) -> Bool {
+        var remaining = text
+        for token in FormatSpecifier.tokens(in: text).reversed() { remaining.removeSubrange(token.range) }
+        return remaining.contains { $0.isASCII && $0.isNumber }
     }
 
     /// Each translated text must use the required term when its own source text uses the
@@ -1076,14 +1157,25 @@ public final class TranslationEngine: @unchecked Sendable {
                 let unit = TranslationUnit(id: "1", catalog: path, key: item.key, locale: item.locale, path: [], source: shape.source, sourceForms: shape.forms, categories: shape.forms == nil ? nil : needed, comment: entry.comment, reason: "provided")
                 let raw: UnitResult
                 if let forms = item.forms {
-                    raw = .forms(forms.filter { !approvedCategories.contains($0.key) }.mapValues { MaskedText(source: $0).text })
+                    // Approved categories are ignored first; anything else must be a plural
+                    // category of the locale, or the caller would think it was saved.
+                    let pending = forms.filter { !approvedCategories.contains($0.key) }
+                    if shape.forms != nil, let categories {
+                        let unknown = pending.keys.filter { !categories.contains($0) }.sorted()
+                        if !unknown.isEmpty {
+                            let verb = unknown.count == 1 ? "is not a plural category" : "are not plural categories"
+                            report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "\(unknown.joined(separator: ", ")) \(verb) of \(item.locale); use \(categories.joined(separator: ", "))"))
+                            continue
+                        }
+                    }
+                    raw = .forms(pending)
                 } else if let value = item.value {
-                    raw = .text(MaskedText(source: value).text)
+                    raw = .text(value)
                 } else {
                     report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "provide value or forms"))
                     continue
                 }
-                switch validate(raw, for: unit) {
+                switch validateProvided(raw, for: unit) {
                 case .success(let result):
                     if replacesApproved, var replaced = loaded.catalogs[path], var target = replaced.entry(item.key) {
                         // Demote the approved value so the write below may replace it.

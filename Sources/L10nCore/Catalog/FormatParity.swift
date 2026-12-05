@@ -86,6 +86,105 @@ public enum FormatParity {
         return nil
     }
 
+    /// Stricter checks for values a caller wrote by hand (`set-translation`), run after
+    /// `problem(source:target:)`, which compares one type family per index.
+    ///
+    /// - Every use of an argument (`%1$d … %1$@`) must keep the source's conversion and
+    ///   length (`%hhd` or `%d` for `%lld` would truncate); flags, width and precision may
+    ///   change, and `l`/`ll`/`q`/`z`/`t`/`j` are the same 64-bit length on Apple platforms.
+    /// - Explicit `n$` indices must be valid numbers (an overflowing index is not one).
+    /// - Dynamic `*` widths keep the source's order: they may appear only when the source has
+    ///   them, and then each specifier must read the same value and `*` arguments as the
+    ///   source's specifier at its place (a prefix of the sequence where plural forms may omit
+    ///   arguments), all positional or all sequential.
+    static func useProblem(source: String, target: String, allowsOmission: Bool = false) -> String? {
+        func isArgument(_ token: FormatToken) -> Bool {
+            if case .argument = token.kind { return true }
+            return false
+        }
+        let sourceArguments = FormatSpecifier.tokens(in: source).filter(isArgument)
+        let targetArguments = FormatSpecifier.tokens(in: target).filter(isArgument)
+        var sourceConversions: [Int: [String]] = [:]
+        var sourceSpelling: [Int: String] = [:]
+        for token in sourceArguments {
+            guard case .argument(let index, _) = token.kind else { continue }
+            sourceConversions[index, default: []].append(conversion(of: token.text))
+            if sourceSpelling[index] == nil { sourceSpelling[index] = FormatSpecifier.stripPosition(token.text) }
+        }
+        for token in targetArguments {
+            if let invalid = invalidPosition(in: token.text) {
+                return "\(token.text) has an invalid argument index \(invalid)"
+            }
+            guard case .argument(let index, _) = token.kind,
+                  let allowed = sourceConversions[index], let spelling = sourceSpelling[index] else { continue }
+            if !allowed.contains(conversion(of: token.text)) {
+                return "argument \(index) is \(token.text) but the source uses \(spelling)"
+            }
+        }
+        let sourceWidths = sourceArguments.filter { !$0.widthArguments.isEmpty }
+        if sourceWidths.isEmpty {
+            if let token = targetArguments.first(where: { !$0.widthArguments.isEmpty }) {
+                return "\(token.text) uses a dynamic width (*) the source does not have"
+            }
+            return nil
+        }
+        // A value and its `*` arguments are all positional or all sequential: `%2$*d` is
+        // undefined behavior in printf.
+        let elements = targetArguments.reduce(0) { $0 + 1 + $1.widthArguments.count }
+        let positional = targetArguments.reduce(0) { $0 + $1.text.filter { $0 == "$" }.count }
+        if positional > 0, positional < elements {
+            return "mixes positional (%1$*2$d) and sequential (%*d) arguments"
+        }
+        // Each specifier must read the same value and width/precision arguments as the
+        // source's specifier at its place, so a width cannot trade roles with a value.
+        let expected = sourceArguments.map(widthRole)
+        let actual = targetArguments.map(widthRole)
+        let matches = actual == expected || (allowsOmission && actual.count < expected.count && Array(expected.prefix(actual.count)) == actual)
+        if !matches {
+            let order = sourceArguments.map(\.text).joined(separator: " … ")
+            return "keep specifiers with a dynamic width (*) in the source's order with the same arguments (\(order))"
+        }
+        return nil
+    }
+
+    /// Length modifier and conversion of an argument token, normalized for comparison:
+    /// `%-5.2ld` → `lld`, `%i` → `d`, `%F` and `%lf` → `f`.
+    static func conversion(of text: String) -> String {
+        let suffix = String(text.reversed().prefix { $0.isLetter || $0 == "@" }.reversed())
+        guard var conversion = suffix.last else { return suffix }
+        var length = String(suffix.dropLast())
+        if conversion == "i" { conversion = "d" }
+        if conversion == "F" { conversion = "f" }
+        if "duxXo".contains(conversion), ["l", "ll", "q", "j", "z", "t"].contains(length) { length = "ll" }
+        if "feEgGaA".contains(conversion), length == "l" { length = "" }
+        return length + String(conversion)
+    }
+
+    /// The first `n$` in a token that is not an index from 1 on, e.g. an overflowing one.
+    private static func invalidPosition(in text: String) -> String? {
+        var digits = ""
+        for character in text {
+            if character.isASCII, character.isNumber {
+                digits.append(character)
+                continue
+            }
+            if character == "$", !digits.isEmpty, (Int(digits) ?? 0) < 1 { return digits }
+            digits = ""
+        }
+        return nil
+    }
+
+    /// Value index, `*` argument indices, which of width and precision they set, and the
+    /// conversion: `%1$*2$d` → `1 [2] *d`.
+    private static func widthRole(_ token: FormatToken) -> String {
+        guard case .argument(let index, _) = token.kind else { return token.text }
+        let body = FormatSpecifier.stripPosition(token.text)
+        let parts = body.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let widthStar = parts.first?.contains("*") == true
+        let precisionStar = parts.count > 1 && parts[1].contains("*")
+        return "\(index) \(token.widthArguments) \(widthStar ? "*" : "")\(precisionStar ? ".*" : "")\(conversion(of: token.text))"
+    }
+
     /// Finds the source leaf a target leaf should be compared with. Target plural
     /// categories missing from the source (e.g. Polish `few`) map to the source `other`.
     public static func sourceLeaf(for targetPath: [String], in source: LocalizationNode) -> (leaf: NodeLeafMatch, isPluralCase: Bool)? {

@@ -58,7 +58,8 @@ Out of scope:
 - `init` validates all catalogs before writing anything and writes `catalog:` only when the project has a single candidate catalog.
 - A key/locale fingerprint is only re-stamped when no approved translation of it was left unreviewed.
 - Migrating translations into an existing key merges only the leaves it lacks; existing leaves always win.
-- Provided plural translations may fill categories next to approved ones; approved categories are ignored, never overwritten.
+- Provided plural translations may fill categories next to approved ones; approved categories are ignored, never overwritten. Other form names that are not plural categories of the locale are refused.
+- Provided translations (`set-translation`, `l10n_set_translations`) are not masked: their specifiers are stored as written and validated against the source (`FormatParity.problem`, then `useProblem`: every use of an index keeps the source's conversion and length, `l`/`ll`/`q`/`z`/`t`/`j` counting as one 64-bit length; `n$` indices must be valid; `*` widths only when the source has them, each specifier reading the same value and `*` arguments as the source's at its place, all positional or all sequential). Mismatches are refused, never replaced by the source's specifiers. Edge whitespace still comes from the source, and a raw `%` outside tokens becomes `%%` when the source has tokens.
 - Only conditions that require `DEBUG` (`DEBUG`, `DEBUG && X`, `A || B` with both requiring it) are skipped by the scanner.
 - Plural categories come from the CLDR table in `PluralRules` or `pluralCategories` in the config; unknown languages are reported, never guessed.
 - `Project.targetLocales` counts a locale the config lists twice once (first occurrence keeps its place), so `status`, `lint`, `doctor`, `init` and MCP never see duplicates; `translate` also dedupes `--locale`.

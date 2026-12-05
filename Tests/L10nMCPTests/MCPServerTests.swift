@@ -146,6 +146,22 @@ struct MCPServerTests {
         #expect(isError == true && text(unknown).contains("Unknown argument(s)"))
     }
 
+    /// An agent's own specifiers are checked as written: a wrong type is refused with a
+    /// specifier-based reason instead of being rebuilt from the source.
+    @Test func setTranslationsOverMCPRefusesWrongSpecifierTypes() async throws {
+        let root = try makeProject()
+        let catalog = #"{"sourceLanguage":"en","strings":{"files.shared":{"comment":"Files","extractionState":"manual","localizations":{"en":{"stringUnit":{"state":"translated","value":"%@ shared %lld files"}}}}},"version":"1.1"}"#
+        try catalog.write(to: root.appendingPathComponent("App/Localizable.xcstrings"), atomically: true, encoding: .utf8)
+        let client = try await connect(root: root)
+        let (content, _) = try await client.callTool(name: "l10n_set_translations", arguments: ["translations": [["key": "files.shared", "locale": "de", "value": "%@ hat %@ Dateien geteilt"]]])
+        let reply = text(content)
+        #expect(reply.contains("\"translated\" : 0"))
+        #expect(reply.contains("argument 2 is object but the source uses integer"))
+        #expect(!reply.contains("⟦"))
+        let stored = try String(contentsOf: root.appendingPathComponent("App/Localizable.xcstrings"), encoding: .utf8)
+        #expect(!stored.contains("\"de\""))
+    }
+
     // MARK: Catalog scope
 
     struct AcceptResponse: Decodable { var updated: Int }

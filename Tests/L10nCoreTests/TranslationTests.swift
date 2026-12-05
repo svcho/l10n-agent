@@ -711,6 +711,121 @@ struct TranslationTests {
         #expect(written.entry("count")?.localization("de")?.leaves.map(\.unit.value) == ["%lld ✓", "%lld ✓"])
     }
 
+    /// Provided values are checked as written, not masked and rebuilt from the source's
+    /// specifiers: a wrong type is refused instead of silently replaced.
+    @Test func providedSpecifiersAreCheckedAsWritten() throws {
+        let (root, project) = try project([
+            "files.shared": TestSupport.manual("%@ shared %lld files"),
+            "distance": TestSupport.manual("%.1f km"),
+            "note": TestSupport.manual("Note: %@"),
+            "repeat": TestSupport.manual("%1$@ (%1$@)"),
+            "padded": TestSupport.manual("%*d items"),
+            "plain": TestSupport.manual("%d of %d"),
+            "widths": TestSupport.manual("%*d / %d"),
+            "positional": TestSupport.manual("%1$*2$d / %3$d"),
+            "count": TestSupport.manual("%lld files"),
+        ], config: "locales: [de]\n")
+        let engine = TranslationEngine(project: project)
+        func reason(_ key: String, _ value: String) throws -> String? {
+            try engine.applyProvided([ProvidedTranslation(key: key, locale: "de", value: value)]).failed.first?.reason
+        }
+        let refused: [(String, String, String)] = [
+            ("files.shared", "%@ hat %@ Dateien geteilt", "argument 2 is object but the source uses integer"),
+            ("files.shared", "%2$@ Dateien von %1$lld", "argument 1 is integer but the source uses object"),
+            ("files.shared", "%2$lld Dateien von %@", "mixes positional"),
+            ("note", "Hinweis", "missing argument 1"),
+            ("repeat", "%1$d (%1$@)", "argument 1 is %1$d but the source uses %@"),
+            ("padded", "%2$*d Einträge", "mixes positional"),
+            ("padded", "%1$*2$d Einträge", "with the same arguments"),
+            ("positional", "%*d / %d", "with the same arguments"),
+            ("widths", "%d / %*d", "in the source's order"),
+            ("widths", "%.*d / %d", "in the source's order"),
+            ("count", "%hhd Dateien", "argument 1 is %hhd but the source uses %lld"),
+            ("count", "%d Dateien", "argument 1 is %d but the source uses %lld"),
+            ("count", "%llu Dateien", "argument 1 is %llu but the source uses %lld"),
+            ("note", "Hinweis: %99999999999999999999$@", "invalid argument index 99999999999999999999"),
+            ("plain", "%*d Stück", "dynamic width"),
+            ("note", "```Hinweis: %@```", "code fence"),
+            ("note", "   ", "Empty translation"),
+        ]
+        for (key, value, expected) in refused {
+            let message = try #require(try reason(key, value), "\(key): \(value) should be refused")
+            #expect(message.contains(expected), "\(message)")
+            #expect(!message.contains("⟦") && !message.contains("Problem("), "\(message)")
+        }
+        #expect(try catalog(root).entry("files.shared")?.localization("de") == nil)
+
+        let accepted: [(String, String)] = [
+            ("files.shared", "%2$lld Dateien von %1$@"),
+            ("distance", "%.2f km"),
+            ("note", "⟦Hinweis⟧ %@"),
+            ("repeat", "%1$@ [%1$@]"),
+            ("padded", "%*d Einträge"),
+            ("plain", "%i von %d"),
+            ("widths", "%-*d / %d"),
+            ("padded", "%2$*1$d Einträge"),
+            ("positional", "%1$-*2$d / %3$d"),
+            ("count", "%ld Dateien"),
+            ("distance", "%5.2lf km"),
+        ]
+        for (key, value) in accepted {
+            #expect(try reason(key, value) == nil, "\(key): \(value)")
+            #expect(try catalog(root).entry(key)?.localization("de")?.stringUnit?.value == value)
+        }
+    }
+
+    /// Whitespace at the edges comes from the source, and a raw `%` next to specifiers is
+    /// escaped (`% s` would be a conversion at runtime); without specifiers it stays as is.
+    @Test func providedValuesKeepSourceWhitespaceAndEscapeRawPercents() throws {
+        let (root, project) = try project([
+            "discount": TestSupport.manual("%lld%% off for %@"),
+            "sure": TestSupport.manual("100% sure"),
+            "label": TestSupport.manual("Name: "),
+        ], config: "locales: [de]\n")
+        let report = try TranslationEngine(project: project).applyProvided([
+            ProvidedTranslation(key: "discount", locale: "de", value: "%lld %% Rabatt (100% sicher) für %@"),
+            ProvidedTranslation(key: "sure", locale: "de", value: "100% sicher"),
+            ProvidedTranslation(key: "label", locale: "de", value: "Name:"),
+        ])
+        #expect(report.failed.isEmpty, "\(report.failed)")
+        let written = try catalog(root)
+        #expect(written.entry("discount")?.localization("de")?.stringUnit?.value == "%lld %% Rabatt (100%% sicher) für %@")
+        #expect(written.entry("sure")?.localization("de")?.stringUnit?.value == "100% sicher")
+        #expect(written.entry("label")?.localization("de")?.stringUnit?.value == "Name: ")
+    }
+
+    /// Plural forms: names that are not categories of the locale are refused (they would not
+    /// be saved), approved categories are ignored first, and a count may not be hard-coded
+    /// even when the source's only digit is a positional index.
+    @Test func providedPluralFormsAreCheckedPerCategory() throws {
+        let plural: [String: Any] = [
+            "extractionState": "manual",
+            "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%1$lld file"), "other": TestSupport.unit("%1$lld files")]]]],
+        ]
+        var legacy = plural
+        legacy["localizations"] = [
+            "en": ["variations": ["plural": ["one": TestSupport.unit("%1$lld file"), "other": TestSupport.unit("%1$lld files")]]],
+            "de": ["variations": ["plural": ["few": TestSupport.unit("%1$lld Dateien (alt)")]]],
+        ]
+        let (root, project) = try project(["files": plural, "legacy": legacy], config: "locales: [de]\n")
+        let engine = TranslationEngine(project: project)
+
+        let unknown = try engine.applyProvided([ProvidedTranslation(key: "files", locale: "de", forms: ["one": "%lld Datei", "other": "%lld Dateien", "few": "x", "bogus": "y"])])
+        #expect(unknown.failed.first?.reason == "bogus, few are not plural categories of de; use one, other")
+        let hardCoded = try engine.applyProvided([ProvidedTranslation(key: "files", locale: "de", forms: ["one": "1 Datei", "other": "%lld Dateien"])])
+        #expect(hardCoded.failed.first?.reason.contains("Form one: use a format specifier for the count") == true)
+        let mismatch = try engine.applyProvided([ProvidedTranslation(key: "files", locale: "de", value: "%lld Dateien")])
+        #expect(mismatch.failed.first?.reason.contains("provide forms for: one, other") == true)
+        #expect(try catalog(root).entry("files")?.localization("de") == nil)
+
+        let fingerprints = try FingerprintStore.load(root: root).serialized()
+        let kept = try engine.applyProvided([ProvidedTranslation(key: "legacy", locale: "de", forms: ["one": "Eine Datei", "few": "%lld neu", "other": "%lld Dateien"])])
+        #expect(kept.failed.isEmpty, "\(kept.failed)")
+        let de = try #require(try catalog(root).entry("legacy")?.localization("de"))
+        #expect(de.leaves.map(\.unit.value).sorted() == ["%1$lld Dateien (alt)", "%lld Dateien", "Eine Datei"])
+        #expect(try FingerprintStore.load(root: root).serialized() == fingerprints, "approved forms were not reviewed")
+    }
+
     // MARK: Catalog scope
 
     /// Two targets that share `color.name.blue`, plus a second iOS key and a French
