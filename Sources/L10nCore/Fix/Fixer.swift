@@ -90,9 +90,8 @@ public struct Fixer {
                 // Reuse an existing manual key or a key planned earlier for the same text.
                 var key: String?
                 var reuses = false
-                let manualSymbols = Dictionary(grouping: catalog.entries.filter { $0.entry.isManual }.map(\.key), by: { SymbolNaming.bareName(for: $0) ?? $0 })
                 let symbolIsClean: (String) -> Bool = { key in
-                    !fileUsesSymbols || (SymbolNaming.symbol(for: key) != .reserved && (manualSymbols[SymbolNaming.bareName(for: key) ?? key]?.count ?? 0) <= 1)
+                    !fileUsesSymbols || SymbolNaming.manualKeySymbolIssue(for: key, in: catalog) == nil
                 }
                 // Existing keys are reused only within the same screen scope or from `common.`.
                 let scopeMatches: (String) -> Bool = { key in key.hasPrefix(scope + ".") || key.hasPrefix("common.") }
@@ -108,11 +107,10 @@ public struct Fixer {
                     migrateFrom = textKey
                 }
 
-                let existingSymbols = Set(catalog.entries.filter { $0.entry.isManual }.compactMap { SymbolNaming.bareName(for: $0.key) })
-                    .union((plannedKeys[catalogPath] ?? [:]).keys.compactMap { SymbolNaming.bareName(for: $0.string) })
+                let plannedInCatalog = (plannedKeys[catalogPath] ?? [:]).keys
                 let finalKey = key ?? suggester.suggest(for: site, prefix: prefix) { candidate in
                     catalog.contains(candidate) || plannedKeys[catalogPath]?[ByteKey(candidate)] != nil
-                        || (fileUsesSymbols && existingSymbols.contains(SymbolNaming.bareName(for: candidate) ?? candidate))
+                        || (fileUsesSymbols && SymbolNaming.manualKeySymbolIssue(for: candidate, in: catalog, additionalKeys: plannedInCatalog) != nil)
                 }
                 plannedKeys[catalogPath, default: [:]][ByteKey(finalKey)] = sourceValue
                 plannedGroups[group] = finalKey
@@ -563,10 +561,9 @@ public struct Fixer {
                     continue
                 }
             }
-            if fileUsesSymbols, let symbol = SymbolNaming.bareName(for: item.key) {
-                let clashes = target.entries.contains { $0.entry.isManual && $0.key != item.key && SymbolNaming.bareName(for: $0.key) == symbol }
-                    || assignedValues.keys.contains { $0.catalog == catalogPath && $0 != assignmentKey && SymbolNaming.bareName(for: $0.key.string) == symbol }
-                if clashes {
+            if fileUsesSymbols {
+                let plannedInCatalog = assignedValues.keys.lazy.filter { $0.catalog == catalogPath }.map(\.key)
+                if SymbolNaming.manualKeySymbolIssue(for: item.key, in: target, additionalKeys: plannedInCatalog) != nil {
                     skip("key \"\(item.key)\" generates the same Swift symbol as another key")
                     continue
                 }
@@ -700,7 +697,7 @@ public struct Fixer {
                 entry.comment = item.comment.isEmpty ? nil : item.comment
                 entry.setLocalization(target.sourceLanguage, LocalizationNode(unit: StringUnit(state: StringUnit.State.translated, value: item.sourceValue)))
             }
-            if let migrateFrom = item.migrateFrom, migrateFrom != item.key, var old = target.entry(migrateFrom), !old.isManual {
+            if let migrateFrom = item.migrateFrom, ByteKey(migrateFrom) != ByteKey(item.key), var old = target.entry(migrateFrom), !old.isManual {
                 // Carry existing translations of the English-text key over to the semantic key.
                 // Locales the semantic key already translates are kept as they are.
                 let oldSource = old.sourceNode(key: migrateFrom, sourceLanguage: target.sourceLanguage)

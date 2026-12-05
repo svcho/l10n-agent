@@ -65,6 +65,38 @@ public enum SymbolNaming {
         return name.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
     }
 
+    public enum ManualKeySymbolIssue: Equatable, Sendable {
+        /// Key cannot generate a valid Swift symbol (reserved keyword).
+        case reserved
+        /// Another manual key in the same catalog generates the same Swift symbol.
+        case collision(existingKey: String)
+    }
+
+    /// Checks whether a manual `key` can generate a unique Swift symbol in `catalog`
+    /// (and among `additionalKeys` planned for the same catalog), comparing keys by exact UTF-8 bytes.
+    public static func manualKeySymbolIssue(
+        for key: String,
+        in catalog: StringCatalog?,
+        additionalKeys: some Sequence<ByteKey> = EmptyCollection<ByteKey>(),
+        ignoring ignoredKey: ByteKey? = nil
+    ) -> ManualKeySymbolIssue? {
+        guard let bare = bareName(for: key) else { return .reserved }
+        let ignored = ignoredKey ?? ByteKey(key)
+        if let catalog,
+           let clash = catalog.entries.first(where: {
+               $0.entry.isManual && ByteKey($0.key) != ignored && bareName(for: $0.key) == bare
+           })
+        {
+            return .collision(existingKey: clash.key)
+        }
+        if let clash = additionalKeys.first(where: {
+            $0 != ignored && bareName(for: $0.string) == bare
+        }) {
+            return .collision(existingKey: clash.string)
+        }
+        return nil
+    }
+
     /// Groups keys that would generate the same symbol (a build error in Xcode).
     public static func collisions(among keys: [String]) -> [[String]] {
         var groups: [String: [String]] = [:]

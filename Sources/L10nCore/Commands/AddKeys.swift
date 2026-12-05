@@ -106,16 +106,18 @@ public enum AddKeysCommand {
                     continue
                 }
                 if project.usesSymbols(for: catalog.url) {
-                    guard let reference = SymbolNaming.reference(for: item.key, table: catalog.tableName) else {
-                        result.rejected[item.key] = "too close to a Swift keyword to generate a symbol"
+                    if let issue = SymbolNaming.manualKeySymbolIssue(for: item.key, in: catalog) {
+                        switch issue {
+                        case .reserved:
+                            result.rejected[item.key] = "too close to a Swift keyword to generate a symbol"
+                        case .collision(let clash):
+                            result.rejected[item.key] = "generates the same symbol as \"\(clash)\""
+                        }
                         continue
                     }
-                    let bare = SymbolNaming.bareName(for: item.key)
-                    if let clash = catalog.entries.first(where: { $0.entry.isManual && SymbolNaming.bareName(for: $0.key) == bare }) {
-                        result.rejected[item.key] = "generates the same symbol as \"\(clash.key)\""
-                        continue
+                    if let reference = SymbolNaming.reference(for: item.key, table: catalog.tableName) {
+                        result.symbols[item.key] = reference
                     }
-                    result.symbols[item.key] = reference
                     if catalog.version == "1.0" { catalog.version = "1.1" }
                 }
                 var entry = CatalogEntry()

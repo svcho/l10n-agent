@@ -109,11 +109,10 @@ public enum KeysCommand {
             let violations = project.config.keys.violations(for: new)
             if !violations.isEmpty { return reject("\"\(new)\" \(violations.joined(separator: "; "))") }
             let usesSymbols = project.usesSymbols(for: target.url)
-            if usesSymbols {
-                if SymbolNaming.symbol(for: new) == .reserved { return reject("\"\(new)\" cannot generate a Swift symbol") }
-                let symbol = SymbolNaming.bareName(for: new)
-                if let clash = target.entries.first(where: { $0.entry.isManual && !$0.key.utf8.elementsEqual(old.utf8) && SymbolNaming.bareName(for: $0.key) == symbol }) {
-                    return reject("\"\(new)\" generates the same symbol as \"\(clash.key)\"")
+            if usesSymbols, let issue = SymbolNaming.manualKeySymbolIssue(for: new, in: target, ignoring: ByteKey(old)) {
+                switch issue {
+                case .reserved: return reject("\"\(new)\" cannot generate a Swift symbol")
+                case .collision(let clash): return reject("\"\(new)\" generates the same symbol as \"\(clash)\"")
                 }
             }
 

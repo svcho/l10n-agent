@@ -12,17 +12,51 @@ public struct LLMKeyNamer {
         self.model = model
     }
 
+    private struct OriginalGroup: Hashable {
+        let catalog: String
+        let key: ByteKey
+        let sourceValue: ByteKey
+    }
+
     public func improve(_ plan: FixPlan, batchSize: Int = 25) async throws -> FixPlan {
         var plan = plan
-        let candidates = plan.items.indices.filter { plan.items[$0].status != .skipped && !plan.items[$0].reusesExistingKey }
+        let candidates = plan.items.indices.filter {
+            plan.items[$0].status != .skipped
+                && !plan.items[$0].reusesExistingKey
+                && plan.items[$0].doNotTranslate != true
+        }
         guard !candidates.isEmpty else { return plan }
 
-        var catalogKeys: [String: Set<String>] = [:]
+        var catalogs: [String: StringCatalog] = [:]
         for url in project.catalogURLs {
             if let catalog = try? StringCatalog.load(url) {
-                catalogKeys[project.relativePath(url)] = Set(catalog.keys)
+                catalogs[project.relativePath(url)] = catalog
             }
         }
+
+        // Preserve the grouping Fixer.plan already chose (same catalog, initial key, and source text).
+        var itemGroup: [Int: OriginalGroup] = [:]
+        var groupMembers: [OriginalGroup: [Int]] = [:]
+        for index in candidates {
+            let item = plan.items[index]
+            let group = OriginalGroup(
+                catalog: item.catalog,
+                key: ByteKey(item.key),
+                sourceValue: ByteKey(item.sourceValue)
+            )
+            itemGroup[index] = group
+            groupMembers[group, default: []].append(index)
+        }
+
+        var fileUsesSymbolsCache: [String: Bool] = [:]
+        func fileUsesSymbols(_ relativeFile: String) -> Bool {
+            if let cached = fileUsesSymbolsCache[relativeFile] { return cached }
+            let uses = project.usesSymbols(for: project.root.appendingPathComponent(relativeFile))
+            fileUsesSymbolsCache[relativeFile] = uses
+            return uses
+        }
+
+        var acceptedGroups: Set<OriginalGroup> = []
 
         for start in stride(from: 0, to: candidates.count, by: batchSize) {
             let indices = Array(candidates[start..<min(start + batchSize, candidates.count)])
@@ -35,37 +69,72 @@ public struct LLMKeyNamer {
                 if let comment = suggestion.comment?.trimmingCharacters(in: .whitespacesAndNewlines), !comment.isEmpty, comment.count <= 300 {
                     plan.items[index].comment = comment
                 }
-                guard let key = suggestion.key?.trimmingCharacters(in: .whitespacesAndNewlines), key != item.key,
+                guard let group = itemGroup[index], !acceptedGroups.contains(group) else { continue }
+                guard let key = suggestion.key?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      ByteKey(key) != ByteKey(item.key),
                       project.config.keys.violations(for: key).isEmpty
                 else { continue }
+
+                let members = Set(groupMembers[group] ?? [index])
+                let candidateKey = ByteKey(key)
+                let candidateSource = ByteKey(item.sourceValue)
+                let targetCatalog = catalogs[item.catalog]
+
+                if targetCatalog?.contains(key) == true { continue }
+
                 let usedByOthers = plan.items.enumerated().contains { other in
-                    other.offset != index && other.element.catalog == item.catalog && other.element.key == key && other.element.sourceValue != item.sourceValue
+                    !members.contains(other.offset)
+                        && other.element.status != .skipped
+                        && other.element.catalog == item.catalog
+                        && ByteKey(other.element.key) == candidateKey
+                        && (other.element.doNotTranslate == true || ByteKey(other.element.sourceValue) != candidateSource)
                 }
-                let symbolClash = project.usesSymbols && plan.items.enumerated().contains { other in
-                    other.offset != index && other.element.key != key && SymbolNaming.bareName(for: other.element.key) == SymbolNaming.bareName(for: key)
+                if usedByOthers { continue }
+
+                let groupNeedsSymbols = members.contains { fileUsesSymbols(plan.items[$0].file) }
+                let otherPlannedManualKeys = plan.items.enumerated().compactMap { other -> ByteKey? in
+                    guard !members.contains(other.offset),
+                          other.element.status != .skipped,
+                          other.element.doNotTranslate != true,
+                          other.element.catalog == item.catalog
+                    else { return nil }
+                    return ByteKey(other.element.key)
                 }
-                if usedByOthers || symbolClash || catalogKeys[item.catalog]?.contains(key) == true || SymbolNaming.symbol(for: key) == .reserved {
-                    continue
+
+                if groupNeedsSymbols {
+                    if SymbolNaming.manualKeySymbolIssue(for: key, in: targetCatalog, additionalKeys: otherPlannedManualKeys) != nil {
+                        continue
+                    }
+                } else if let bare = SymbolNaming.bareName(for: key) {
+                    let clashesWithSymbolConsumer = plan.items.enumerated().contains { other in
+                        !members.contains(other.offset)
+                            && other.element.status != .skipped
+                            && other.element.doNotTranslate != true
+                            && other.element.catalog == item.catalog
+                            && ByteKey(other.element.key) != candidateKey
+                            && fileUsesSymbols(other.element.file)
+                            && SymbolNaming.bareName(for: other.element.key) == bare
+                    }
+                    if clashesWithSymbolConsumer { continue }
                 }
-                plan.items[index].key = key
+
+                for memberIndex in members {
+                    plan.items[memberIndex].key = key
+                }
+                acceptedGroups.insert(group)
             }
         }
 
-        // Identical text in one catalog keeps sharing one key.
-        var firstKey: [String: String] = [:]
-        for index in plan.items.indices where plan.items[index].status != .skipped {
-            let group = "\(plan.items[index].catalog)|\(plan.items[index].sourceValue)"
-            if let key = firstKey[group] {
-                plan.items[index].key = key
-            } else {
-                firstKey[group] = plan.items[index].key
-            }
-        }
-
-        for index in plan.items.indices {
+        let fixer = Fixer(project: project)
+        for index in candidates {
             let table = URL(fileURLWithPath: plan.items[index].catalog).deletingPathExtension().lastPathComponent
             let file = project.root.appendingPathComponent(plan.items[index].file)
-            plan.items[index].replacement = Fixer.replacement(for: plan.items[index], usesSymbols: project.usesSymbols(for: file), table: table, moduleBundle: Fixer(project: project).isInSwiftPackage(file))
+            plan.items[index].replacement = Fixer.replacement(
+                for: plan.items[index],
+                usesSymbols: fileUsesSymbols(plan.items[index].file),
+                table: table,
+                moduleBundle: fixer.isInSwiftPackage(file)
+            )
         }
         return plan
     }
