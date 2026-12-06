@@ -28,7 +28,7 @@ public struct TranslationUnit: Codable, Equatable, Sendable {
     public var sourceForms: [String: String]?
     public var categories: [String]?
     public var comment: String?
-    /// `missing`, `stale` or `invalid` (machine translation with broken format specifiers).
+    /// `missing`, `stale` or `invalid` (machine translation with broken format specifiers or an L10N113 wrapper).
     public var reason: String
 
     public var isPlural: Bool { sourceForms != nil }
@@ -201,6 +201,7 @@ public final class TranslationEngine: @unchecked Sendable {
                                 continue
                             }
                             let byCategory = Dictionary(Self.targetLeaves(target, shape: shape).map { ($0.path.last ?? "", $0) }, uniquingKeysWith: { first, _ in first })
+                            let allPresent = categories.allSatisfy { byCategory[$0].map { !$0.unit.isMissing } ?? false }
                             var needed: [String] = []
                             var reason = "missing"
                             for category in categories {
@@ -213,12 +214,13 @@ public final class TranslationEngine: @unchecked Sendable {
                                     continue
                                 }
                                 let reference = forms[category] ?? forms["other"] ?? ""
-                                if FormatParity.problem(source: reference, target: leaf.unit.value, allowsOmission: category != "other") != nil {
+                                if FormatParity.problem(source: reference, target: leaf.unit.value, allowsOmission: category != "other") != nil
+                                    || FormatParity.wrapperProblem(source: reference, target: leaf.unit.value) != nil {
                                     needed.append(category)
-                                    if reason == "missing", byCategory.count == categories.count { reason = "invalid" }
+                                    if allPresent { reason = "invalid" }
                                 } else if isStale {
                                     needed.append(category)
-                                    if reason == "missing", byCategory.count == categories.count { reason = "stale" }
+                                    if allPresent, reason == "missing" { reason = "stale" }
                                 }
                             }
                             guard !needed.isEmpty else { continue }
@@ -312,11 +314,13 @@ public final class TranslationEngine: @unchecked Sendable {
     }
 
     /// A `needs_review` (machine) translation whose format specifiers do not match the
-    /// source. Approved translations are left alone and only reported by lint.
+    /// source or whose value is wrapped in JSON or a Markdown code fence (L10N113).
+    /// Approved translations are left alone and only reported by lint.
     static func hasInvalidMachineTranslation(_ leaves: [LocalizationNode.Leaf], source: LocalizationNode) -> Bool {
         leaves.contains { leaf in
             guard !leaf.unit.isApproved, let match = FormatParity.sourceLeaf(for: leaf.path, in: source) else { return false }
             return FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: match.isPluralCase && leaf.path.last != "other") != nil
+                || FormatParity.wrapperProblem(source: match.leaf.value, target: leaf.unit.value) != nil
         }
     }
 

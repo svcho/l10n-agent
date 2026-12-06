@@ -349,12 +349,14 @@ public struct Linter {
                     let leaves = target.leaves
                     if !TranslationEngine.isComplete(target, source: sourceNode, locale: locale, overrides: project.config.pluralCategories) {
                         missing.append(locale)
-                        continue
                     }
-                    if leaves.contains(where: { $0.unit.state == StringUnit.State.needsReview }) {
+                    let populatedLeaves = leaves.filter { !$0.unit.isMissing }
+                    if populatedLeaves.contains(where: { $0.unit.state == StringUnit.State.needsReview }) {
                         review.append(locale)
                     }
-                    if let recorded = fingerprints.fingerprint(catalog: file, key: key, locale: locale), recorded != currentFingerprint {
+                    if !populatedLeaves.isEmpty,
+                       let recorded = fingerprints.fingerprint(catalog: file, key: key, locale: locale),
+                       recorded != currentFingerprint {
                         stale.append(locale)
                     }
                     for (name, substitution) in target.substitutions.sorted(by: { $0.key < $1.key }) {
@@ -363,7 +365,7 @@ public struct Linter {
                             add(Rules.formatMismatch, "Translation \(locale) of \"\(key)\": substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))", key: key, locales: [locale])
                         }
                     }
-                    for leaf in leaves {
+                    for leaf in populatedLeaves {
                         guard let match = FormatParity.sourceLeaf(for: leaf.path, in: sourceNode) else { continue }
                         if let problem = FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: match.isPluralCase && leaf.path.last != "other") {
                             let where_ = leaf.label.isEmpty ? "" : " (\(leaf.label))"
@@ -379,8 +381,8 @@ public struct Linter {
                     }
                     for (term, translations) in project.config.glossary.sorted(by: { $0.key < $1.key }) {
                         guard let required = translations[locale] else { continue }
-                        // Every variation whose source uses the term must use the required translation.
-                        let violating = leaves.filter { leaf in
+                        // Every populated variation whose source uses the term must use the required translation.
+                        let violating = populatedLeaves.filter { leaf in
                             guard let match = FormatParity.sourceLeaf(for: leaf.path, in: sourceNode),
                                   match.leaf.value.range(of: term, options: .caseInsensitive) != nil
                             else { return false }

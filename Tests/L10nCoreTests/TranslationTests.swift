@@ -257,6 +257,99 @@ struct TranslationTests {
         #expect(result.entry("files.human")?.localization("ja")?.stringUnit?.value == "%@さんが%@ファイル")
     }
 
+    @Test func malformedMachineTranslationsAreRepairedButApprovedOnesAreNot() async throws {
+        let (root, project) = try project([
+            "plain.machine": TestSupport.manual("Hello", translations: [
+                "de": TestSupport.unit(#"{"text":"Hallo"}"#, state: "needs_review"),
+            ]),
+            "plain.human": TestSupport.manual("Hello", translations: [
+                "de": TestSupport.unit(#"{"text":"Hallo"}"#, state: "translated"),
+            ]),
+            "device.machine": [
+                "extractionState": "manual",
+                "comment": "Device action",
+                "localizations": [
+                    "en": ["variations": ["device": [
+                        "iphone": TestSupport.unit("Tap"),
+                        "mac": TestSupport.unit("Click"),
+                    ]]],
+                    "de": ["variations": ["device": [
+                        "iphone": TestSupport.unit("Tippen", state: "translated"),
+                        "mac": TestSupport.unit("```\nKlicken\n```", state: "needs_review"),
+                    ]]],
+                ],
+            ],
+            "plural.machine": [
+                "extractionState": "manual",
+                "comment": "Item count",
+                "localizations": [
+                    "en": ["variations": ["plural": [
+                        "one": TestSupport.unit("%lld item"),
+                        "other": TestSupport.unit("%lld items"),
+                    ]]],
+                    "de": ["variations": ["plural": [
+                        "one": TestSupport.unit("%lld Element", state: "translated"),
+                        "other": TestSupport.unit(#"{"text":"%lld Elemente"}"#, state: "needs_review"),
+                    ]]],
+                ],
+            ],
+            "plural.partial": [
+                "extractionState": "manual",
+                "comment": "Partial plural",
+                "localizations": [
+                    "en": ["variations": ["plural": [
+                        "one": TestSupport.unit("%lld file"),
+                        "other": TestSupport.unit("%lld files"),
+                    ]]],
+                    "de": ["variations": ["plural": [
+                        "one": TestSupport.unit("", state: "new"),
+                        "other": TestSupport.unit("```\n%lld Dateien\n```", state: "needs_review"),
+                    ]]],
+                ],
+            ],
+        ], config: "locales: [de]\n")
+
+        let planned = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: nil)
+        let byKey = Dictionary(uniqueKeysWithValues: (planned.units ?? []).map { ($0.key, $0) })
+        #expect(Set(byKey.keys) == ["plain.machine", "device.machine", "plural.machine", "plural.partial"])
+        #expect(byKey["plain.machine"]?.reason == "invalid")
+        #expect(byKey["device.machine"]?.reason == "invalid")
+        #expect(byKey["device.machine"]?.path == ["variations", "device", "mac"])
+        #expect(byKey["plural.machine"]?.reason == "invalid")
+        #expect(byKey["plural.machine"]?.categories == ["other"])
+        #expect(byKey["plural.partial"]?.reason == "missing")
+        #expect(byKey["plural.partial"]?.categories == ["one", "other"])
+
+        let model = EchoTranslator(transform: { _, text in
+            switch text {
+            case "Hello": "Hallo"
+            case "Click": "Klicken"
+            default: text
+            }
+        }).model()
+
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 4)
+        #expect(report.failed.isEmpty)
+
+        let result = try catalog(root)
+        #expect(result.entry("plain.machine")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Hallo"))
+        #expect(result.entry("plain.human")?.localization("de")?.stringUnit == StringUnit(state: "translated", value: #"{"text":"Hallo"}"#))
+        let deviceDE = result.entry("device.machine")?.localization("de")?.variations["device"]
+        #expect(deviceDE?["iphone"]?.stringUnit == StringUnit(state: "translated", value: "Tippen"))
+        #expect(deviceDE?["mac"]?.stringUnit == StringUnit(state: "needs_review", value: "Klicken"))
+        let pluralDE = result.entry("plural.machine")?.localization("de")?.variations["plural"]
+        #expect(pluralDE?["one"]?.stringUnit == StringUnit(state: "translated", value: "%lld Element"))
+        #expect(pluralDE?["other"]?.stringUnit == StringUnit(state: "needs_review", value: "[de] %lld items"))
+        let partialDE = result.entry("plural.partial")?.localization("de")?.variations["plural"]
+        #expect(partialDE?["one"]?.stringUnit == StringUnit(state: "needs_review", value: "[de] %lld files"))
+        #expect(partialDE?["other"]?.stringUnit == StringUnit(state: "needs_review", value: "[de] %lld files"))
+
+        // After repair, only the untouched approved entry still triggers L10N113.
+        let remainingWrapped = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N113"]))
+        #expect(remainingWrapped.diagnostics.map(\.key) == ["plain.human"])
+    }
+
     @Test func refusesRemoteEndpointsByDefault() async throws {
         await #expect(throws: L10nError.self) {
             _ = try await ChatModelFactory.make(TranslatorConfig(provider: .openai, baseURL: "https://api.example.com", model: "x"))

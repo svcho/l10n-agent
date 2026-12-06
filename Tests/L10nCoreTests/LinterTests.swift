@@ -141,4 +141,124 @@ struct LinterTests {
         #expect(!KeyPolicy(style: .dottedLower).violations(for: "a.darkMode").isEmpty)
         #expect(KeyPolicy(style: .dottedSnake).violations(for: "a.dark_mode").isEmpty)
     }
+
+    @Test func incompleteLocalizationsStillCheckPopulatedLeaves() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": """
+            locales: [de, pl]
+            glossary:
+              Account:
+                de: Konto
+            """,
+            "Localizable.xcstrings": TestSupport.catalogJSON([
+                "inbox.items": [
+                    "extractionState": "manual",
+                    "comment": "Item count",
+                    "localizations": [
+                        "en": ["variations": ["plural": [
+                            "one": TestSupport.unit("%lld item"),
+                            "other": TestSupport.unit("%lld items"),
+                        ]]],
+                        "pl": ["variations": ["plural": [
+                            "one": TestSupport.unit("%@ element"),
+                            "few": TestSupport.unit("", state: "new"),
+                            "other": TestSupport.unit(#"{"text":"%lld elementy"}"#, state: "needs_review"),
+                        ]]],
+                    ],
+                ],
+                "account.notice": [
+                    "extractionState": "manual",
+                    "comment": "Account notice",
+                    "localizations": [
+                        "en": ["variations": ["device": [
+                            "iphone": TestSupport.unit("Open Account on iPhone"),
+                            "mac": TestSupport.unit("Open Account on Mac"),
+                        ]]],
+                        "de": ["variations": ["device": [
+                            "iphone": TestSupport.unit("Open Account on iPhone"),
+                        ]]],
+                    ],
+                ],
+                "shared.files": [
+                    "extractionState": "manual",
+                    "comment": "Shared files",
+                    "localizations": [
+                        "en": [
+                            "stringUnit": ["state": "translated", "value": "%1$@ shared %2$#@COUNT@"],
+                            "substitutions": [
+                                "COUNT": [
+                                    "argNum": 2,
+                                    "formatSpecifier": "lld",
+                                    "variations": ["plural": [
+                                        "one": TestSupport.unit("%arg file"),
+                                        "other": TestSupport.unit("%arg files"),
+                                    ]],
+                                ],
+                            ],
+                        ],
+                        "de": [
+                            "stringUnit": ["state": "translated", "value": "%1$@ hat %2$#@COUNT@ geteilt"],
+                            "substitutions": [
+                                "COUNT": [
+                                    "argNum": 1,
+                                    "formatSpecifier": "d",
+                                    "variations": ["plural": [
+                                        "one": TestSupport.unit("%arg Datei"),
+                                    ]],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                "empty.only": TestSupport.manual("Open Account %lld", translations: [
+                    "de": TestSupport.unit("", state: "new"),
+                ]),
+            ]),
+        ])
+
+        // Record stale fingerprints for account.notice (partially translated) and empty.only (no populated leaves).
+        var store = try FingerprintStore.load(root: root)
+        store.set(catalog: "Localizable.xcstrings", key: "account.notice", locale: "de", fingerprint: "old-fingerprint")
+        store.set(catalog: "Localizable.xcstrings", key: "empty.only", locale: "de", fingerprint: "old-fingerprint")
+        try store.save()
+
+        let project = try Project.discover(root: root)
+        let report = try Linter(project: project).run()
+        func findings(_ rule: RuleInfo, key: String) -> [Diagnostic] {
+            report.diagnostics.filter { $0.rule == rule.id && $0.key == key }
+        }
+
+        // Plural key missing few/many still reports L10N101, L10N104 (on one), L10N113 (on other), and L10N102.
+        #expect(findings(Rules.missingTranslation, key: "inbox.items").first?.locales?.contains("pl") == true)
+        let plFormat = findings(Rules.formatMismatch, key: "inbox.items")
+        #expect(plFormat.count == 1 && plFormat.first?.locales == ["pl"] && plFormat.first?.message.contains("plural.one") == true)
+        let plWrapped = findings(Rules.malformedTranslation, key: "inbox.items")
+        #expect(plWrapped.count == 1 && plWrapped.first?.locales == ["pl"] && plWrapped.first?.message.contains("plural.other") == true)
+        #expect(findings(Rules.needsReview, key: "inbox.items").first?.locales == ["pl"])
+
+        // Device key missing mac still checks populated iphone for glossary, untranslated copy, and staleness.
+        #expect(findings(Rules.missingTranslation, key: "account.notice").first?.locales?.contains("de") == true)
+        #expect(findings(Rules.glossary, key: "account.notice").map(\.locales) == [["de"]])
+        #expect(findings(Rules.untranslatedCopy, key: "account.notice").map(\.locales) == [["de"]])
+        #expect(findings(Rules.staleTranslation, key: "account.notice").map(\.locales) == [["de"]])
+
+        // Incomplete substitution still reports substitution argNum/formatSpecifier mismatch.
+        #expect(findings(Rules.missingTranslation, key: "shared.files").first?.locales?.contains("de") == true)
+        #expect(findings(Rules.formatMismatch, key: "shared.files").count == 1)
+        #expect(findings(Rules.formatMismatch, key: "shared.files").first?.message.contains("%#@COUNT@") == true)
+
+        // Empty/new-only localization reports only L10N101 (no spurious format/glossary/stale/review findings).
+        #expect(findings(Rules.missingTranslation, key: "empty.only").first?.locales?.contains("de") == true)
+        #expect(findings(Rules.formatMismatch, key: "empty.only").isEmpty)
+        #expect(findings(Rules.glossary, key: "empty.only").isEmpty)
+        #expect(findings(Rules.staleTranslation, key: "empty.only").isEmpty)
+        #expect(findings(Rules.needsReview, key: "empty.only").isEmpty)
+        #expect(findings(Rules.malformedTranslation, key: "empty.only").isEmpty)
+        #expect(findings(Rules.untranslatedCopy, key: "empty.only").isEmpty)
+
+        // Filtering to L10N104 / failing on errors catches format mismatches on incomplete localizations.
+        let errorsOnly = try Linter(project: project).run(LintOptions(rules: ["L10N104"]))
+        #expect(errorsOnly.summary.errors == 2)
+        #expect(errorsOnly.exitCode(failOn: .error) == 1)
+    }
 }
