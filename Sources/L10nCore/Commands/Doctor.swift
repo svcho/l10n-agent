@@ -91,11 +91,11 @@ public enum DoctorCommand {
         if config.provider == .apple {
             return "apple (on-device FoundationModels), model \(model), local only"
         }
-        let where_ =
+        let place =
             remote
             ? "runs remotely (allowed by translator.allowRemote and L10N_AGENT_ALLOW_REMOTE=1; strings leave this machine)"
             : "local only"
-        return "\(config.provider.rawValue) at \(config.baseURL), model \(model), \(where_)"
+        return "\(config.provider.rawValue) at \(config.baseURL), model \(model), \(place)"
     }
 
     static func codeStyleDetail(_ project: Project) -> String {

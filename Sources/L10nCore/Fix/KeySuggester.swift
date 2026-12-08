@@ -151,7 +151,7 @@ public struct KeySuggester: Sendable {
     }
 
     public func comment(for site: StringSite, placeholders: [FixPlaceholder]) -> String {
-        let where_ = site.enclosingType ?? URL(fileURLWithPath: site.file).deletingPathExtension().lastPathComponent
+        let place = site.enclosingType ?? URL(fileURLWithPath: site.file).deletingPathExtension().lastPathComponent
         let description: String
         switch site.role {
         case "button": description = "Button title"
@@ -180,9 +180,9 @@ public struct KeySuggester: Sendable {
         }
         var comment: String
         if let member = site.enclosingMember, member != "body" {
-            comment = "\(description) in \(where_).\(member)."
+            comment = "\(description) in \(place).\(member)."
         } else {
-            comment = "\(description) in \(where_)."
+            comment = "\(description) in \(place)."
         }
         if !placeholders.isEmpty {
             let explanations = placeholders.enumerated().map { index, placeholder in

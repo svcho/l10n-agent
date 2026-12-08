@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Runs scripts/check.sh before a push that updates main or release/*. Other branches push
+# without it. The check runs on the working tree, so the pushed commit must be HEAD with
+# no uncommitted changes to tracked files. Bypass only deliberately: git push --no-verify.
+set -euo pipefail
+zero=0000000000000000000000000000000000000000
+pushed=""
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue  # deleting a remote branch
+  case "$remote_ref" in
+    refs/heads/main | refs/heads/release/*) pushed="$pushed $local_sha" ;;
+  esac
+done
+[ -n "$pushed" ] || exit 0
+head=$(git rev-parse HEAD)
+for sha in $pushed; do
+  if [ "$sha" != "$head" ]; then
+    echo "pre-push: pushing $sha to main or release/*, but HEAD is $head. Check out the pushed commit so scripts/check.sh tests it."
+    exit 1
+  fi
+done
+if ! git diff --quiet HEAD --; then
+  echo "pre-push: tracked files have uncommitted changes; commit or stash them so scripts/check.sh tests the pushed commit."
+  exit 1
+fi
+echo "pre-push: running scripts/check.sh for a push to main or release/*"
+exec scripts/check.sh

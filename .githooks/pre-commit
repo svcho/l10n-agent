@@ -1,2 +1,9 @@
-#!/usr/bin/env sh
-exec scripts/secret-scan.sh
+#!/usr/bin/env bash
+# Fast gate on every commit: secret scan, then the formatter on staged Swift files.
+set -euo pipefail
+scripts/secret-scan.sh
+staged=()
+while IFS= read -r -d '' path; do staged+=("$path"); done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.swift')
+if [ ${#staged[@]} -gt 0 ]; then
+  swift format lint --strict "${staged[@]}" || { echo "Run scripts/format.sh and stage the result."; exit 1; }
+fi

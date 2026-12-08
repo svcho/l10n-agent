@@ -202,17 +202,33 @@ public struct L10nMCPServer: Sendable {
     struct PlanInput: Decodable {
         var paths: [String]?
         var rules: [String]?
-        var finding_ids: [String]?
-        var llm_keys: Bool?
+        var findingIDs: [String]?
+        var llmKeys: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case paths, rules
+            case findingIDs = "finding_ids"
+            case llmKeys = "llm_keys"
+        }
     }
     struct ApplyInput: Decodable {
         var plan: FixPlan
-        var include_review: Bool?
+        var includeReview: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case plan
+            case includeReview = "include_review"
+        }
     }
     struct TranslateInput: Decodable {
         var locales: [String]?
         var keys: [String]?
-        var dry_run: Bool?
+        var dryRun: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case locales, keys
+            case dryRun = "dry_run"
+        }
     }
     struct SetTranslationsInput: Decodable { var translations: [ProvidedTranslation] }
     struct AddKeysInput: Decodable { var keys: [NewKey] }
@@ -223,7 +239,12 @@ public struct L10nMCPServer: Sendable {
     }
     struct MigrateInput: Decodable {
         var apply: Bool?
-        var remove_legacy: Bool?
+        var removeLegacy: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case apply
+            case removeLegacy = "remove_legacy"
+        }
     }
     struct RemoveKeysInput: Decodable {
         var keys: [String]
@@ -233,7 +254,12 @@ public struct L10nMCPServer: Sendable {
         var from: String
         var to: String
         var catalog: String?
-        var update_code: Bool?
+        var updateCode: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case from, to, catalog
+            case updateCode = "update_code"
+        }
     }
 
     func call(name: String, arguments: [String: Value]) async -> CallTool.Result {
@@ -268,7 +294,7 @@ public struct L10nMCPServer: Sendable {
             case "l10n_lint":
                 let input = try decode(LintInput.self, arguments)
                 let scope = input.scope ?? "all"
-                try input.paths?.forEach { _ = try PathUtil.resolveInside($0, root: root) }
+                for path in input.paths ?? [] { _ = try PathUtil.resolveInside(path, root: root) }
                 let report = try Linter(project: project).run(
                     LintOptions(
                         rules: input.rules.map(Set.init),
@@ -281,9 +307,9 @@ public struct L10nMCPServer: Sendable {
                 return success(try StatusCommand.run(project: project))
             case "l10n_plan_fixes":
                 let input = try decode(PlanInput.self, arguments)
-                try input.paths?.forEach { _ = try PathUtil.resolveInside($0, root: root) }
-                var plan = try Fixer(project: project).plan(rules: input.rules.map(Set.init), files: input.paths, findingIDs: input.finding_ids.map(Set.init))
-                if input.llm_keys == true, !plan.items.isEmpty {
+                for path in input.paths ?? [] { _ = try PathUtil.resolveInside(path, root: root) }
+                var plan = try Fixer(project: project).plan(rules: input.rules.map(Set.init), files: input.paths, findingIDs: input.findingIDs.map(Set.init))
+                if input.llmKeys == true, !plan.items.isEmpty {
                     plan = try await LLMKeyNamer(project: project, model: try await ChatModelFactory.make(project.config.translator)).improve(plan)
                 }
                 return success(plan)
@@ -293,10 +319,10 @@ public struct L10nMCPServer: Sendable {
                     _ = try PathUtil.resolveInside(item.file, root: root)
                     _ = try PathUtil.resolveInside(item.catalog, root: root)
                 }
-                return success(try Fixer(project: project).apply(input.plan, includeReview: input.include_review ?? false))
+                return success(try Fixer(project: project).apply(input.plan, includeReview: input.includeReview ?? false))
             case "l10n_translate":
                 let input = try decode(TranslateInput.self, arguments)
-                let dryRun = input.dry_run ?? false
+                let dryRun = input.dryRun ?? false
                 let model = dryRun ? nil : try await ChatModelFactory.make(project.config.translator)
                 var report = try await TranslationEngine(project: project).run(TranslateOptions(locales: input.locales, keys: input.keys, dryRun: dryRun), model: model)
                 if dryRun, report.planned > 0 {
@@ -312,13 +338,13 @@ public struct L10nMCPServer: Sendable {
                 return success(try KeysCommand.remove(project: project, keys: input.keys, catalog: input.catalog))
             case "l10n_rename_key":
                 let input = try decode(RenameKeyInput.self, arguments)
-                return success(try KeysCommand.rename(project: project, from: input.from, to: input.to, catalog: input.catalog, updateCode: input.update_code ?? false))
+                return success(try KeysCommand.rename(project: project, from: input.from, to: input.to, catalog: input.catalog, updateCode: input.updateCode ?? false))
             case "l10n_migrate_strings":
                 let input = try decode(MigrateInput.self, arguments)
-                if input.remove_legacy == true, input.apply != true {
+                if input.removeLegacy == true, input.apply != true {
                     throw L10nError.config("remove_legacy needs apply: true")
                 }
-                return success(try MigrateCommand.run(project: project, apply: input.apply ?? false, removeLegacy: input.remove_legacy ?? false))
+                return success(try MigrateCommand.run(project: project, apply: input.apply ?? false, removeLegacy: input.removeLegacy ?? false))
             case "l10n_add_keys":
                 let input = try decode(AddKeysInput.self, arguments)
                 return success(try AddKeysCommand.run(project: project, keys: input.keys))

@@ -383,12 +383,12 @@ public struct Linter {
                     for leaf in populatedLeaves {
                         guard let match = FormatParity.sourceLeaf(for: leaf.path, in: sourceNode) else { continue }
                         if let problem = FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: match.isPluralCase && leaf.path.last != "other") {
-                            let where_ = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            add(Rules.formatMismatch, "Translation \(locale)\(where_) of \"\(key)\": \(problem)", key: key, locales: [locale])
+                            let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
+                            add(Rules.formatMismatch, "Translation \(locale)\(place) of \"\(key)\": \(problem)", key: key, locales: [locale])
                         }
                         if let problem = FormatParity.wrapperProblem(source: match.leaf.value, target: leaf.unit.value) {
-                            let where_ = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            add(Rules.malformedTranslation, "Translation \(locale)\(where_) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale])
+                            let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
+                            add(Rules.malformedTranslation, "Translation \(locale)\(place) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale])
                         }
                         if leaf.unit.value == match.leaf.value, leaf.unit.value.contains(" "), leaf.unit.value.contains(where: \.isLetter) {
                             if !identical.contains(locale) { identical.append(locale) }
@@ -404,8 +404,8 @@ public struct Linter {
                             return !required.isUsed(in: leaf.unit.value)
                         }
                         if !violating.isEmpty {
-                            let where_ = violating.map(\.label).filter { !$0.isEmpty }
-                            let scope = where_.isEmpty ? "" : " (\(where_.joined(separator: ", ")))"
+                            let place = violating.map(\.label).filter { !$0.isEmpty }
+                            let scope = place.isEmpty ? "" : " (\(place.joined(separator: ", ")))"
                             add(Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale])
                         }
                     }
