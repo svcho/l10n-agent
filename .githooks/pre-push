@@ -23,9 +23,30 @@ if ! git diff --cached --quiet HEAD -- || ! git diff --quiet --; then
   echo "pre-push: tracked files have uncommitted changes; commit or stash them so scripts/check.sh tests the pushed commit."
   exit 1
 fi
-extra_files=$(git ls-files --others -- Sources Tests)
+# git diff honors assume-unchanged/skip-worktree; ls-files -v tags them h (assume-unchanged),
+# S (skip-worktree), s (both). Uppercase H is the normal tracked state and must not match.
+if ! listing=$(git ls-files -v); then
+  echo "pre-push: could not enumerate tracked files."
+  exit 1
+fi
+# Under sparse checkout every out-of-cone file legitimately reports S; that is not tampering.
+sparse=$(git config --bool core.sparseCheckout || true)
+if [ "$sparse" != "true" ]; then
+  hidden=$(printf '%s\n' "$listing" | grep -E '^[Ssh]' || true)
+  if [ -n "$hidden" ]; then
+    echo "pre-push: assume-unchanged/skip-worktree flags would hide changes from scripts/check.sh:"
+    printf '%s\n' "$hidden"
+    exit 1
+  fi
+fi
+# Untracked inputs that would change the check: sources/tests plus versioned SwiftPM
+# manifests (Package@swift-*.swift), which SwiftPM selects at build time.
+if ! extra_files=$(git ls-files --others -- Sources Tests 'Package*.swift'); then
+  echo "pre-push: could not enumerate untracked build inputs."
+  exit 1
+fi
 if [ -n "$extra_files" ]; then
-  echo "pre-push: untracked files under Sources or Tests would affect the check:"
+  echo "pre-push: untracked files under Sources, Tests or root Package*.swift would affect the check:"
   printf '%s\n' "$extra_files"
   exit 1
 fi

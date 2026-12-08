@@ -20,7 +20,7 @@ while IFS= read -r -d '' path; do
   # grep -c reads the whole blob: an early-exiting `grep -q` would SIGPIPE `git show`,
   # and with pipefail the pipeline would then look clean.
   # -a: binary blobs are scanned as text too (-I would skip them).
-  hits=$(git show ":$path" 2>/dev/null | LC_ALL=C grep -Eac -e "$pattern" || true)
+  hits=$(git show ":0:$path" 2>/dev/null | LC_ALL=C grep -Eac -e "$pattern" || true)
   if [ "${hits:-0}" -gt 0 ]; then
     report "$path (staged)"
   fi

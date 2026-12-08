@@ -3,6 +3,8 @@ import SwiftParser
 import SwiftSyntax
 import Testing
 
+@testable import L10nCore
+
 @Suite("Source contracts")
 struct SourceContractTests {
     @Test(arguments: [
@@ -11,6 +13,7 @@ struct SourceContractTests {
         ("l10n-agent", ["Foundation", "ArgumentParser", "L10nCore", "L10nMCP"]),
     ])
     func productionSources(target: String, allowedImports: [String]) throws {
+        Self.expectEverySourceTargetIsCovered()
         let sources = RepoContractTests.repoRoot.appendingPathComponent("Sources/\(target)")
         var enumerationError: Error?
         let files = try #require(
@@ -42,13 +45,34 @@ struct SourceContractTests {
             #if canImport(FoundationModels) || DEBUG
             import FoundationModels
             #endif
+            #if canImport(FoundationModels) && os(macOS)
+            import FoundationModels
+            #endif
+            #if DEBUG
+            #elseif canImport(FoundationModels)
+            import FoundationModels
+            #endif
+            #if canImport(FoundationModels) && os(macOS) || DEBUG
+            import FoundationModels
+            #endif
             func output() { Swift.print("hello") }
             let handle = FileHandle.standardOutput
+            let qualified = Foundation.FileHandle.standardOutput
             try data.write(
                 to: url
             )
             try AtomicFile.write(data, to: url)
             try transaction.write(data, to: url)
+            try Foundation.FileHandle(forWritingAtPath: path).write(data)
+            enum AtomicFile {
+                static func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
+                struct Other {
+                    func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
+                }
+            }
+            struct Other {
+                func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
+            }
             let example = """
             print("this is fixture text")
             try data.write(to: url)
@@ -59,10 +83,30 @@ struct SourceContractTests {
                 "Sources/L10nCore/Ü.swift:1: disallowed import MCP",
                 "Sources/L10nCore/Ü.swift:5: import FoundationModels under #if canImport(FoundationModels)",
                 "Sources/L10nCore/Ü.swift:8: import FoundationModels under #if canImport(FoundationModels)",
-                "Sources/L10nCore/Ü.swift:10: stdout writes belong in the CLI target",
-                "Sources/L10nCore/Ü.swift:11: stdout writes belong in the CLI target",
-                "Sources/L10nCore/Ü.swift:12: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:18: import FoundationModels under #if canImport(FoundationModels)",
+                "Sources/L10nCore/Ü.swift:20: stdout writes belong in the CLI target",
+                "Sources/L10nCore/Ü.swift:21: stdout writes belong in the CLI target",
+                "Sources/L10nCore/Ü.swift:22: stdout writes belong in the CLI target",
+                "Sources/L10nCore/Ü.swift:23: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:28: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:32: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:36: use the atomic writer or FileTransaction for direct file writes",
             ])
+    }
+}
+
+extension SourceContractTests {
+    /// The hardcoded target list above must cover every directory under Sources/, so a new
+    /// target cannot silently get zero contract coverage.
+    static func expectEverySourceTargetIsCovered() {
+        let known = ["L10nCore", "L10nMCP", "l10n-agent"]
+        let sources = RepoContractTests.repoRoot.appendingPathComponent("Sources")
+        let directories = (try? FileManager.default.contentsOfDirectory(atPath: sources.path)) ?? []
+        let targets = directories.filter {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: sources.appendingPathComponent($0).path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        #expect(Set(targets) == Set(known), "Sources/ targets \(targets.sorted()) != contract targets \(known.sorted()): update the productionSources arguments")
     }
 }
 
@@ -98,8 +142,13 @@ private final class SourceRuleVisitor: SyntaxVisitor {
         if module == "FoundationModels" {
             let clauses = sequence(first: Syntax(node), next: { $0.parent }).compactMap { $0.as(IfConfigClauseSyntax.self) }
             let guarded = clauses.contains { clause in
-                clause.poundKeyword.text == "#if"
-                    && clause.condition?.tokens(viewMode: .sourceAccurate).map(\.text) == ["canImport", "(", "FoundationModels", ")"]
+                guard clause.poundKeyword.text == "#if" || clause.poundKeyword.text == "#elseif",
+                    let condition = clause.condition
+                else { return false }
+                // The clause guards the import only if its condition implies canImport(FoundationModels):
+                // `a && b` implies it when either operand does; `a || b` only when both do.
+                var parser = ConditionParser(tokens: condition.tokens(viewMode: .sourceAccurate).map(\.text))
+                return parser.parseOr()
             }
             if !guarded {
                 report(node, "import FoundationModels under #if canImport(FoundationModels)")
@@ -120,14 +169,19 @@ private final class SourceRuleVisitor: SyntaxVisitor {
         {
             report(node, "stdout writes belong in the CLI target")
         }
-        // Direct writes are `data.write(to:)`-style: the destination is the first label.
-        // The sanctioned writers take the payload first (`AtomicFile.write(data, to: url)`),
-        // so only a leading `to:`/`toFile:` label on the first argument is a violation.
+        // Direct writes are `data.write(to:)`-style: the destination is the first label. The
+        // sanctioned writers take the payload first (`AtomicFile.write(data, to: url)`), and the
+        // only legal raw writes live inside the AtomicFile/FileTransaction types themselves.
         let firstLabel = node.arguments.first?.label?.text
-        if rules.path != "Sources/L10nCore/Support/Support.swift",
+        let nearestType = sequence(first: Syntax(node), next: { $0.parent })
+            .compactMap { typeDeclName($0) }
+            .first
+        let insideAtomicWriter = nearestType.map { ["AtomicFile", "FileTransaction"].contains($0) } == true
+        if !insideAtomicWriter,
             (memberName == "write" && firstLabel.map { $0 == "to" || $0 == "toFile" } == true)
                 || (memberName == "createFile" && firstLabel == "atPath")
-                || ((bareName == "FileHandle" || (owner == "FileHandle" && memberName == "init"))
+                || ((bareName == "FileHandle" || memberName == "FileHandle" || (owner == "FileHandle" && memberName == "init")
+                    || isFileHandle(member?.base))
                     && firstLabel.map({ ["forWritingTo", "forUpdating", "forWritingAtPath", "forUpdatingAtPath"].contains($0) }) == true)
         {
             report(node, "use the atomic writer or FileTransaction for direct file writes")
@@ -137,15 +191,91 @@ private final class SourceRuleVisitor: SyntaxVisitor {
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         if !rules.allowsStdout, node.declName.baseName.text == "standardOutput",
-            node.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "FileHandle"
+            isFileHandle(node.base)
         {
             report(node, "stdout writes belong in the CLI target")
         }
         return .visitChildren
     }
 
+    /// `FileHandle` or module-qualified `Foundation.FileHandle`.
+    private func isFileHandle(_ base: ExprSyntax?) -> Bool {
+        if base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "FileHandle" { return true }
+        return base?.as(MemberAccessExprSyntax.self)?.declName.baseName.text == "FileHandle"
+    }
+
+    private func typeDeclName(_ node: Syntax) -> String? {
+        node.as(StructDeclSyntax.self)?.name.text
+            ?? node.as(EnumDeclSyntax.self)?.name.text
+            ?? node.as(ClassDeclSyntax.self)?.name.text
+            ?? node.as(ActorDeclSyntax.self)?.name.text
+    }
+
     private func report(_ node: some SyntaxProtocol, _ message: String) {
         let line = locations.location(for: node.positionAfterSkippingLeadingTrivia).line
         findings.append("\(rules.path):\(line): \(message)")
     }
+}
+
+/// Evaluates whether a #if condition token stream implies `canImport(FoundationModels)`.
+/// Leaf: the exact token sequence canImport ( FoundationModels ). `&&` distributes as OR of
+/// implications, `||` as AND, `!` and unknown leaves are not implications.
+private struct ConditionParser {
+    let tokens: [String]
+    var index = 0
+
+    mutating func parseOr() -> Bool {
+        var result = parseAnd()
+        while peek() == "||" {
+            index += 1
+            let rhs = parseAnd()
+            result = result && rhs
+        }
+        return result
+    }
+
+    mutating func parseAnd() -> Bool {
+        var result = parseUnary()
+        while peek() == "&&" {
+            index += 1
+            let rhs = parseUnary()
+            result = result || rhs
+        }
+        return result
+    }
+
+    mutating func parseUnary() -> Bool {
+        if peek() == "!" {
+            index += 1
+            _ = parseUnary()
+            return false
+        }
+        if peek() == "(" {
+            index += 1
+            let inner = parseOr()
+            if peek() == ")" { index += 1 }
+            return inner
+        }
+        return parseLeaf()
+    }
+
+    mutating func parseLeaf() -> Bool {
+        let start = index
+        var depth = 0
+        while index < tokens.count {
+            let token = tokens[index]
+            if token == "(" {
+                depth += 1
+            } else if token == ")" {
+                if depth == 0 { break }  // closes an enclosing group
+                depth -= 1
+            } else if depth == 0, token == "&&" || token == "||" {
+                break
+            }
+            index += 1
+        }
+        return Array(tokens[start..<index]) == ["canImport", "(", "FoundationModels", ")"]
+    }
+
+    func peek() -> String? { index < tokens.count ? tokens[index] : nil }
 }

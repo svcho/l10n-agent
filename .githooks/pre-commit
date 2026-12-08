@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 # Fast gate on every commit: secret scan, then the formatter on staged Swift blobs.
+# The staged blob (index stage 0) is what will be committed, not the worktree file.
 set -euo pipefail
 scripts/secret-scan.sh
 
-configuration=
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+# --no-renames: a renamed Swift file shows as D+A, and the A side must be linted too.
+if ! git diff --cached --name-only --diff-filter=ACMT --no-renames -z -- '*.swift' > "$list"; then
+  echo "pre-commit: could not enumerate staged Swift files."
+  exit 1
+fi
+
+if ! configuration=$(git show :.swift-format); then
+  echo "pre-commit: .swift-format is not in the index; cannot lint staged Swift files."
+  exit 1
+fi
 while IFS= read -r -d '' path; do
-  if [ -z "$configuration" ]; then configuration=$(git show :.swift-format); fi
-  if ! git show ":$path" | swift format lint --strict --configuration "$configuration" --assume-filename "$path" -; then
+  # :0: pins stage 0 so a root-level file named like "0:Example.swift" is not misparsed.
+  if ! git show ":0:$path" | swift format lint --strict --configuration "$configuration" --assume-filename "$path" -; then
     echo "Run scripts/format.sh and stage the result."
     exit 1
   fi
-done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.swift')
+done < "$list"

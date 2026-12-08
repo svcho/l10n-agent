@@ -69,7 +69,10 @@ struct RepoContractTests {
         defer { try? FileManager.default.removeItem(at: repo) }
         _ = TestSupport.shell(["chmod", "+x", "scripts/check.sh", ".githooks/pre-push"], cwd: repo)
         _ = TestSupport.shell(["git", "add", "."], cwd: repo)
-        #expect(TestSupport.shell(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init"], cwd: repo).0 == 0)
+        #expect(
+            TestSupport.shell(
+                ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init"], cwd: repo
+            ).0 == 0)
         let head = TestSupport.shell(["git", "rev-parse", "HEAD"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines)
         let zero = String(repeating: "0", count: 40)
 
@@ -100,5 +103,22 @@ struct RepoContractTests {
         try "let extra = true\n".write(to: sources.appendingPathComponent("Extra.swift"), atomically: true, encoding: .utf8)
         let extra = push("refs/heads/x \(head) refs/heads/main \(zero)")
         #expect(extra.0 != 0 && extra.1.contains("untracked files"))
+        try FileManager.default.removeItem(at: sources.appendingPathComponent("Extra.swift"))
+
+        // A versioned SwiftPM manifest at the root is an untracked build input too.
+        try "// swift-tools-version:6.0\n".write(to: repo.appendingPathComponent("Package@swift-6.0.swift"), atomically: true, encoding: .utf8)
+        let manifest = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(manifest.0 != 0 && manifest.1.contains("untracked files"), "\(manifest.1)")
+        try FileManager.default.removeItem(at: repo.appendingPathComponent("Package@swift-6.0.swift"))
+
+        // skip-worktree/assume-unchanged hide local changes from git diff; the hook must refuse.
+        #expect(TestSupport.shell(["git", "update-index", "--skip-worktree", "scripts/check.sh"], cwd: repo).0 == 0)
+        let skipped = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(skipped.0 != 0 && skipped.1.contains("skip-worktree"), "\(skipped.1)")
+        #expect(TestSupport.shell(["git", "update-index", "--no-skip-worktree", "scripts/check.sh"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "update-index", "--assume-unchanged", "scripts/check.sh"], cwd: repo).0 == 0)
+        let assumed = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(assumed.0 != 0 && assumed.1.contains("assume-unchanged"), "\(assumed.1)")
+        #expect(TestSupport.shell(["git", "update-index", "--no-assume-unchanged", "scripts/check.sh"], cwd: repo).0 == 0)
     }
 }
