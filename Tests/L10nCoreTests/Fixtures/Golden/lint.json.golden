@@ -1,0 +1,532 @@
+{
+  "diagnostics" : [
+    {
+      "column" : 22,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-30158baf",
+      "key" : "Welcome back",
+      "line" : 14,
+      "message" : "\"Welcome back\" is localized with its English text as key (Text); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 22,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-a0c39bae",
+      "key" : "Hello, %@!",
+      "line" : 15,
+      "message" : "\"Hello, \\(name)!\" is localized with its English text as key (Text); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 22,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N006-0a5a50b8",
+      "key" : "•",
+      "line" : 18,
+      "message" : "\"•\" has no text to translate but Text extracts it as a key; mark it Don't translate (fix) or use Text(verbatim:)",
+      "name" : "non-text-literal",
+      "rule" : "L10N006",
+      "severity" : "info"
+    },
+    {
+      "column" : 24,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-f568c277",
+      "key" : "Save changes",
+      "line" : 19,
+      "message" : "\"Save changes\" is localized with its English text as key (Button); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 27,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-eb151086",
+      "key" : "Email address",
+      "line" : 20,
+      "message" : "\"Email address\" is localized with its English text as key (TextField); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 24,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-89ce82d5",
+      "key" : "Dark mode",
+      "line" : 21,
+      "message" : "\"Dark mode\" is localized with its English text as key (Toggle); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 23,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-b7747aac",
+      "key" : "Settings",
+      "line" : 22,
+      "message" : "\"Settings\" is localized with its English text as key (Label); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 22,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-9178ba4b",
+      "key" : "You have %lld messages",
+      "line" : 24,
+      "message" : "\"You have \\(count) messages\" is localized with its English text as key (Text); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 22,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : false,
+      "id" : "L10N005-0938a069",
+      "key" : "You have %lld messages",
+      "line" : 24,
+      "message" : "\"\\(count) messages\" interpolates a count into text; add a plural variation in the catalog",
+      "name" : "plural-candidate",
+      "rule" : "L10N005",
+      "severity" : "info"
+    },
+    {
+      "column" : 22,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N003-9e64e516",
+      "line" : 25,
+      "message" : "\"Greeting: \\(name)\" is built with + for Text; use one localized string with interpolation",
+      "name" : "concatenated-string",
+      "rule" : "L10N003",
+      "severity" : "warning"
+    },
+    {
+      "column" : 40,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-c993beab",
+      "key" : "Sign out",
+      "line" : 26,
+      "message" : "\"Sign out\" is localized with its English text as key (String(localized:)); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 30,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-ffa10389",
+      "key" : "Home",
+      "line" : 28,
+      "message" : "\"Home\" is localized with its English text as key (.navigationTitle); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 33,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-557a161f",
+      "key" : "Main screen",
+      "line" : 29,
+      "message" : "\"Main screen\" is localized with its English text as key (.accessibilityLabel); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 20,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-e4b835ee",
+      "key" : "Delete item?",
+      "line" : 30,
+      "message" : "\"Delete item?\" is localized with its English text as key (.alert); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 24,
+      "file" : "SampleApp/ContentView.swift",
+      "fixable" : true,
+      "id" : "L10N002-95f86f81",
+      "key" : "Cancel",
+      "line" : 31,
+      "message" : "\"Cancel\" is localized with its English text as key (Button); use a semantic key",
+      "name" : "text-as-key",
+      "rule" : "L10N002",
+      "severity" : "warning"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : true,
+      "id" : "L10N101-04fcc882",
+      "key" : "Welcome back",
+      "line" : 4,
+      "locales" : [
+        "ja",
+        "pl"
+      ],
+      "message" : "Key \"Welcome back\" is missing translations for ja, pl",
+      "name" : "missing-translation",
+      "rule" : "L10N101",
+      "severity" : "warning"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N105-34520ae0",
+      "key" : "Welcome back",
+      "line" : 4,
+      "message" : "Key \"Welcome back\" has no comment for translators",
+      "name" : "missing-comment",
+      "rule" : "L10N105",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : true,
+      "id" : "L10N101-0534bbbc",
+      "key" : "files.shared",
+      "line" : 14,
+      "locales" : [
+        "pl"
+      ],
+      "message" : "Key \"files.shared\" is missing translations for pl",
+      "name" : "missing-translation",
+      "rule" : "L10N101",
+      "severity" : "warning"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N102-8c844769",
+      "key" : "files.shared",
+      "line" : 14,
+      "locales" : [
+        "ja"
+      ],
+      "message" : "Key \"files.shared\" needs review in ja",
+      "name" : "needs-review",
+      "rule" : "L10N102",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N104-351cc5ed",
+      "key" : "files.shared",
+      "line" : 14,
+      "locales" : [
+        "ja"
+      ],
+      "message" : "Translation ja of \"files.shared\": argument 2 is object but the source uses integer",
+      "name" : "format-mismatch",
+      "rule" : "L10N104",
+      "severity" : "error"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N106-e675a99f",
+      "key" : "files.shared",
+      "line" : 14,
+      "message" : "Key \"files.shared\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime",
+      "name" : "unused-key",
+      "rule" : "L10N106",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N112-25e04ab4",
+      "key" : "files.shared",
+      "line" : 14,
+      "message" : "Key \"files.shared\" counts something (\"%2$lld files\"); add a plural variation (Vary by Plural) instead of one text for every count",
+      "name" : "catalog-plural-candidate",
+      "rule" : "L10N112",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : true,
+      "id" : "L10N101-e53aeee7",
+      "key" : "inbox.unread",
+      "line" : 38,
+      "locales" : [
+        "de",
+        "ja",
+        "pl"
+      ],
+      "message" : "Key \"inbox.unread\" is missing translations for de, ja, pl",
+      "name" : "missing-translation",
+      "rule" : "L10N101",
+      "severity" : "warning"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N106-02224f94",
+      "key" : "inbox.unread",
+      "line" : 38,
+      "message" : "Key \"inbox.unread\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime",
+      "name" : "unused-key",
+      "rule" : "L10N106",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N106-ac86dde8",
+      "key" : "old.unused",
+      "line" : 62,
+      "message" : "Key \"old.unused\" is no longer referenced in code (extractionState: stale)",
+      "name" : "unused-key",
+      "rule" : "L10N106",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : true,
+      "id" : "L10N101-7514881b",
+      "key" : "settings.darkMode",
+      "line" : 103,
+      "locales" : [
+        "de",
+        "ja",
+        "pl"
+      ],
+      "message" : "Key \"settings.darkMode\" is missing translations for de, ja, pl",
+      "name" : "missing-translation",
+      "rule" : "L10N101",
+      "severity" : "warning"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N106-3a0add90",
+      "key" : "settings.darkMode",
+      "line" : 103,
+      "message" : "Key \"settings.darkMode\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime",
+      "name" : "unused-key",
+      "rule" : "L10N106",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N110-4c221cfb",
+      "key" : "settings.darkMode",
+      "line" : 103,
+      "message" : "Keys \"settings.darkMode\", \"settings.dark_mode\" all generate the symbol .settingsDarkMode",
+      "name" : "symbol-collision",
+      "rule" : "L10N110",
+      "severity" : "error"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : true,
+      "id" : "L10N101-b7f61f56",
+      "key" : "settings.dark_mode",
+      "line" : 115,
+      "locales" : [
+        "de",
+        "ja",
+        "pl"
+      ],
+      "message" : "Key \"settings.dark_mode\" is missing translations for de, ja, pl",
+      "name" : "missing-translation",
+      "rule" : "L10N101",
+      "severity" : "warning"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N106-092d7e67",
+      "key" : "settings.dark_mode",
+      "line" : 115,
+      "message" : "Key \"settings.dark_mode\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime",
+      "name" : "unused-key",
+      "rule" : "L10N106",
+      "severity" : "info"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N107-3cc1f2f9",
+      "key" : "settings.dark_mode",
+      "line" : 115,
+      "message" : "Key \"settings.dark_mode\" segments must match dotted.camel (first [a-z][a-zA-Z0-9]*, then [a-z0-9][a-zA-Z0-9]*)",
+      "name" : "key-style",
+      "rule" : "L10N107",
+      "severity" : "warning"
+    },
+    {
+      "column" : 5,
+      "file" : "SampleApp/Localizable.xcstrings",
+      "fixable" : false,
+      "id" : "L10N110-244810bd",
+      "key" : "settings.dark_mode",
+      "line" : 115,
+      "message" : "Keys \"settings.darkMode\", \"settings.dark_mode\" all generate the symbol .settingsDarkMode",
+      "name" : "symbol-collision",
+      "rule" : "L10N110",
+      "severity" : "error"
+    },
+    {
+      "column" : 17,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-7f882c5a",
+      "line" : 9,
+      "message" : "\"Settings\" is shown to users via title but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 27,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-77c5d00b",
+      "line" : 10,
+      "message" : "\"Notifications\" is shown to users via titleLabel.text but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 25,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-327225f8",
+      "line" : 11,
+      "message" : "\"Log out\" is shown to users via .setTitle() but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 40,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-60a1a14e",
+      "line" : 12,
+      "message" : "\"Shows notification options\" is shown to users via titleLabel.accessibilityHint but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 46,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-96163a37",
+      "line" : 18,
+      "message" : "\"Log out?\" is shown to users via UIAlertController(title:) but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 67,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-aa263f22",
+      "line" : 18,
+      "message" : "\"You will be signed out of \\(userName).\" is shown to users via UIAlertController(message:) but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 46,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-1ee05a57",
+      "line" : 19,
+      "message" : "\"Cancel\" is shown to users via UIAlertAction(title:) but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 46,
+      "file" : "SampleApp/SettingsViewController.swift",
+      "fixable" : true,
+      "id" : "L10N001-13de4843",
+      "line" : 20,
+      "message" : "\"Log out\" is shown to users via UIAlertAction(title:) but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 28,
+      "file" : "SampleApp/Tab.swift",
+      "fixable" : true,
+      "id" : "L10N001-7f36ce73",
+      "line" : 7,
+      "message" : "\"Home\" is shown to users via title but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    },
+    {
+      "column" : 31,
+      "file" : "SampleApp/Tab.swift",
+      "fixable" : true,
+      "id" : "L10N001-864c4cd9",
+      "line" : 8,
+      "message" : "\"Your profile\" is shown to users via title but is not localized",
+      "name" : "unlocalized-string",
+      "rule" : "L10N001",
+      "severity" : "warning"
+    }
+  ],
+  "summary" : {
+    "catalogs" : 1,
+    "errors" : 3,
+    "infos" : 10,
+    "swiftFiles" : 3,
+    "warnings" : 29
+  }
+}
