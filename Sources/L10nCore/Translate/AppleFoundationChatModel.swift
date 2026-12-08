@@ -1,6 +1,7 @@
 import Foundation
+
 #if canImport(FoundationModels)
-import FoundationModels
+    import FoundationModels
 #endif
 
 /// Whether Apple's on-device model (FoundationModels) can run on this machine.
@@ -97,83 +98,84 @@ public struct AppleFoundationChatModel: ChatModel {
 
     public static func currentAvailability() -> AppleFoundationAvailability {
         #if canImport(FoundationModels)
-        if #available(macOS 26, *) {
-            return AppleFoundationBridge.availability()
-        }
-        let version = ProcessInfo.processInfo.operatingSystemVersion
-        return .unsupportedOS("\(version.majorVersion).\(version.minorVersion)")
+            if #available(macOS 26, *) {
+                return AppleFoundationBridge.availability()
+            }
+            let version = ProcessInfo.processInfo.operatingSystemVersion
+            return .unsupportedOS("\(version.majorVersion).\(version.minorVersion)")
         #else
-        return .frameworkUnavailable
+            return .frameworkUnavailable
         #endif
     }
 
     private static let onDeviceLocaleSupport: LocaleSupport = { identifier in
         #if canImport(FoundationModels)
-        if #available(macOS 26, *) {
-            return AppleFoundationBridge.supportsLocale(identifier)
-        }
+            if #available(macOS 26, *) {
+                return AppleFoundationBridge.supportsLocale(identifier)
+            }
         #endif
         return false
     }
 
     private static let onDeviceBackend: Backend = { system, user, temperature in
         #if canImport(FoundationModels)
-        if #available(macOS 26, *) {
-            return try await AppleFoundationBridge.respond(system: system, user: user, temperature: temperature)
-        }
+            if #available(macOS 26, *) {
+                return try await AppleFoundationBridge.respond(system: system, user: user, temperature: temperature)
+            }
         #endif
         throw L10nError.translator(currentAvailability().unavailableMessage ?? "provider apple is unavailable")
     }
 }
 
 #if canImport(FoundationModels)
-@available(macOS 26, *)
-enum AppleFoundationBridge {
-    static func availability() -> AppleFoundationAvailability {
-        switch SystemLanguageModel.default.availability {
-        case .available:
-            return .available
-        case .unavailable(let reason):
-            switch reason {
-            case .deviceNotEligible: return .deviceNotEligible
-            case .appleIntelligenceNotEnabled: return .appleIntelligenceNotEnabled
-            case .modelNotReady: return .modelNotReady
-            @unknown default: return .other(String(describing: reason))
+    @available(macOS 26, *)
+    enum AppleFoundationBridge {
+        static func availability() -> AppleFoundationAvailability {
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return .available
+            case .unavailable(let reason):
+                switch reason {
+                case .deviceNotEligible: return .deviceNotEligible
+                case .appleIntelligenceNotEnabled: return .appleIntelligenceNotEnabled
+                case .modelNotReady: return .modelNotReady
+                @unknown default: return .other(String(describing: reason))
+                }
+            }
+        }
+
+        static func supportsLocale(_ identifier: String) -> Bool {
+            SystemLanguageModel.default.supportsLocale(Locale(identifier: identifier))
+        }
+
+        static func respond(system: String, user: String, temperature: Double) async throws -> String {
+            // Translation is a content transformation: the permissive guardrails avoid false
+            // refusals on ordinary UI strings. Still the same on-device system model.
+            let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+            let session = LanguageModelSession(model: model, instructions: system)
+            do {
+                return try await session.respond(to: user, options: GenerationOptions(temperature: temperature)).content
+            } catch let error as LanguageModelSession.GenerationError {
+                throw L10nError.translator(message(for: error))
+            }
+        }
+
+        static func message(for error: LanguageModelSession.GenerationError) -> String {
+            switch error {
+            case .exceededContextWindowSize:
+                return
+                    "The on-device Apple model's context window (about 4K tokens, prompt included) was exceeded. Lower translator.batchSize (or pass --batch-size). A single string can also be too long on its own (even with batch size 1): translate that key with provider ollama or openai, or in Xcode."
+            case .unsupportedLanguageOrLocale:
+                return "The on-device Apple model does not support this language. Translate it with provider ollama or openai, or in Xcode."
+            case .guardrailViolation, .refusal:
+                return "The on-device Apple model refused this batch (\(error.localizedDescription)). Translate these strings with another provider or in Xcode."
+            case .assetsUnavailable:
+                return "The on-device Apple model's assets are unavailable; it may still be downloading. Try again later."
+            case .rateLimited, .concurrentRequests:
+                return "The on-device Apple model is busy (\(error.localizedDescription)). Try again shortly."
+            default:
+                return "The on-device Apple model failed: \(error.localizedDescription)"
             }
         }
     }
-
-    static func supportsLocale(_ identifier: String) -> Bool {
-        SystemLanguageModel.default.supportsLocale(Locale(identifier: identifier))
-    }
-
-    static func respond(system: String, user: String, temperature: Double) async throws -> String {
-        // Translation is a content transformation: the permissive guardrails avoid false
-        // refusals on ordinary UI strings. Still the same on-device system model.
-        let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-        let session = LanguageModelSession(model: model, instructions: system)
-        do {
-            return try await session.respond(to: user, options: GenerationOptions(temperature: temperature)).content
-        } catch let error as LanguageModelSession.GenerationError {
-            throw L10nError.translator(message(for: error))
-        }
-    }
-
-    static func message(for error: LanguageModelSession.GenerationError) -> String {
-        switch error {
-        case .exceededContextWindowSize:
-            return "The on-device Apple model's context window (about 4K tokens, prompt included) was exceeded. Lower translator.batchSize (or pass --batch-size). A single string can also be too long on its own (even with batch size 1): translate that key with provider ollama or openai, or in Xcode."
-        case .unsupportedLanguageOrLocale:
-            return "The on-device Apple model does not support this language. Translate it with provider ollama or openai, or in Xcode."
-        case .guardrailViolation, .refusal:
-            return "The on-device Apple model refused this batch (\(error.localizedDescription)). Translate these strings with another provider or in Xcode."
-        case .assetsUnavailable:
-            return "The on-device Apple model's assets are unavailable; it may still be downloading. Try again later."
-        case .rateLimited, .concurrentRequests:
-            return "The on-device Apple model is busy (\(error.localizedDescription)). Try again shortly."
-        default:
-            return "The on-device Apple model failed: \(error.localizedDescription)"
-        }
-    }
-}
 #endif

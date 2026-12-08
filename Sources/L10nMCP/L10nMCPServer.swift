@@ -11,7 +11,9 @@ public struct L10nMCPServer: Sendable {
     public let version: String
     /// Mutating tools run one at a time; clients may send calls concurrently.
     private let mutations = AsyncLock()
-    static let mutatingTools: Set<String> = ["l10n_apply_fixes", "l10n_translate", "l10n_set_translations", "l10n_add_keys", "l10n_accept", "l10n_migrate_strings", "l10n_remove_keys", "l10n_rename_key"]
+    static let mutatingTools: Set<String> = [
+        "l10n_apply_fixes", "l10n_translate", "l10n_set_translations", "l10n_add_keys", "l10n_accept", "l10n_migrate_strings", "l10n_remove_keys", "l10n_rename_key",
+    ]
 
     public init(root: URL, version: String) {
         self.root = root.standardizedFileURL
@@ -19,12 +21,12 @@ public struct L10nMCPServer: Sendable {
     }
 
     static let instructions = """
-    l10n-agent manages localization of an Xcode project whose source of truth is its String Catalogs (.xcstrings).
-    Workflow: l10n_lint → l10n_plan_fixes → (optionally edit keys/comments/specifiers in the plan) → l10n_apply_fixes → l10n_translate (local LLM) or l10n_set_translations (your own translations) → l10n_lint again.
-    Projects with legacy .lproj/*.strings files: run l10n_migrate_strings (apply: true) first.
-    Plan items with status needsReview were found by a name or label only, or have guessed placeholder types: check them before setting status to ready.
-    Translations written by tools get state needs_review; humans approve them in Xcode. Approved translations are never overwritten.
-    """
+        l10n-agent manages localization of an Xcode project whose source of truth is its String Catalogs (.xcstrings).
+        Workflow: l10n_lint → l10n_plan_fixes → (optionally edit keys/comments/specifiers in the plan) → l10n_apply_fixes → l10n_translate (local LLM) or l10n_set_translations (your own translations) → l10n_lint again.
+        Projects with legacy .lproj/*.strings files: run l10n_migrate_strings (apply: true) first.
+        Plan items with status needsReview were found by a name or label only, or have guessed placeholder types: check them before setting status to ready.
+        Translations written by tools get state needs_review; humans approve them in Xcode. Approved translations are never overwritten.
+        """
 
     public func run() async throws {
         let server = makeServer()
@@ -65,7 +67,8 @@ public struct L10nMCPServer: Sendable {
     static let tools: [Tool] = [
         Tool(
             name: "l10n_lint",
-            description: "Find unlocalized UI strings in Swift code and problems in String Catalogs (missing/stale/needs-review translations, format specifier mismatches, key style, symbol collisions). Returns findings with stable ids, file, line, rule and whether they are fixable.",
+            description:
+                "Find unlocalized UI strings in Swift code and problems in String Catalogs (missing/stale/needs-review translations, format specifier mismatches, key style, symbol collisions). Returns findings with stable ids, file, line, rule and whether they are fixable.",
             inputSchema: schema([
                 "paths": .object(["type": "array", "items": ["type": "string"], "description": "Swift files or folders to scan (relative to the project root). Default: all."]),
                 "rules": .object(["type": "array", "items": ["type": "string"], "description": "Rule IDs or names, e.g. L10N001. Default: all enabled."]),
@@ -81,27 +84,32 @@ public struct L10nMCPServer: Sendable {
         ),
         Tool(
             name: "l10n_plan_fixes",
-            description: "Plan fixes for code findings (L10N001 unlocalized, L10N002 text-as-key, L10N003 concatenation): proposes a semantic key, translator comment and the code replacement for each site. Nothing is written. You may edit key, comment, placeholders[].specifier and status (ready/needsReview/skipped) before passing the plan to l10n_apply_fixes.",
+            description:
+                "Plan fixes for code findings (L10N001 unlocalized, L10N002 text-as-key, L10N003 concatenation): proposes a semantic key, translator comment and the code replacement for each site. Nothing is written. You may edit key, comment, placeholders[].specifier and status (ready/needsReview/skipped) before passing the plan to l10n_apply_fixes.",
             inputSchema: schema([
                 "paths": stringArray,
                 "rules": stringArray,
                 "finding_ids": .object(["type": "array", "items": ["type": "string"], "description": "Only these finding ids from l10n_lint."]),
-                "llm_keys": .object(["type": "boolean", "description": "Ask the configured local LLM to name keys and write comments. Default false (you can name keys yourself)."]),
+                "llm_keys": .object(["type": "boolean", "description": "Ask the configured local LLM to name keys and write comments. Default false (you can name keys yourself)."]
+                ),
             ]),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
         Tool(
             name: "l10n_apply_fixes",
-            description: "Apply a plan from l10n_plan_fixes: adds manual keys (with comments) to the catalog and rewrites the Swift code to use them. Refuses if files changed since planning. Items with status needsReview are applied only with include_review.",
-            inputSchema: schema([
-                "plan": .object(["type": "object", "description": "The plan object returned by l10n_plan_fixes (optionally edited)."]),
-                "include_review": .object(["type": "boolean", "description": "Also apply needsReview items."]),
-            ], required: ["plan"]),
+            description:
+                "Apply a plan from l10n_plan_fixes: adds manual keys (with comments) to the catalog and rewrites the Swift code to use them. Refuses if files changed since planning. Items with status needsReview are applied only with include_review.",
+            inputSchema: schema(
+                [
+                    "plan": .object(["type": "object", "description": "The plan object returned by l10n_plan_fixes (optionally edited)."]),
+                    "include_review": .object(["type": "boolean", "description": "Also apply needsReview items."]),
+                ], required: ["plan"]),
             annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false)
         ),
         Tool(
             name: "l10n_translate",
-            description: "Translate missing and stale strings with the configured local model (translator.provider: ollama, openai for LM Studio/llama.cpp/vLLM, or apple for Apple's on-device FoundationModels model on macOS 26+). Target locales the model does not support are reported and skipped. Writes state needs_review; never touches approved translations. Use dry_run to see the work list first. Can take minutes.",
+            description:
+                "Translate missing and stale strings with the configured local model (translator.provider: ollama, openai for LM Studio/llama.cpp/vLLM, or apple for Apple's on-device FoundationModels model on macOS 26+). Target locales the model does not support are reported and skipped. Writes state needs_review; never touches approved translations. Use dry_run to see the work list first. Can take minutes.",
             inputSchema: schema([
                 "locales": stringArray,
                 "keys": stringArray,
@@ -111,59 +119,70 @@ public struct L10nMCPServer: Sendable {
         ),
         Tool(
             name: "l10n_set_translations",
-            description: "Write translations you produced yourself. Each item: key, locale, and value (with the same format specifiers as the source, e.g. %@, %lld, %1$@) or forms (CLDR plural category → text) for plural keys. Validated for specifier parity; written as needs_review. Set catalog when the key exists in more than one catalog.",
-            inputSchema: schema([
-                "translations": .object([
-                    "type": "array",
-                    "items": schema([
-                        "key": ["type": "string"],
-                        "locale": ["type": "string"],
-                        "value": ["type": "string"],
-                        "forms": ["type": "object", "additionalProperties": ["type": "string"]],
-                        "catalog": ["type": "string"],
-                    ], required: ["key", "locale"]),
-                ]),
-            ], required: ["translations"]),
+            description:
+                "Write translations you produced yourself. Each item: key, locale, and value (with the same format specifiers as the source, e.g. %@, %lld, %1$@) or forms (CLDR plural category → text) for plural keys. Validated for specifier parity; written as needs_review. Set catalog when the key exists in more than one catalog.",
+            inputSchema: schema(
+                [
+                    "translations": .object([
+                        "type": "array",
+                        "items": schema(
+                            [
+                                "key": ["type": "string"],
+                                "locale": ["type": "string"],
+                                "value": ["type": "string"],
+                                "forms": ["type": "object", "additionalProperties": ["type": "string"]],
+                                "catalog": ["type": "string"],
+                            ], required: ["key", "locale"]),
+                    ])
+                ], required: ["translations"]),
             annotations: .init(readOnlyHint: false, destructiveHint: false, openWorldHint: false)
         ),
         Tool(
             name: "l10n_add_keys",
-            description: "Add manual keys to a String Catalog before writing code that uses them. Returns the generated Swift symbol for each key when symbol generation is enabled (use Text(.symbol) / String(localized: .symbol)). Set catalog when the project has several catalogs. With shouldTranslate: false the key is marked Don't translate; use that for literals without text that Xcode extracts (\"%lld\", \"•\"), which need no value.",
-            inputSchema: schema([
-                "keys": .object([
-                    "type": "array",
-                    "items": schema([
-                        "key": ["type": "string"],
-                        "value": ["type": "string", "description": "Source text with format specifiers, e.g. \"Hello %@\". Optional when shouldTranslate is false."],
-                        "comment": ["type": "string"],
-                        "catalog": ["type": "string"],
-                        "shouldTranslate": ["type": "boolean", "description": "false marks the key Don't translate."],
-                    ], required: ["key"]),
-                ]),
-            ], required: ["keys"]),
+            description:
+                "Add manual keys to a String Catalog before writing code that uses them. Returns the generated Swift symbol for each key when symbol generation is enabled (use Text(.symbol) / String(localized: .symbol)). Set catalog when the project has several catalogs. With shouldTranslate: false the key is marked Don't translate; use that for literals without text that Xcode extracts (\"%lld\", \"•\"), which need no value.",
+            inputSchema: schema(
+                [
+                    "keys": .object([
+                        "type": "array",
+                        "items": schema(
+                            [
+                                "key": ["type": "string"],
+                                "value": ["type": "string", "description": "Source text with format specifiers, e.g. \"Hello %@\". Optional when shouldTranslate is false."],
+                                "comment": ["type": "string"],
+                                "catalog": ["type": "string"],
+                                "shouldTranslate": ["type": "boolean", "description": "false marks the key Don't translate."],
+                            ], required: ["key"]),
+                    ])
+                ], required: ["keys"]),
             annotations: .init(readOnlyHint: false, destructiveHint: false, openWorldHint: false)
         ),
         Tool(
             name: "l10n_migrate_strings",
-            description: "Convert legacy .lproj/*.strings and *.stringsdict files into String Catalogs (.xcstrings) next to the .lproj folders, keeping every value and comment; existing translations become translated. Preview unless apply is true; remove_legacy (with apply) deletes the old files.",
+            description:
+                "Convert legacy .lproj/*.strings and *.stringsdict files into String Catalogs (.xcstrings) next to the .lproj folders, keeping every value and comment; existing translations become translated. Preview unless apply is true; remove_legacy (with apply) deletes the old files.",
             inputSchema: schema(["apply": ["type": "boolean"], "remove_legacy": ["type": "boolean"]]),
             annotations: .init(readOnlyHint: false, destructiveHint: true, openWorldHint: false)
         ),
         Tool(
             name: "l10n_remove_keys",
-            description: "Remove unused keys (L10N106 findings) with all their translations and fingerprints. Only manual keys that no Swift code of their target references, or stale keys, can be removed; referenced keys, keys Xcode extracts from code and InfoPlist/AppShortcuts keys are refused. Set catalog when a key exists in several catalogs.",
+            description:
+                "Remove unused keys (L10N106 findings) with all their translations and fingerprints. Only manual keys that no Swift code of their target references, or stale keys, can be removed; referenced keys, keys Xcode extracts from code and InfoPlist/AppShortcuts keys are refused. Set catalog when a key exists in several catalogs.",
             inputSchema: schema(["keys": stringArray, "catalog": ["type": "string"]], required: ["keys"]),
             annotations: .init(readOnlyHint: false, destructiveHint: true, openWorldHint: false)
         ),
         Tool(
             name: "l10n_rename_key",
-            description: "Rename a key, keeping its translations, review states and fingerprints. While code looks the key up, the rename is refused unless update_code is true, which rewrites those lookups (key literals and generated symbols) in the Swift files that use the catalog. The new key must follow the key style.",
-            inputSchema: schema(["from": ["type": "string"], "to": ["type": "string"], "catalog": ["type": "string"], "update_code": ["type": "boolean"]], required: ["from", "to"]),
+            description:
+                "Rename a key, keeping its translations, review states and fingerprints. While code looks the key up, the rename is refused unless update_code is true, which rewrites those lookups (key literals and generated symbols) in the Swift files that use the catalog. The new key must follow the key style.",
+            inputSchema: schema(
+                ["from": ["type": "string"], "to": ["type": "string"], "catalog": ["type": "string"], "update_code": ["type": "boolean"]], required: ["from", "to"]),
             annotations: .init(readOnlyHint: false, destructiveHint: true, openWorldHint: false)
         ),
         Tool(
             name: "l10n_accept",
-            description: "Mark translations as up to date with the current source text (clears L10N103 stale findings) after they were reviewed. Set catalog to acknowledge one String Catalog only (path relative to the project root); without it every matching catalog is updated.",
+            description:
+                "Mark translations as up to date with the current source text (clears L10N103 stale findings) after they were reviewed. Set catalog to acknowledge one String Catalog only (path relative to the project root); without it every matching catalog is updated.",
             inputSchema: schema([
                 "keys": stringArray,
                 "locales": stringArray,
@@ -175,22 +194,54 @@ public struct L10nMCPServer: Sendable {
 
     // MARK: Dispatch
 
-    struct LintInput: Decodable { var paths: [String]?; var rules: [String]?; var scope: String? }
-    struct PlanInput: Decodable { var paths: [String]?; var rules: [String]?; var finding_ids: [String]?; var llm_keys: Bool? }
-    struct ApplyInput: Decodable { var plan: FixPlan; var include_review: Bool? }
-    struct TranslateInput: Decodable { var locales: [String]?; var keys: [String]?; var dry_run: Bool? }
+    struct LintInput: Decodable {
+        var paths: [String]?
+        var rules: [String]?
+        var scope: String?
+    }
+    struct PlanInput: Decodable {
+        var paths: [String]?
+        var rules: [String]?
+        var finding_ids: [String]?
+        var llm_keys: Bool?
+    }
+    struct ApplyInput: Decodable {
+        var plan: FixPlan
+        var include_review: Bool?
+    }
+    struct TranslateInput: Decodable {
+        var locales: [String]?
+        var keys: [String]?
+        var dry_run: Bool?
+    }
     struct SetTranslationsInput: Decodable { var translations: [ProvidedTranslation] }
     struct AddKeysInput: Decodable { var keys: [NewKey] }
-    struct AcceptInput: Decodable { var keys: [String]?; var locales: [String]?; var catalog: String? }
-    struct MigrateInput: Decodable { var apply: Bool?; var remove_legacy: Bool? }
-    struct RemoveKeysInput: Decodable { var keys: [String]; var catalog: String? }
-    struct RenameKeyInput: Decodable { var from: String; var to: String; var catalog: String?; var update_code: Bool? }
+    struct AcceptInput: Decodable {
+        var keys: [String]?
+        var locales: [String]?
+        var catalog: String?
+    }
+    struct MigrateInput: Decodable {
+        var apply: Bool?
+        var remove_legacy: Bool?
+    }
+    struct RemoveKeysInput: Decodable {
+        var keys: [String]
+        var catalog: String?
+    }
+    struct RenameKeyInput: Decodable {
+        var from: String
+        var to: String
+        var catalog: String?
+        var update_code: Bool?
+    }
 
     func call(name: String, arguments: [String: Value]) async -> CallTool.Result {
         // Arguments the tool does not declare are refused, never silently ignored (there is,
         // for example, deliberately no `force` for l10n_remove_keys).
         if let tool = Self.tools.first(where: { $0.name == name }), case .object(let schema) = tool.inputSchema,
-           case .object(let properties)? = schema["properties"] {
+            case .object(let properties)? = schema["properties"]
+        {
             let unknown = Set(arguments.keys).subtracting(properties.keys)
             if !unknown.isEmpty {
                 return failure("Unknown argument(s) for \(name): \(unknown.sorted().joined(separator: ", "))")
@@ -218,12 +269,13 @@ public struct L10nMCPServer: Sendable {
                 let input = try decode(LintInput.self, arguments)
                 let scope = input.scope ?? "all"
                 try input.paths?.forEach { _ = try PathUtil.resolveInside($0, root: root) }
-                let report = try Linter(project: project).run(LintOptions(
-                    rules: input.rules.map(Set.init),
-                    files: input.paths,
-                    code: scope != "catalogs",
-                    catalogs: scope != "code"
-                ))
+                let report = try Linter(project: project).run(
+                    LintOptions(
+                        rules: input.rules.map(Set.init),
+                        files: input.paths,
+                        code: scope != "catalogs",
+                        catalogs: scope != "code"
+                    ))
                 return success(report)
             case "l10n_status":
                 return success(try StatusCommand.run(project: project))
@@ -248,7 +300,8 @@ public struct L10nMCPServer: Sendable {
                 let model = dryRun ? nil : try await ChatModelFactory.make(project.config.translator)
                 var report = try await TranslationEngine(project: project).run(TranslateOptions(locales: input.locales, keys: input.keys, dryRun: dryRun), model: model)
                 if dryRun, report.planned > 0 {
-                    report.warnings += await TranslationEngine.dryRunWarnings(project.config.translator, sourceLanguage: project.sourceLanguage, locales: (report.units ?? []).map(\.locale))
+                    report.warnings += await TranslationEngine.dryRunWarnings(
+                        project.config.translator, sourceLanguage: project.sourceLanguage, locales: (report.units ?? []).map(\.locale))
                 }
                 return success(report)
             case "l10n_set_translations":

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 /// Regression tests for findings of the independent review of the Swift rewrite.
@@ -8,13 +9,19 @@ struct ReviewRegressionTests {
     // MARK: Approved translations are never overwritten (H1)
 
     func pluralSource() -> [String: Any] {
-        ["extractionState": "manual", "comment": "c", "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]]]]
+        [
+            "extractionState": "manual", "comment": "c",
+            "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]]],
+        ]
     }
 
     func translator() -> ScriptedChatModel {
-        EchoTranslator(transform: { _, text in "T " + text }, formsTransform: { _, categories, _ in
-            Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ \($0)") })
-        }).model()
+        EchoTranslator(
+            transform: { _, text in "T " + text },
+            formsTransform: { _, categories, _ in
+                Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ \($0)") })
+            }
+        ).model()
     }
 
     @Test func approvedPlainTranslationOfPluralSourceIsLeftAlone() async throws {
@@ -48,12 +55,16 @@ struct ReviewRegressionTests {
     @Test func brokenMachineCategoryIsRepairedNextToApprovedOne() async throws {
         var source = pluralSource()
         var localizations = source["localizations"] as! [String: Any]
-        localizations["pl"] = ["variations": ["plural": [
-            "one": TestSupport.unit("%lld plik"),
-            "few": TestSupport.unit("%lld pliki", state: "needs_review"),
-            "many": TestSupport.unit("%lld plików", state: "needs_review"),
-            "other": TestSupport.unit("%@ pliku", state: "needs_review"),
-        ]]]
+        localizations["pl"] = [
+            "variations": [
+                "plural": [
+                    "one": TestSupport.unit("%lld plik"),
+                    "few": TestSupport.unit("%lld pliki", state: "needs_review"),
+                    "many": TestSupport.unit("%lld plików", state: "needs_review"),
+                    "other": TestSupport.unit("%@ pliku", state: "needs_review"),
+                ]
+            ]
+        ]
         source["localizations"] = localizations
         let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [pl]\n", "L.xcstrings": TestSupport.catalogJSON(["files": source])])
         let planned = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
@@ -155,7 +166,7 @@ struct ReviewRegressionTests {
             ".l10n-agent.yml": "codeStyle: literal\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
             "App/Settings.xcstrings": TestSupport.catalogJSON([
-                "home.saveDraft": TestSupport.manual("Save draft", translations: ["de": TestSupport.unit("Entwurf sichern")]),
+                "home.saveDraft": TestSupport.manual("Save draft", translations: ["de": TestSupport.unit("Entwurf sichern")])
             ]),
             "App/HomeView.swift": """
             import SwiftUI
@@ -278,7 +289,7 @@ struct ReviewRegressionTests {
                         "en": ["variations": ["device": ["iphone": TestSupport.unit("Tap here"), "mac": TestSupport.unit("Click here")]]],
                         "de": ["variations": ["device": ["iphone": TestSupport.unit("Hier tippen")]]],
                     ],
-                ],
+                ]
             ]),
         ])
         let project = try Project.discover(root: root)
@@ -296,7 +307,10 @@ struct ReviewRegressionTests {
         #expect(PluralRules.categories(for: "xx") == nil)
         #expect(PluralRules.categories(for: "xx-YY", overrides: ["xx": ["one", "few", "other"]]) == ["one", "few", "other"])
 
-        let source: [String: Any] = ["extractionState": "manual", "comment": "c", "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]]]]
+        let source: [String: Any] = [
+            "extractionState": "manual", "comment": "c",
+            "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]]],
+        ]
         let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [xx]\n", "L.xcstrings": TestSupport.catalogJSON(["files": source])])
         let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
         #expect(report.planned == 0)
@@ -348,7 +362,9 @@ struct ReviewRegressionTests {
         #expect(report.failed.first?.reason.contains("pluralCategories") == true)
         #expect(try Linter(project: project).run(LintOptions(rules: ["L10N101"])).diagnostics.first?.locales == ["xx"])
 
-        let configured = try TestSupport.makeProject([".l10n-agent.yml": "locales: [xx]\npluralCategories: { xx: [other] }\n", "L.xcstrings": TestSupport.catalogJSON(["files": source])])
+        let configured = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [xx]\npluralCategories: { xx: [other] }\n", "L.xcstrings": TestSupport.catalogJSON(["files": source]),
+        ])
         #expect(try Linter(project: try Project.discover(root: configured)).run(LintOptions(rules: ["L10N101"])).diagnostics.isEmpty)
     }
 
@@ -362,7 +378,7 @@ struct ReviewRegressionTests {
                         "en": ["variations": ["plural": ["one": TestSupport.unit("%lld file in Acme Cloud"), "other": TestSupport.unit("%lld files in Acme Cloud")]]],
                         "de": ["variations": ["plural": ["one": TestSupport.unit("%lld Datei in Acme Cloud"), "other": TestSupport.unit("%lld Dateien in der Wolke")]]],
                     ],
-                ],
+                ]
             ]),
         ])
         let findings = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N108"])).diagnostics
@@ -380,10 +396,19 @@ struct ReviewRegressionTests {
     }
 
     @Test func glossaryIsValidatedPerPluralForm() async throws {
-        let source: [String: Any] = ["extractionState": "manual", "comment": "c", "localizations": ["en": ["variations": ["plural": [
-            "one": TestSupport.unit("%lld file in Acme Cloud"),
-            "other": TestSupport.unit("%lld files"),
-        ]]]]]
+        let source: [String: Any] = [
+            "extractionState": "manual", "comment": "c",
+            "localizations": [
+                "en": [
+                    "variations": [
+                        "plural": [
+                            "one": TestSupport.unit("%lld file in Acme Cloud"),
+                            "other": TestSupport.unit("%lld files"),
+                        ]
+                    ]
+                ]
+            ],
+        ]
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\nglossary: { \"Acme Cloud\": { de: \"Acme Cloud\" } }\ntranslator: { maxRetries: 1 }\n",
             "L.xcstrings": TestSupport.catalogJSON(["files": source]),
@@ -492,25 +517,26 @@ struct ReviewRegressionTests {
     }
 
     @Test func onlyDebugOnlyConditionsAreSkipped() {
-        let sites = SwiftScanner().scan(source: """
-        func f() {
-            #if DEBUG || os(iOS)
-            label.text = "Shipping text one"
-            #endif
-            #if DEBUG && TRACE
-            label.text = "Debug text one"
-            #endif
-            #if (DEBUG)
-            label.text = "Debug text two"
-            #endif
-            #if !DEBUG
-            label.text = "Shipping text two"
-            #endif
-            #if FEATURE || DEBUG
-            label.text = "Shipping text three"
-            #endif
-        }
-        """, path: "App/F.swift")
+        let sites = SwiftScanner().scan(
+            source: """
+                func f() {
+                    #if DEBUG || os(iOS)
+                    label.text = "Shipping text one"
+                    #endif
+                    #if DEBUG && TRACE
+                    label.text = "Debug text one"
+                    #endif
+                    #if (DEBUG)
+                    label.text = "Debug text two"
+                    #endif
+                    #if !DEBUG
+                    label.text = "Shipping text two"
+                    #endif
+                    #if FEATURE || DEBUG
+                    label.text = "Shipping text three"
+                    #endif
+                }
+                """, path: "App/F.swift")
         #expect(Set(sites.map(\.displayText)) == ["Shipping text one", "Shipping text two", "Shipping text three"])
     }
 
@@ -521,11 +547,11 @@ struct ReviewRegressionTests {
             .appendingPathComponent("scripts/secret-scan.sh")
         try FileManager.default.copyItem(at: script, to: repo.appendingPathComponent("scripts/secret-scan.sh"))
         #expect(TestSupport.shell(["git", "init", "-q"], cwd: repo).0 == 0)
-        let fakeKey = "AK" + "IA" + String(repeating: "Q", count: 16)   // built at runtime so this file stays clean
+        let fakeKey = "AK" + "IA" + String(repeating: "Q", count: 16)  // built at runtime so this file stays clean
         let file = repo.appendingPathComponent("config.txt")
         try "key=\(fakeKey)\n".write(to: file, atomically: true, encoding: .utf8)
         #expect(TestSupport.shell(["git", "add", "config.txt"], cwd: repo).0 == 0)
-        try "key=removed\n".write(to: file, atomically: true, encoding: .utf8)   // cleaned only in the working copy
+        try "key=removed\n".write(to: file, atomically: true, encoding: .utf8)  // cleaned only in the working copy
         let (status, output) = TestSupport.shell(["bash", "scripts/secret-scan.sh"], cwd: repo)
         #expect(status != 0)
         #expect(output.contains("config.txt (staged)"))
@@ -557,7 +583,10 @@ struct ReviewRegressionTests {
             "AppB/Resources/Localizable.xcstrings": TestSupport.catalogJSON(["b.title": TestSupport.manual("B")]),
         ])
         let project = try Project.discover(root: root)
-        #expect(project.catalogURLs(forTable: "Localizable", file: root.appendingPathComponent("AppA/Sources/View.swift")).map(project.relativePath) == ["AppA/Resources/Localizable.xcstrings"])
+        #expect(
+            project.catalogURLs(forTable: "Localizable", file: root.appendingPathComponent("AppA/Sources/View.swift")).map(project.relativePath) == [
+                "AppA/Resources/Localizable.xcstrings"
+            ])
         let report = try Linter(project: project).run(LintOptions(rules: ["L10N004"]))
         #expect(report.diagnostics.map(\.key) == ["b.title"])
     }
@@ -584,11 +613,11 @@ struct ReviewRegressionTests {
                         "en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]],
                         "de": ["variations": ["plural": ["one": TestSupport.unit("%lld Datei")]]],
                     ],
-                ],
+                ]
             ]),
         ])
         let report = try TranslationEngine(project: try Project.discover(root: root)).applyProvided([
-            ProvidedTranslation(key: "files", locale: "de", forms: ["one": "Eine Datei überschrieben", "other": "%lld Dateien"]),
+            ProvidedTranslation(key: "files", locale: "de", forms: ["one": "Eine Datei überschrieben", "other": "%lld Dateien"])
         ])
         #expect(report.translated == 1, "\(report.failed)")
         let de = try #require(try StringCatalog.load(root.appendingPathComponent("L.xcstrings")).entry("files")?.localization("de"))
@@ -622,10 +651,19 @@ struct ReviewRegressionTests {
     }
 
     @Test func pluralFormsAreRestoredAgainstTheirOwnSourceForm() async throws {
-        let source: [String: Any] = ["extractionState": "manual", "comment": "c", "localizations": ["en": ["variations": ["plural": [
-            "one": TestSupport.unit("One file from %@"),
-            "other": TestSupport.unit("%lld files"),
-        ]]]]]
+        let source: [String: Any] = [
+            "extractionState": "manual", "comment": "c",
+            "localizations": [
+                "en": [
+                    "variations": [
+                        "plural": [
+                            "one": TestSupport.unit("One file from %@"),
+                            "other": TestSupport.unit("%lld files"),
+                        ]
+                    ]
+                ]
+            ],
+        ]
         let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", "L.xcstrings": TestSupport.catalogJSON(["files": source])])
         let model = ScriptedChatModel { _, _ in
             #"{"translations":[{"id":"1","forms":{"one":"Eine Datei von ⟦1⟧","other":"⟦1⟧ Dateien"}}]}"#
@@ -649,20 +687,24 @@ struct ReviewRegressionTests {
 
     @Test func typedLocalizedDeclarationsGetTypeCorrectRewrites() throws {
         let source = """
-        import SwiftUI
-        struct HomeView {
-            let title: LocalizedStringResource = "Welcome home"
-            var subtitle: LocalizedStringResource { "Good to see you" }
-            let key: LocalizedStringKey = "Plain key text"
-        }
-        """
-        let literal = try TestSupport.makeProject([".l10n-agent.yml": "codeStyle: literal\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/HomeView.swift": source])
+            import SwiftUI
+            struct HomeView {
+                let title: LocalizedStringResource = "Welcome home"
+                var subtitle: LocalizedStringResource { "Good to see you" }
+                let key: LocalizedStringKey = "Plain key text"
+            }
+            """
+        let literal = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/HomeView.swift": source,
+        ])
         let literalPlan = try Fixer(project: try Project.discover(root: literal)).plan()
         func item(_ plan: FixPlan, _ text: String) -> FixItem? { plan.items.first { $0.sourceValue == text } }
         #expect(item(literalPlan, "Welcome home")?.replacement.hasPrefix("LocalizedStringResource(\"home.") == true)
         #expect(item(literalPlan, "Plain key text")?.status == .skipped)
 
-        let symbols = try TestSupport.makeProject([".l10n-agent.yml": "codeStyle: symbols\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/HomeView.swift": source])
+        let symbols = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: symbols\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/HomeView.swift": source,
+        ])
         let symbolPlan = try Fixer(project: try Project.discover(root: symbols)).plan()
         #expect(item(symbolPlan, "Welcome home")?.replacement.hasPrefix(".home") == true)
         #expect(item(symbolPlan, "Good to see you")?.replacement.hasPrefix(".home") == true)
@@ -684,7 +726,7 @@ struct ReviewRegressionTests {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
-                precomposed: TestSupport.manual("Cafe", translations: ["de": TestSupport.unit("Café")]),
+                precomposed: TestSupport.manual("Cafe", translations: ["de": TestSupport.unit("Café")])
             ]),
             "App/View.swift": "import SwiftUI\nstruct V: View { var body: some View { Text(\"cafe\\u{301}.title\") } }\n",
         ])
@@ -729,13 +771,23 @@ struct ReviewRegressionTests {
                     "localizations": [
                         "en": [
                             "stringUnit": ["state": "translated", "value": "%#@files@ left"],
-                            "substitutions": ["files": ["argNum": 1, "formatSpecifier": "lld", "variations": ["plural": ["one": TestSupport.unit("%arg file"), "other": TestSupport.unit("%arg files")]]]],
+                            "substitutions": [
+                                "files": [
+                                    "argNum": 1, "formatSpecifier": "lld",
+                                    "variations": ["plural": ["one": TestSupport.unit("%arg file"), "other": TestSupport.unit("%arg files")]],
+                                ]
+                            ],
                         ],
                         "de": [
-                            "substitutions": ["files": ["argNum": 1, "formatSpecifier": "lld", "variations": ["plural": ["one": TestSupport.unit("%arg Datei"), "other": TestSupport.unit("%arg Dateien")]]]],
+                            "substitutions": [
+                                "files": [
+                                    "argNum": 1, "formatSpecifier": "lld",
+                                    "variations": ["plural": ["one": TestSupport.unit("%arg Datei"), "other": TestSupport.unit("%arg Dateien")]],
+                                ]
+                            ]
                         ],
                     ],
-                ],
+                ]
             ]),
         ])
         let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
@@ -804,7 +856,7 @@ struct ReviewRegressionTests {
                         "en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]],
                         "de": ["variations": ["plural": ["one": TestSupport.unit("%lld Datei")]]],
                     ],
-                ],
+                ]
             ]),
         ])
         _ = try TranslationEngine(project: try Project.discover(root: root)).accept(keys: nil, locales: nil)
@@ -818,7 +870,7 @@ struct ReviewRegressionTests {
         try catalog.write()
 
         let report = try TranslationEngine(project: try Project.discover(root: root)).applyProvided([
-            ProvidedTranslation(key: "files", locale: "de", forms: ["other": "%lld Dateien"]),
+            ProvidedTranslation(key: "files", locale: "de", forms: ["other": "%lld Dateien"])
         ])
         #expect(report.translated == 1)
         let stale = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N103"]))
@@ -859,7 +911,10 @@ struct ReviewRegressionTests {
             "FeatureB/Resources/Localizable.xcstrings": TestSupport.catalogJSON(["b.title": TestSupport.manual("B")]),
         ])
         let project = try Project.discover(root: root)
-        #expect(project.catalogURLs(forTable: "Localizable", file: root.appendingPathComponent("FeatureA/Sources/View.swift")).map(project.relativePath) == ["FeatureA/Resources/Localizable.xcstrings"])
+        #expect(
+            project.catalogURLs(forTable: "Localizable", file: root.appendingPathComponent("FeatureA/Sources/View.swift")).map(project.relativePath) == [
+                "FeatureA/Resources/Localizable.xcstrings"
+            ])
         #expect(try Linter(project: project).run(LintOptions(rules: ["L10N004"])).diagnostics.map(\.key) == ["b.title"])
     }
 
@@ -889,10 +944,12 @@ struct ReviewRegressionTests {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
-                "%lld items": ["localizations": [
-                    "en": ["variations": ["plural": ["one": TestSupport.unit("One item"), "other": TestSupport.unit("%lld items")]]],
-                    "de": ["variations": ["plural": ["one": TestSupport.unit("Ein Element"), "other": TestSupport.unit("%lld Elemente")]]],
-                ]],
+                "%lld items": [
+                    "localizations": [
+                        "en": ["variations": ["plural": ["one": TestSupport.unit("One item"), "other": TestSupport.unit("%lld items")]]],
+                        "de": ["variations": ["plural": ["one": TestSupport.unit("Ein Element"), "other": TestSupport.unit("%lld Elemente")]]],
+                    ]
+                ]
             ]),
             "App/HomeView.swift": "import SwiftUI\nstruct HomeView: View { let count = 2; var body: some View { Text(\"\\(count) items\") } }\n",
         ])
@@ -935,7 +992,8 @@ struct ReviewRegressionTests {
         let plan = try Fixer(project: project).plan()
         #expect(plan.items.first { $0.file == "Sources/Shared/Util.swift" }?.reason?.contains("catalogRoutes") == true)
 
-        try "catalogRoutes:\n  - files: \"Sources/Shared/**\"\n    catalog: \"Resources/FeatureB/Localizable.xcstrings\"\n".write(to: root.appendingPathComponent(L10nConfig.fileName), atomically: true, encoding: .utf8)
+        try "catalogRoutes:\n  - files: \"Sources/Shared/**\"\n    catalog: \"Resources/FeatureB/Localizable.xcstrings\"\n".write(
+            to: root.appendingPathComponent(L10nConfig.fileName), atomically: true, encoding: .utf8)
         let routed = try Fixer(project: try Project.discover(root: root)).plan()
         #expect(routed.items.first { $0.file == "Sources/Shared/Util.swift" }?.catalog == "Resources/FeatureB/Localizable.xcstrings")
     }
@@ -949,7 +1007,8 @@ struct ReviewRegressionTests {
                 + "\"\(precomposed)\":{\"comment\":\"c\",\"extractionState\":\"manual\",\"localizations\":{\"en\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"One\"}}}},"
                 + "\"\(decomposed)\":{\"comment\":\"c\",\"extractionState\":\"manual\",\"localizations\":{\"en\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"Two\"}}}}}}",
         ])
-        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: EchoTranslator(transform: { _, text in "DE " + text }).model())
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(
+            TranslateOptions(batchSize: 1), model: EchoTranslator(transform: { _, text in "DE " + text }).model())
         #expect(report.translated == 2)
         let store = try FingerprintStore.load(root: root)
         #expect(store.fingerprint(catalog: "L.xcstrings", key: precomposed, locale: "de") != nil)
@@ -957,13 +1016,14 @@ struct ReviewRegressionTests {
     }
 
     @Test func concatenationsInsideCallsWithOtherArgumentsAreNotRewritten() {
-        let sites = SwiftScanner().scan(source: """
-        import SwiftUI
-        struct V: View { var body: some View { VStack {
-            Text("Hello there " + name, tableName: "Settings")
-            Text("Welcome back " + name)
-        } } }
-        """, path: "App/V.swift")
+        let sites = SwiftScanner().scan(
+            source: """
+                import SwiftUI
+                struct V: View { var body: some View { VStack {
+                    Text("Hello there " + name, tableName: "Settings")
+                    Text("Welcome back " + name)
+                } } }
+                """, path: "App/V.swift")
         let named = sites.first { $0.displayText.hasPrefix("Hello there") }
         let plain = sites.first { $0.displayText.hasPrefix("Welcome back") }
         #expect(named?.kind == .concatenation)
@@ -994,17 +1054,37 @@ struct ReviewRegressionTests {
             return node
         }
         #expect(FingerprintStore.sourceFingerprint(node(argNum: 1, specifier: "lld")) != FingerprintStore.sourceFingerprint(node(argNum: 2, specifier: "lld")))
-        #expect(FingerprintStore.sourceFingerprint(LocalizationNode(unit: StringUnit(state: "translated", value: "Hi"))) == Hashing.shortHash("=Hi"), "plain strings keep their fingerprint")
+        #expect(
+            FingerprintStore.sourceFingerprint(LocalizationNode(unit: StringUnit(state: "translated", value: "Hi"))) == Hashing.shortHash("=Hi"),
+            "plain strings keep their fingerprint")
 
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
-            "L.xcstrings": TestSupport.catalogJSON(["left": [
-                "extractionState": "manual", "comment": "c",
-                "localizations": [
-                    "en": ["stringUnit": ["state": "translated", "value": "%#@n@ left"], "substitutions": ["n": ["argNum": 2, "formatSpecifier": "lld", "variations": ["plural": ["one": TestSupport.unit("%arg item"), "other": TestSupport.unit("%arg items")]]]]],
-                    "de": ["stringUnit": ["state": "translated", "value": "noch %#@n@"], "substitutions": ["n": ["argNum": 1, "formatSpecifier": "lld", "variations": ["plural": ["one": TestSupport.unit("%arg Element"), "other": TestSupport.unit("%arg Elemente")]]]]],
-                ],
-            ]]),
+            "L.xcstrings": TestSupport.catalogJSON([
+                "left": [
+                    "extractionState": "manual", "comment": "c",
+                    "localizations": [
+                        "en": [
+                            "stringUnit": ["state": "translated", "value": "%#@n@ left"],
+                            "substitutions": [
+                                "n": [
+                                    "argNum": 2, "formatSpecifier": "lld",
+                                    "variations": ["plural": ["one": TestSupport.unit("%arg item"), "other": TestSupport.unit("%arg items")]],
+                                ]
+                            ],
+                        ],
+                        "de": [
+                            "stringUnit": ["state": "translated", "value": "noch %#@n@"],
+                            "substitutions": [
+                                "n": [
+                                    "argNum": 1, "formatSpecifier": "lld",
+                                    "variations": ["plural": ["one": TestSupport.unit("%arg Element"), "other": TestSupport.unit("%arg Elemente")]],
+                                ]
+                            ],
+                        ],
+                    ],
+                ]
+            ]),
         ])
         let lint = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N104"]))
         #expect(lint.diagnostics.first?.message.contains("substitution %#@n@") == true)

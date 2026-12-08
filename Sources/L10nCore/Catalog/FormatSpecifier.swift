@@ -64,12 +64,13 @@ public enum FormatSpecifier {
             }
 
             if let substitution = parseSubstitution(string, from: afterPercent) {
-                tokens.append(FormatToken(
-                    kind: .substitution(name: substitution.name, index: substitution.index),
-                    text: String(string[percent..<substitution.end]),
-                    isPositional: substitution.index != nil,
-                    range: percent..<substitution.end
-                ))
+                tokens.append(
+                    FormatToken(
+                        kind: .substitution(name: substitution.name, index: substitution.index),
+                        text: String(string[percent..<substitution.end]),
+                        isPositional: substitution.index != nil,
+                        range: percent..<substitution.end
+                    ))
                 cursor = substitution.end
                 continue
             }
@@ -96,13 +97,14 @@ public enum FormatSpecifier {
                 index = nextSequential
                 nextSequential += 1
             }
-            tokens.append(FormatToken(
-                kind: .argument(index: index, type: parsed.type),
-                text: String(string[percent..<parsed.end]),
-                isPositional: parsed.position != nil,
-                range: percent..<parsed.end,
-                widthArguments: widthArguments
-            ))
+            tokens.append(
+                FormatToken(
+                    kind: .argument(index: index, type: parsed.type),
+                    text: String(string[percent..<parsed.end]),
+                    isPositional: parsed.position != nil,
+                    range: percent..<parsed.end,
+                    widthArguments: widthArguments
+                ))
             cursor = parsed.end
         }
 
@@ -130,10 +132,11 @@ public enum FormatSpecifier {
     }
 
     public static func substitutionNames(in string: String) -> Set<String> {
-        Set(tokens(in: string).compactMap {
-            if case .substitution(let name, _) = $0.kind { return name }
-            return nil
-        })
+        Set(
+            tokens(in: string).compactMap {
+                if case .substitution(let name, _) = $0.kind { return name }
+                return nil
+            })
     }
 
     /// Explicit `n$` indices used for each named substitution, by name, in order of

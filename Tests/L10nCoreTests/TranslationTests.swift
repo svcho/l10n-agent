@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 /// Fake model: answers each item with a deterministic transformation of the masked text.
@@ -56,15 +57,17 @@ struct TranslationTests {
             "home.title": TestSupport.manual("Home", translations: ["de": TestSupport.unit("Start")]),
             "brand": ["shouldTranslate": false, "localizations": ["en": TestSupport.unit("Acme")]],
         ])
-        let translator = EchoTranslator(transform: { locale, text in
-            // Move the second token first, as a German translator might.
-            text == "⟦1⟧ shared ⟦2⟧ files" ? "⟦2⟧ Dateien von ⟦1⟧ (\(locale))" : "\(text) (\(locale))"
-        }, formsTransform: { locale, categories, _ in
-            Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ \($0) \(locale)") })
-        })
+        let translator = EchoTranslator(
+            transform: { locale, text in
+                // Move the second token first, as a German translator might.
+                text == "⟦1⟧ shared ⟦2⟧ files" ? "⟦2⟧ Dateien von ⟦1⟧ (\(locale))" : "\(text) (\(locale))"
+            },
+            formsTransform: { locale, categories, _ in
+                Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ \($0) \(locale)") })
+            })
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: translator.model())
         #expect(report.failed.isEmpty, "\(report.failed)")
-        #expect(report.planned == 5) // files.shared ×2, inbox.unread ×2, home.title for pl
+        #expect(report.planned == 5)  // files.shared ×2, inbox.unread ×2, home.title for pl
         #expect(report.translated == 5)
 
         let result = try catalog(root)
@@ -89,7 +92,7 @@ struct TranslationTests {
         let model = ScriptedChatModel(name: "flaky") { _, user in
             await log.append(user)
             let attempt = await attempts.next()
-            let text = attempt == 1 ? "Hallo" : "Hallo ⟦1⟧"   // first answer drops the placeholder
+            let text = attempt == 1 ? "Hallo" : "Hallo ⟦1⟧"  // first answer drops the placeholder
             return #"{"translations":[{"id":"1","text":"\#(text)"}]}"#
         }
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
@@ -109,10 +112,11 @@ struct TranslationTests {
     }
 
     @Test func staleNeedsReviewIsRetranslatedButApprovedIsNot() async throws {
-        let (root, project) = try project([
-            "a.machine": TestSupport.manual("Old A", translations: ["de": TestSupport.unit("Alt A", state: "needs_review")]),
-            "b.human": TestSupport.manual("Old B", translations: ["de": TestSupport.unit("Alt B", state: "translated")]),
-        ], config: "locales: [de]\n")
+        let (root, project) = try project(
+            [
+                "a.machine": TestSupport.manual("Old A", translations: ["de": TestSupport.unit("Alt A", state: "needs_review")]),
+                "b.human": TestSupport.manual("Old B", translations: ["de": TestSupport.unit("Alt B", state: "translated")]),
+            ], config: "locales: [de]\n")
         _ = try TranslationEngine(project: project).accept(keys: nil, locales: nil)
 
         var edited = try catalog(root)
@@ -123,7 +127,8 @@ struct TranslationTests {
         }
         try edited.write()
 
-        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(), model: EchoTranslator(transform: { _, text in "DE " + text }).model())
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(
+            TranslateOptions(), model: EchoTranslator(transform: { _, text in "DE " + text }).model())
         #expect(report.translated == 1)
         #expect(report.approvedSkipped.map(\.key) == ["b.human"])
         let result = try catalog(root)
@@ -132,11 +137,13 @@ struct TranslationTests {
     }
 
     @Test func glossaryIsEnforcedThenWarned() async throws {
-        let (_, project) = try project(["sync.title": TestSupport.manual("Sync with Acme Cloud")], config: """
-        locales: [de]
-        glossary: { "Acme Cloud": { de: "Acme Cloud" } }
-        translator: { maxRetries: 1 }
-        """)
+        let (_, project) = try project(
+            ["sync.title": TestSupport.manual("Sync with Acme Cloud")],
+            config: """
+                locales: [de]
+                glossary: { "Acme Cloud": { de: "Acme Cloud" } }
+                translator: { maxRetries: 1 }
+                """)
         let model = ScriptedChatModel { system, _ in
             #expect(system.contains("- Acme Cloud => Acme Cloud"))
             return #"{"translations":[{"id":"1","text":"Mit Acme Wolke synchronisieren"}]}"#
@@ -158,7 +165,9 @@ struct TranslationTests {
         let report = try TranslationEngine(project: project).applyProvided([
             ProvidedTranslation(key: "files.shared", locale: "de", value: "%2$lld Dateien von %1$@"),
             ProvidedTranslation(key: "files.shared", locale: "pl", value: "%@ udostępnił pliki"),
-            ProvidedTranslation(key: "inbox.unread", locale: "pl", forms: ["one": "%lld nieprzeczytana", "few": "%lld nieprzeczytane", "many": "%lld nieprzeczytanych", "other": "%lld nieprzeczytanej"]),
+            ProvidedTranslation(
+                key: "inbox.unread", locale: "pl",
+                forms: ["one": "%lld nieprzeczytana", "few": "%lld nieprzeczytane", "many": "%lld nieprzeczytanych", "other": "%lld nieprzeczytanej"]),
             ProvidedTranslation(key: "approved", locale: "de", value: "Erledigt"),
             ProvidedTranslation(key: "nope", locale: "de", value: "x"),
         ])
@@ -171,19 +180,25 @@ struct TranslationTests {
     }
 
     @Test func substitutionsKeepArgumentMetadata() async throws {
-        let (root, project) = try project([
-            "files.left": [
-                "extractionState": "manual",
-                "localizations": ["en": [
-                    "stringUnit": ["state": "translated", "value": "%#@files@ left"],
-                    "substitutions": ["files": [
-                        "argNum": 1, "formatSpecifier": "lld",
-                        "variations": ["plural": ["one": TestSupport.unit("%arg file"), "other": TestSupport.unit("%arg files")]],
-                    ]],
-                ]],
-            ],
-        ], config: "locales: [de]\n")
-        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: EchoTranslator(transform: { _, text in "noch " + text.replacingOccurrences(of: " left", with: "") }).model())
+        let (root, project) = try project(
+            [
+                "files.left": [
+                    "extractionState": "manual",
+                    "localizations": [
+                        "en": [
+                            "stringUnit": ["state": "translated", "value": "%#@files@ left"],
+                            "substitutions": [
+                                "files": [
+                                    "argNum": 1, "formatSpecifier": "lld",
+                                    "variations": ["plural": ["one": TestSupport.unit("%arg file"), "other": TestSupport.unit("%arg files")]],
+                                ]
+                            ],
+                        ]
+                    ],
+                ]
+            ], config: "locales: [de]\n")
+        let report = try await TranslationEngine(project: project).run(
+            TranslateOptions(), model: EchoTranslator(transform: { _, text in "noch " + text.replacingOccurrences(of: " left", with: "") }).model())
         #expect(report.failed.isEmpty, "\(report.failed)")
         let de = try #require(try catalog(root).entry("files.left")?.localization("de"))
         #expect(de.stringUnit?.value == "noch %#@files@")
@@ -193,17 +208,19 @@ struct TranslationTests {
     }
 
     @Test func pluralOtherMustKeepTheCountAndLiteralNumbersAreRejected() async throws {
-        let (root, project) = try project([
-            "inbox.unread": [
-                "extractionState": "manual",
-                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld unread message"), "other": TestSupport.unit("%lld unread messages")]]]],
-            ],
-        ], config: "locales: [de]\n")
+        let (root, project) = try project(
+            [
+                "inbox.unread": [
+                    "extractionState": "manual",
+                    "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld unread message"), "other": TestSupport.unit("%lld unread messages")]]]],
+                ]
+            ], config: "locales: [de]\n")
         let attempts = Counter()
         let model = ScriptedChatModel { _, _ in
             let attempt = await attempts.next()
             // First answer hard-codes "1" and drops the count from "other" (seen with small models).
-            let forms = attempt == 1
+            let forms =
+                attempt == 1
                 ? #"{"one":"1 ungelesene Nachricht","other":"1 ungelesene Nachrichten"}"#
                 : #"{"one":"⟦1⟧ ungelesene Nachricht","other":"⟦1⟧ ungelesene Nachrichten"}"#
             return #"{"translations":[{"id":"1","forms":\#(forms)}]}"#
@@ -216,10 +233,11 @@ struct TranslationTests {
     }
 
     @Test func mixedUpBatchAnswersAreRetriedIndividually() async throws {
-        let (root, project) = try project([
-            "a.greeting": TestSupport.manual("Greeting: %@"),
-            "b.hello": TestSupport.manual("Hello, %@!"),
-        ], config: "locales: [de]\n")
+        let (root, project) = try project(
+            [
+                "a.greeting": TestSupport.manual("Greeting: %@"),
+                "b.hello": TestSupport.manual("Hello, %@!"),
+            ], config: "locales: [de]\n")
         let log = CallLog()
         let model = ScriptedChatModel { _, user in
             await log.append(user)
@@ -242,10 +260,11 @@ struct TranslationTests {
     }
 
     @Test func brokenMachineTranslationsAreRepairedButApprovedOnesAreNot() async throws {
-        let (root, project) = try project([
-            "files.machine": TestSupport.manual("%1$@ shared %2$lld files", translations: ["ja": TestSupport.unit("%@さんが%@ファイル", state: "needs_review")]),
-            "files.human": TestSupport.manual("%1$@ shared %2$lld files", translations: ["ja": TestSupport.unit("%@さんが%@ファイル", state: "translated")]),
-        ], config: "locales: [ja]\n")
+        let (root, project) = try project(
+            [
+                "files.machine": TestSupport.manual("%1$@ shared %2$lld files", translations: ["ja": TestSupport.unit("%@さんが%@ファイル", state: "needs_review")]),
+                "files.human": TestSupport.manual("%1$@ shared %2$lld files", translations: ["ja": TestSupport.unit("%@さんが%@ファイル", state: "translated")]),
+            ], config: "locales: [ja]\n")
         let planned = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: nil)
         #expect(planned.units?.map(\.key) == ["files.machine"])
         #expect(planned.units?.first?.reason == "invalid")
@@ -258,56 +277,85 @@ struct TranslationTests {
     }
 
     @Test func malformedMachineTranslationsAreRepairedButApprovedOnesAreNot() async throws {
-        let (root, project) = try project([
-            "plain.machine": TestSupport.manual("Hello", translations: [
-                "de": TestSupport.unit(#"{"text":"Hallo"}"#, state: "needs_review"),
-            ]),
-            "plain.human": TestSupport.manual("Hello", translations: [
-                "de": TestSupport.unit(#"{"text":"Hallo"}"#, state: "translated"),
-            ]),
-            "device.machine": [
-                "extractionState": "manual",
-                "comment": "Device action",
-                "localizations": [
-                    "en": ["variations": ["device": [
-                        "iphone": TestSupport.unit("Tap"),
-                        "mac": TestSupport.unit("Click"),
-                    ]]],
-                    "de": ["variations": ["device": [
-                        "iphone": TestSupport.unit("Tippen", state: "translated"),
-                        "mac": TestSupport.unit("```\nKlicken\n```", state: "needs_review"),
-                    ]]],
+        let (root, project) = try project(
+            [
+                "plain.machine": TestSupport.manual(
+                    "Hello",
+                    translations: [
+                        "de": TestSupport.unit(#"{"text":"Hallo"}"#, state: "needs_review")
+                    ]),
+                "plain.human": TestSupport.manual(
+                    "Hello",
+                    translations: [
+                        "de": TestSupport.unit(#"{"text":"Hallo"}"#, state: "translated")
+                    ]),
+                "device.machine": [
+                    "extractionState": "manual",
+                    "comment": "Device action",
+                    "localizations": [
+                        "en": [
+                            "variations": [
+                                "device": [
+                                    "iphone": TestSupport.unit("Tap"),
+                                    "mac": TestSupport.unit("Click"),
+                                ]
+                            ]
+                        ],
+                        "de": [
+                            "variations": [
+                                "device": [
+                                    "iphone": TestSupport.unit("Tippen", state: "translated"),
+                                    "mac": TestSupport.unit("```\nKlicken\n```", state: "needs_review"),
+                                ]
+                            ]
+                        ],
+                    ],
                 ],
-            ],
-            "plural.machine": [
-                "extractionState": "manual",
-                "comment": "Item count",
-                "localizations": [
-                    "en": ["variations": ["plural": [
-                        "one": TestSupport.unit("%lld item"),
-                        "other": TestSupport.unit("%lld items"),
-                    ]]],
-                    "de": ["variations": ["plural": [
-                        "one": TestSupport.unit("%lld Element", state: "translated"),
-                        "other": TestSupport.unit(#"{"text":"%lld Elemente"}"#, state: "needs_review"),
-                    ]]],
+                "plural.machine": [
+                    "extractionState": "manual",
+                    "comment": "Item count",
+                    "localizations": [
+                        "en": [
+                            "variations": [
+                                "plural": [
+                                    "one": TestSupport.unit("%lld item"),
+                                    "other": TestSupport.unit("%lld items"),
+                                ]
+                            ]
+                        ],
+                        "de": [
+                            "variations": [
+                                "plural": [
+                                    "one": TestSupport.unit("%lld Element", state: "translated"),
+                                    "other": TestSupport.unit(#"{"text":"%lld Elemente"}"#, state: "needs_review"),
+                                ]
+                            ]
+                        ],
+                    ],
                 ],
-            ],
-            "plural.partial": [
-                "extractionState": "manual",
-                "comment": "Partial plural",
-                "localizations": [
-                    "en": ["variations": ["plural": [
-                        "one": TestSupport.unit("%lld file"),
-                        "other": TestSupport.unit("%lld files"),
-                    ]]],
-                    "de": ["variations": ["plural": [
-                        "one": TestSupport.unit("", state: "new"),
-                        "other": TestSupport.unit("```\n%lld Dateien\n```", state: "needs_review"),
-                    ]]],
+                "plural.partial": [
+                    "extractionState": "manual",
+                    "comment": "Partial plural",
+                    "localizations": [
+                        "en": [
+                            "variations": [
+                                "plural": [
+                                    "one": TestSupport.unit("%lld file"),
+                                    "other": TestSupport.unit("%lld files"),
+                                ]
+                            ]
+                        ],
+                        "de": [
+                            "variations": [
+                                "plural": [
+                                    "one": TestSupport.unit("", state: "new"),
+                                    "other": TestSupport.unit("```\n%lld Dateien\n```", state: "needs_review"),
+                                ]
+                            ]
+                        ],
+                    ],
                 ],
-            ],
-        ], config: "locales: [de]\n")
+            ], config: "locales: [de]\n")
 
         let planned = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: nil)
         let byKey = Dictionary(uniqueKeysWithValues: (planned.units ?? []).map { ($0.key, $0) })
@@ -357,7 +405,8 @@ struct TranslationTests {
     }
 
     @Test func parsesLenientResponses() {
-        let parsed = TranslationEngine.parseResponse("<think>hmm {no}</think>Sure! ```json\n{\"translations\":[{\"id\":1,\"text\":\"a\"},{\"id\":\"2\",\"forms\":{\"one\":\"b\"}}]}\n```")
+        let parsed = TranslationEngine.parseResponse(
+            "<think>hmm {no}</think>Sure! ```json\n{\"translations\":[{\"id\":1,\"text\":\"a\"},{\"id\":\"2\",\"forms\":{\"one\":\"b\"}}]}\n```")
         #expect(parsed["1"] == .text("a"))
         #expect(parsed["2"] == .forms(["one": "b"]))
 
@@ -372,16 +421,24 @@ struct TranslationTests {
     }
 
     @Test func pluralItemsPreferFormsOverAnExtraText() {
-        let plain = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Dark mode", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
-        let plural = TranslationUnit(id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"], comment: "Badge", reason: "missing")
+        let plain = TranslationUnit(
+            id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Dark mode", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let plural = TranslationUnit(
+            id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"],
+            comment: "Badge", reason: "missing")
         // Small models add the translated comment as "text" next to the plural forms.
         let reply = #"{"translations":[{"id":"1","text":"Dunkler Modus","forms":["Dark mode"]},{"id":"2","text":"Abzeichen","forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#
         let parsed = TranslationEngine.parseResponse(reply, expecting: [plain, plural])
         #expect(parsed["1"] == .text("Dunkler Modus"))
         #expect(parsed["2"] == .forms(["one": "⟦1⟧ Datei", "other": "⟦1⟧ Dateien"]))
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Abzeichen","forms":{"one":"a","other":"b"}}]}"#, expecting: [plural])["1"] == .forms(["one": "a", "other": "b"]))
+        #expect(
+            TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Abzeichen","forms":{"one":"a","other":"b"}}]}"#, expecting: [plural])["1"]
+                == .forms(["one": "a", "other": "b"]))
         // A plain item keeps its text even when forms are present.
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Hallo","forms":{"other":"x"}},{"id":"2","forms":{"one":"a","other":"b"}}]}"#, expecting: [plain, plural])["1"] == .text("Hallo"))
+        #expect(
+            TranslationEngine.parseResponse(
+                #"{"translations":[{"id":"1","text":"Hallo","forms":{"other":"x"}},{"id":"2","forms":{"one":"a","other":"b"}}]}"#, expecting: [plain, plural])["1"]
+                == .text("Hallo"))
     }
 
     // MARK: Reply ids
@@ -389,8 +446,11 @@ struct TranslationTests {
     /// Ids come from the model. In a multi-item batch only "1"…"n" map to an item; any other
     /// id (Int.min trapped at `id - 1`) must be ignored without arithmetic on it.
     @Test func parseResponseIgnoresOutOfRangeIdsWithoutTrapping() {
-        let plain = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Dark mode", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
-        let plural = TranslationUnit(id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"], comment: nil, reason: "missing")
+        let plain = TranslationUnit(
+            id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Dark mode", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let plural = TranslationUnit(
+            id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"],
+            comment: nil, reason: "missing")
         let units = [plain, plural]
         let bad = ["-9223372036854775808", "9223372036854775807", "9223372036854775808", "-99999999999999999999", "0", "-1", "3", "+1", "01", "1.0", "1e0", "Infinity"]
         for id in bad {
@@ -401,7 +461,8 @@ struct TranslationTests {
             }
         }
         // Int.min and Int.max next to valid ids: the numbering cannot be trusted, so nothing is used.
-        let mixed = #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":"1","text":"Dunkel"},{"id":2,"forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#
+        let mixed =
+            #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":"1","text":"Dunkel"},{"id":2,"forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#
         let parsed = TranslationEngine.parseReply(mixed, expecting: units)
         #expect(parsed.results.isEmpty)
         #expect(parsed.rejection?.contains("ids that were not in the request") == true)
@@ -548,10 +609,19 @@ struct TranslationTests {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]) == ["1": .text("Öffnen")], "\(reply)")
         }
         // The same rules hold for plural items.
-        let plural = TranslationUnit(id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"], comment: nil, reason: "missing")
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","forms":{"one":"a","other":"b"}},{"id":"1","forms":{"one":"c","other":"d"}},{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]).isEmpty)
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]) == ["1": .forms(["one": "e", "other": "f"])])
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}},{"id":"3","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]).isEmpty)
+        let plural = TranslationUnit(
+            id: "b", catalog: "c", key: "n", locale: "de", path: [], source: nil, sourceForms: ["one": "%lld file", "other": "%lld files"], categories: ["one", "other"],
+            comment: nil, reason: "missing")
+        #expect(
+            TranslationEngine.parseResponse(
+                #"{"translations":[{"id":"1","forms":{"one":"a","other":"b"}},{"id":"1","forms":{"one":"c","other":"d"}},{"id":"2","forms":{"one":"e","other":"f"}}]}"#,
+                expecting: [plural]
+            ).isEmpty)
+        #expect(
+            TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]) == ["1": .forms(["one": "e", "other": "f"])])
+        #expect(
+            TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}},{"id":"3","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural])
+                .isEmpty)
         // A rejected single-item reply explains itself for the retry.
         let ambiguous = TranslationEngine.parseReply(#"{"translations":[{"id":"2","text":"Öffnen"},{"id":"3","text":"Öffnen"}]}"#, expecting: [unit])
         #expect(ambiguous.results.isEmpty && ambiguous.rejection?.contains("ids that were not in the request") == true)
@@ -575,10 +645,11 @@ struct TranslationTests {
             #"{"translations":[{"id":"1","text":"Schließen"},{"id":9223372036854775807,"text":"Öffnen"}]}"#,
         ]
         for retry in retryReplies {
-            let (root, project) = try project([
-                "a": TestSupport.manual("Open"),
-                "b": TestSupport.manual("Close"),
-            ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
+            let (root, project) = try project(
+                [
+                    "a": TestSupport.manual("Open"),
+                    "b": TestSupport.manual("Close"),
+                ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
             let calls = CallLog()
             let model = ScriptedChatModel { _, user in
                 await calls.append(user)
@@ -602,10 +673,11 @@ struct TranslationTests {
     /// End to end: the batch reply is discarded for one bad id, and the single-item retry
     /// answers only an off-numbered id. With one item that answer is used.
     @Test func loneOffNumberedIdOnARetryIsUsed() async throws {
-        let (root, project) = try project([
-            "a": TestSupport.manual("Open"),
-            "b": TestSupport.manual("Close"),
-        ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
+        let (root, project) = try project(
+            [
+                "a": TestSupport.manual("Open"),
+                "b": TestSupport.manual("Close"),
+            ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
         let calls = CallLog()
         let model = ScriptedChatModel { _, user in
             await calls.append(user)
@@ -641,10 +713,11 @@ struct TranslationTests {
             #"["Öffnen",{"id":"2","text":"Schließen"}]"#,
         ]
         for retry in retryReplies {
-            let (root, project) = try project([
-                "a": TestSupport.manual("Open"),
-                "b": TestSupport.manual("Close"),
-            ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
+            let (root, project) = try project(
+                [
+                    "a": TestSupport.manual("Open"),
+                    "b": TestSupport.manual("Close"),
+                ], config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
             let calls = CallLog()
             let model = ScriptedChatModel { _, user in
                 await calls.append(user)
@@ -671,7 +744,8 @@ struct TranslationTests {
     @Test func conflictingDuplicateIdsAreNotUsed() {
         let first = TranslationUnit(id: "a", catalog: "c", key: "k", locale: "de", path: [], source: "Open", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
         let second = TranslationUnit(id: "b", catalog: "c", key: "l", locale: "de", path: [], source: "Close", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
-        let parsed = TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2","text":"Öffnen"}]}"#, expecting: [first, second])
+        let parsed = TranslationEngine.parseResponse(
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2","text":"Öffnen"}]}"#, expecting: [first, second])
         #expect(parsed["1"] == .text("Öffnen"))
         #expect(parsed["2"] == nil)
         // Repeating the same answer is harmless.
@@ -683,14 +757,15 @@ struct TranslationTests {
     /// End to end: a multi-item batch whose reply uses Int.min, Int.max, 0, negative and
     /// duplicate ids. The run must not trap; every item fails and nothing is written.
     @Test func badReplyIdsFailItemsInsteadOfCrashing() async throws {
-        let (root, project) = try project([
-            "a": TestSupport.manual("Open"),
-            "b": TestSupport.manual("Close"),
-            "c": [
-                "extractionState": "manual",
-                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]]],
-            ],
-        ], config: "locales: [de]\ntranslator: { maxRetries: 0 }\n")
+        let (root, project) = try project(
+            [
+                "a": TestSupport.manual("Open"),
+                "b": TestSupport.manual("Close"),
+                "c": [
+                    "extractionState": "manual",
+                    "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]]],
+                ],
+            ], config: "locales: [de]\ntranslator: { maxRetries: 0 }\n")
         let model = ScriptedChatModel { _, _ in
             #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":0,"text":"Null"},{"id":-1,"text":"Minus"},{"id":"2","text":"Schließen"},{"id":"2","text":"Zu"},{"id":"1","text":"Öffnen"}]}"#
         }
@@ -710,21 +785,24 @@ struct TranslationTests {
     /// Letterless translations are valid: a local emergency number, an emoji, a symbol,
     /// punctuation and a placeholder-only value. Only a copied "..." is rejected.
     @Test func modelRepliesWithoutLettersAreAccepted() async throws {
-        let (root, project) = try project([
-            "emergency": TestSupport.manual("Emergency number"),
-            "love": TestSupport.manual("Love"),
-            "next": TestSupport.manual("Next"),
-            "wow": TestSupport.manual("Wow"),
-            "name": TestSupport.manual("Name: %@"),
-            "count": [
-                "extractionState": "manual",
-                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
-            ],
-        ], config: "locales: [de]\n")
+        let (root, project) = try project(
+            [
+                "emergency": TestSupport.manual("Emergency number"),
+                "love": TestSupport.manual("Love"),
+                "next": TestSupport.manual("Next"),
+                "wow": TestSupport.manual("Wow"),
+                "name": TestSupport.manual("Name: %@"),
+                "count": [
+                    "extractionState": "manual",
+                    "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
+                ],
+            ], config: "locales: [de]\n")
         let answers = ["Emergency number": "110", "Love": "❤️", "Next": "→", "Wow": "!", "Name: ⟦1⟧": "⟦1⟧"]
-        let translator = EchoTranslator(transform: { _, text in answers[text] ?? "?" }, formsTransform: { _, categories, _ in
-            Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ ✓") })
-        })
+        let translator = EchoTranslator(
+            transform: { _, text in answers[text] ?? "?" },
+            formsTransform: { _, categories, _ in
+                Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ ✓") })
+            })
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: translator.model())
         #expect(report.failed.isEmpty, "\(report.failed)")
         #expect(report.translated == 6)
@@ -739,13 +817,14 @@ struct TranslationTests {
     }
 
     @Test func copiedEllipsisExampleIsRejectedForModelReplies() async throws {
-        let (root, project) = try project([
-            "greet": TestSupport.manual("Welcome back"),
-            "count": [
-                "extractionState": "manual",
-                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
-            ],
-        ], config: "locales: [de]\ntranslator: { maxRetries: 1 }\n")
+        let (root, project) = try project(
+            [
+                "greet": TestSupport.manual("Welcome back"),
+                "count": [
+                    "extractionState": "manual",
+                    "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
+                ],
+            ], config: "locales: [de]\ntranslator: { maxRetries: 1 }\n")
         // The model copies the prompt's reply format.
         let model = ScriptedChatModel { _, user in
             switch (user.contains("Welcome"), user.contains("\"forms\"")) {
@@ -762,9 +841,11 @@ struct TranslationTests {
         #expect(try catalog(root).entry("count")?.localization("de") == nil)
 
         // A source that is itself an ellipsis may keep it.
-        let ellipsis = TranslationUnit(id: "1", catalog: "c", key: "k", locale: "de", path: ["variations", "device", "mac"], source: "…", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let ellipsis = TranslationUnit(
+            id: "1", catalog: "c", key: "k", locale: "de", path: ["variations", "device", "mac"], source: "…", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
         #expect(TranslationEngine.copiedReplyExample(.text("..."), for: ellipsis) == nil)
-        let loading = TranslationUnit(id: "1", catalog: "c", key: "k", locale: "de", path: [], source: "Loading", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
+        let loading = TranslationUnit(
+            id: "1", catalog: "c", key: "k", locale: "de", path: [], source: "Loading", sourceForms: nil, categories: nil, comment: nil, reason: "missing")
         #expect(TranslationEngine.copiedReplyExample(.text(" ... "), for: loading) != nil)
         #expect(TranslationEngine.copiedReplyExample(.text("Laden …"), for: loading) == nil)
     }
@@ -772,18 +853,19 @@ struct TranslationTests {
     /// `set-translation` and MCP `l10n_set_translations` share `applyProvided`: no model-output
     /// heuristics, so letterless values (and letterless sources) are accepted.
     @Test func providedLetterlessValuesAreAccepted() async throws {
-        let (root, project) = try project([
-            "emergency": TestSupport.manual("Emergency number"),
-            "love": TestSupport.manual("Love"),
-            "name": TestSupport.manual("Name: %@"),
-            "loading": TestSupport.manual("Loading"),
-            "badge": TestSupport.manual("%lld"),
-            "bullet": TestSupport.manual("•"),
-            "count": [
-                "extractionState": "manual",
-                "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
-            ],
-        ], config: "locales: [de]\n")
+        let (root, project) = try project(
+            [
+                "emergency": TestSupport.manual("Emergency number"),
+                "love": TestSupport.manual("Love"),
+                "name": TestSupport.manual("Name: %@"),
+                "loading": TestSupport.manual("Loading"),
+                "badge": TestSupport.manual("%lld"),
+                "bullet": TestSupport.manual("•"),
+                "count": [
+                    "extractionState": "manual",
+                    "localizations": ["en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]]],
+                ],
+            ], config: "locales: [de]\n")
         let report = try TranslationEngine(project: project).applyProvided([
             ProvidedTranslation(key: "emergency", locale: "de", value: "110"),
             ProvidedTranslation(key: "love", locale: "de", value: "❤️"),
@@ -807,17 +889,18 @@ struct TranslationTests {
     /// Provided values are checked as written, not masked and rebuilt from the source's
     /// specifiers: a wrong type is refused instead of silently replaced.
     @Test func providedSpecifiersAreCheckedAsWritten() throws {
-        let (root, project) = try project([
-            "files.shared": TestSupport.manual("%@ shared %lld files"),
-            "distance": TestSupport.manual("%.1f km"),
-            "note": TestSupport.manual("Note: %@"),
-            "repeat": TestSupport.manual("%1$@ (%1$@)"),
-            "padded": TestSupport.manual("%*d items"),
-            "plain": TestSupport.manual("%d of %d"),
-            "widths": TestSupport.manual("%*d / %d"),
-            "positional": TestSupport.manual("%1$*2$d / %3$d"),
-            "count": TestSupport.manual("%lld files"),
-        ], config: "locales: [de]\n")
+        let (root, project) = try project(
+            [
+                "files.shared": TestSupport.manual("%@ shared %lld files"),
+                "distance": TestSupport.manual("%.1f km"),
+                "note": TestSupport.manual("Note: %@"),
+                "repeat": TestSupport.manual("%1$@ (%1$@)"),
+                "padded": TestSupport.manual("%*d items"),
+                "plain": TestSupport.manual("%d of %d"),
+                "widths": TestSupport.manual("%*d / %d"),
+                "positional": TestSupport.manual("%1$*2$d / %3$d"),
+                "count": TestSupport.manual("%lld files"),
+            ], config: "locales: [de]\n")
         let engine = TranslationEngine(project: project)
         func reason(_ key: String, _ value: String) throws -> String? {
             try engine.applyProvided([ProvidedTranslation(key: key, locale: "de", value: value)]).failed.first?.reason
@@ -870,11 +953,12 @@ struct TranslationTests {
     /// Whitespace at the edges comes from the source, and a raw `%` next to specifiers is
     /// escaped (`% s` would be a conversion at runtime); without specifiers it stays as is.
     @Test func providedValuesKeepSourceWhitespaceAndEscapeRawPercents() throws {
-        let (root, project) = try project([
-            "discount": TestSupport.manual("%lld%% off for %@"),
-            "sure": TestSupport.manual("100% sure"),
-            "label": TestSupport.manual("Name: "),
-        ], config: "locales: [de]\n")
+        let (root, project) = try project(
+            [
+                "discount": TestSupport.manual("%lld%% off for %@"),
+                "sure": TestSupport.manual("100% sure"),
+                "label": TestSupport.manual("Name: "),
+            ], config: "locales: [de]\n")
         let report = try TranslationEngine(project: project).applyProvided([
             ProvidedTranslation(key: "discount", locale: "de", value: "%lld %% Rabatt (100% sicher) für %@"),
             ProvidedTranslation(key: "sure", locale: "de", value: "100% sicher"),
@@ -931,7 +1015,7 @@ struct TranslationTests {
                 "color.name.red": TestSupport.manual("Red", translations: ["de": TestSupport.unit("Rot")]),
             ]),
             "Mac/Localizable.xcstrings": TestSupport.catalogJSON([
-                "color.name.blue": TestSupport.manual("Blue", translations: ["de": TestSupport.unit("Blau")]),
+                "color.name.blue": TestSupport.manual("Blue", translations: ["de": TestSupport.unit("Blau")])
             ]),
         ])
         return (root, try Project.discover(root: root))
@@ -1005,11 +1089,12 @@ struct TranslationTests {
         try editSource(root, "Mac/Localizable.xcstrings", ["color.name.blue": "Deep Blue"])
 
         // Both targets share the German key; iOS also has a French translation and a second key.
-        #expect(try staleFindings(project) == [
-            "iOS/Localizable.xcstrings|color.name.blue|de,fr",
-            "iOS/Localizable.xcstrings|color.name.red|de",
-            "Mac/Localizable.xcstrings|color.name.blue|de",
-        ])
+        #expect(
+            try staleFindings(project) == [
+                "iOS/Localizable.xcstrings|color.name.blue|de,fr",
+                "iOS/Localizable.xcstrings|color.name.red|de",
+                "Mac/Localizable.xcstrings|color.name.blue|de",
+            ])
 
         let before = try FingerprintStore.load(root: root)
         let iosBytes = try bytes(root, "iOS/Localizable.xcstrings")
@@ -1025,11 +1110,12 @@ struct TranslationTests {
 
         // Only the reviewed tuple is cleared: the Mac target, the French translation and the
         // second iOS key still need review.
-        #expect(try staleFindings(try Project.discover(root: root)) == [
-            "iOS/Localizable.xcstrings|color.name.blue|fr",
-            "iOS/Localizable.xcstrings|color.name.red|de",
-            "Mac/Localizable.xcstrings|color.name.blue|de",
-        ])
+        #expect(
+            try staleFindings(try Project.discover(root: root)) == [
+                "iOS/Localizable.xcstrings|color.name.blue|fr",
+                "iOS/Localizable.xcstrings|color.name.red|de",
+                "Mac/Localizable.xcstrings|color.name.blue|de",
+            ])
 
         // Acceptance records review against the source; Xcode keeps owning the catalogs.
         #expect(try bytes(root, "iOS/Localizable.xcstrings") == iosBytes)
@@ -1116,20 +1202,21 @@ struct TranslationTests {
         }
 
         // Nothing was acknowledged: both catalogs still report their stale translations.
-        #expect(try staleFindings(project) == [
-            "iOS/Localizable.xcstrings|color.name.blue|de,fr",
-            "Mac/Localizable.xcstrings|color.name.blue|de",
-        ])
+        #expect(
+            try staleFindings(project) == [
+                "iOS/Localizable.xcstrings|color.name.blue|de,fr",
+                "Mac/Localizable.xcstrings|color.name.blue|de",
+            ])
     }
 
     @Test func scopedAcceptAddressesARootLevelCatalogByFilename() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
             "Localizable.xcstrings": TestSupport.catalogJSON([
-                "color.name.blue": TestSupport.manual("Blue", translations: ["de": TestSupport.unit("Blau")]),
+                "color.name.blue": TestSupport.manual("Blue", translations: ["de": TestSupport.unit("Blau")])
             ]),
             "iOS/Localizable.xcstrings": TestSupport.catalogJSON([
-                "color.name.blue": TestSupport.manual("Blue", translations: ["de": TestSupport.unit("Blau")]),
+                "color.name.blue": TestSupport.manual("Blue", translations: ["de": TestSupport.unit("Blau")])
             ]),
         ])
         #expect(try TranslationEngine(project: try Project.discover(root: root)).accept(keys: nil, locales: nil) == 2)
@@ -1149,10 +1236,11 @@ struct TranslationTests {
 
         // Key and locale filters still span every catalog when no scope is given.
         #expect(try TranslationEngine(project: try Project.discover(root: root)).accept(keys: ["color.name.blue"], locales: ["de"]) == 2)
-        #expect(try staleFindings(try Project.discover(root: root)) == [
-            "iOS/Localizable.xcstrings|color.name.blue|fr",
-            "iOS/Localizable.xcstrings|color.name.red|de",
-        ])
+        #expect(
+            try staleFindings(try Project.discover(root: root)) == [
+                "iOS/Localizable.xcstrings|color.name.blue|fr",
+                "iOS/Localizable.xcstrings|color.name.red|de",
+            ])
 
         // No filters at all: every matching catalog is updated.
         #expect(try TranslationEngine(project: try Project.discover(root: root)).accept(keys: nil, locales: nil) == 2)
@@ -1175,5 +1263,8 @@ struct TranslationTests {
 
 actor Counter {
     var value = 0
-    func next() -> Int { value += 1; return value }
+    func next() -> Int {
+        value += 1
+        return value
+    }
 }

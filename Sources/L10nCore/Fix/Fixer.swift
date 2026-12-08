@@ -34,8 +34,8 @@ public struct Fixer {
         }
 
         var items: [FixItem] = []
-        var plannedKeys: [String: [ByteKey: String]] = [:]   // catalog → key → sourceValue
-        var plannedGroups: [PlannedGroup: String] = [:]       // same catalog, scope, role and text → key
+        var plannedKeys: [String: [ByteKey: String]] = [:]  // catalog → key → sourceValue
+        var plannedGroups: [PlannedGroup: String] = [:]  // same catalog, scope, role and text → key
         var fileHashes: [String: String] = [:]
 
         for url in linter.selectedSwiftFiles(files) {
@@ -53,15 +53,16 @@ public struct Fixer {
                 fileHashes[relative] = Hashing.sha256(source.text)
 
                 guard let catalogURL = catalogURL(for: site, fileURL: url) else {
-                    items.append(FixItem(
-                        id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
-                        status: .skipped,
-                        reason: "several catalogs could own this file; add a catalogRoutes entry to \(L10nConfig.fileName)",
-                        original: site.originalCode, key: "", comment: "", sourceValue: site.staticText, placeholders: [],
-                        catalog: "", replacement: "", context: site.context, api: site.api, role: site.role,
-                        enclosingType: site.enclosingType, range: site.replaceRange, segments: site.segments,
-                        reusesExistingKey: false, migrateFrom: nil
-                    ))
+                    items.append(
+                        FixItem(
+                            id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
+                            status: .skipped,
+                            reason: "several catalogs could own this file; add a catalogRoutes entry to \(L10nConfig.fileName)",
+                            original: site.originalCode, key: "", comment: "", sourceValue: site.staticText, placeholders: [],
+                            catalog: "", replacement: "", context: site.context, api: site.api, role: site.role,
+                            enclosingType: site.enclosingType, range: site.replaceRange, segments: site.segments,
+                            reusesExistingKey: false, migrateFrom: nil
+                        ))
                     continue
                 }
                 let catalogPath = project.relativePath(catalogURL)
@@ -69,13 +70,14 @@ public struct Fixer {
 
                 if site.kind == .nonText, let key = site.key {
                     // No code change: the extracted key becomes a "Don't translate" entry.
-                    items.append(FixItem(
-                        id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
-                        status: .ready, reason: nil, original: site.originalCode, key: key, comment: "", sourceValue: key,
-                        placeholders: [], catalog: catalogPath, replacement: site.originalCode, context: site.context,
-                        api: site.api, role: site.role, enclosingType: site.enclosingType, range: site.replaceRange,
-                        segments: site.segments, reusesExistingKey: catalog.contains(key), migrateFrom: nil, doNotTranslate: true
-                    ))
+                    items.append(
+                        FixItem(
+                            id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
+                            status: .ready, reason: nil, original: site.originalCode, key: key, comment: "", sourceValue: key,
+                            placeholders: [], catalog: catalogPath, replacement: site.originalCode, context: site.context,
+                            api: site.api, role: site.role, enclosingType: site.enclosingType, range: site.replaceRange,
+                            segments: site.segments, reusesExistingKey: catalog.contains(key), migrateFrom: nil, doNotTranslate: true
+                        ))
                     continue
                 }
 
@@ -95,7 +97,9 @@ public struct Fixer {
                 }
                 // Existing keys are reused only within the same screen scope or from `common.`.
                 let scopeMatches: (String) -> Bool = { key in key.hasPrefix(scope + ".") || key.hasPrefix("common.") }
-                if let existing = catalog.entries.first(where: { $0.entry.isManual && scopeMatches($0.key) && $0.entry.localization(catalog.sourceLanguage)?.stringUnit?.value == sourceValue && symbolIsClean($0.key) }) {
+                if let existing = catalog.entries.first(where: {
+                    $0.entry.isManual && scopeMatches($0.key) && $0.entry.localization(catalog.sourceLanguage)?.stringUnit?.value == sourceValue && symbolIsClean($0.key)
+                }) {
                     key = existing.key
                     reuses = true
                 } else if let planned = plannedGroups[group] {
@@ -108,10 +112,12 @@ public struct Fixer {
                 }
 
                 let plannedInCatalog = (plannedKeys[catalogPath] ?? [:]).keys
-                let finalKey = key ?? suggester.suggest(for: site, prefix: prefix) { candidate in
-                    catalog.contains(candidate) || plannedKeys[catalogPath]?[ByteKey(candidate)] != nil
-                        || (fileUsesSymbols && SymbolNaming.manualKeySymbolIssue(for: candidate, in: catalog, additionalKeys: plannedInCatalog) != nil)
-                }
+                let finalKey =
+                    key
+                    ?? suggester.suggest(for: site, prefix: prefix) { candidate in
+                        catalog.contains(candidate) || plannedKeys[catalogPath]?[ByteKey(candidate)] != nil
+                            || (fileUsesSymbols && SymbolNaming.manualKeySymbolIssue(for: candidate, in: catalog, additionalKeys: plannedInCatalog) != nil)
+                    }
                 plannedKeys[catalogPath, default: [:]][ByteKey(finalKey)] = sourceValue
                 plannedGroups[group] = finalKey
 
@@ -134,9 +140,10 @@ public struct Fixer {
                 } else {
                     if site.heuristic {
                         status = .needsReview
-                        reasons.append(site.api.hasPrefix("userInfo[")
-                            ? "an NSError message; confirm the error is shown to users (errors that are only logged can stay as they are)"
-                            : "found only by the name \(site.api); confirm it is shown to users")
+                        reasons.append(
+                            site.api.hasPrefix("userInfo[")
+                                ? "an NSError message; confirm the error is shown to users (errors that are only logged can stay as they are)"
+                                : "found only by the name \(site.api); confirm it is shown to users")
                     }
                     if placeholders.contains(where: { !$0.confident }) {
                         status = .needsReview
@@ -240,7 +247,8 @@ public struct Fixer {
             let localizable = project.catalogURLs(forTable: "Localizable", file: fileURL)
             if localizable.count == 1 { return localizable[0] }
             if localizable.isEmpty, let fallback = project.defaultCatalogURL(for: fileURL),
-               PackageTarget.directory(for: fallback, root: project.root) == nil {
+                PackageTarget.directory(for: fallback, root: project.root) == nil
+            {
                 return fallback
             }
         }
@@ -461,7 +469,8 @@ public struct Fixer {
                 throw L10nError.planConflict("\(file) changed since the plan was created; re-run fix to plan again")
             }
             prepared.sources[relative] = source
-            freshSites[relative] = fixableFindings(source: source.text, relative: relative, fileURL: url, linter: linter, options: options, catalogs: catalogIndex).findings.map(\.0)
+            freshSites[relative] = fixableFindings(source: source.text, relative: relative, fileURL: url, linter: linter, options: options, catalogs: catalogIndex).findings.map(
+                \.0)
         }
 
         // (catalog, byte-exact key) → sourceValue
@@ -500,7 +509,10 @@ public struct Fixer {
 
             if site.kind == .nonText {
                 // Only the extracted key is marked; the key always comes from the source.
-                guard let key = site.key else { skip("no key to mark"); continue }
+                guard let key = site.key else {
+                    skip("no key to mark")
+                    continue
+                }
                 item.key = key
                 item.sourceValue = key
                 item.placeholders = []
@@ -579,7 +591,8 @@ public struct Fixer {
     private func loadCatalog(_ path: String, into prepared: inout Prepared) throws -> StringCatalog {
         if let loaded = prepared.catalogs[path] { return loaded }
         let url = try PathUtil.resolveInside(path, root: project.root)
-        let loaded = FileManager.default.fileExists(atPath: url.path)
+        let loaded =
+            FileManager.default.fileExists(atPath: url.path)
             ? try StringCatalog.load(url, fallbackSourceLanguage: project.sourceLanguage)
             : StringCatalog.empty(url: url, sourceLanguage: project.sourceLanguage)
         prepared.catalogs[path] = loaded
@@ -662,7 +675,7 @@ public struct Fixer {
 
         // 3. Catalog changes, only for code edits that were applied.
         // English-text keys still used by code that was not rewritten stay live.
-        var referencedTextKeys: Set<CatalogKey> = []   // table + byte-exact key
+        var referencedTextKeys: Set<CatalogKey> = []  // table + byte-exact key
         if appliedItems.contains(where: { $0.migrateFrom != nil }) {
             let scanner = Linter(project: project, index: prepared.index).scanner
             for url in project.swiftFiles {
@@ -705,7 +718,8 @@ public struct Fixer {
                 // Source-language plural/device variations move with the key, so the source
                 // language keeps its forms after the code switches to the semantic key.
                 if isNewKey, let oldSourceNode = old.localization(target.sourceLanguage),
-                   !oldSourceNode.variations.isEmpty || !oldSourceNode.substitutions.isEmpty {
+                    !oldSourceNode.variations.isEmpty || !oldSourceNode.substitutions.isEmpty
+                {
                     entry.setLocalization(target.sourceLanguage, oldSourceNode)
                     sameText = true
                 }
@@ -764,7 +778,9 @@ public struct Fixer {
             if let manifest = PackageTarget.manifest(containing: url, root: project.root) {
                 let text = (try? String(contentsOf: manifest, encoding: .utf8)) ?? ""
                 if !text.contains("defaultLocalization") {
-                    result.notes.append("Created \(created) in a Swift package; add `defaultLocalization: \"\(project.sourceLanguage)\"` to \(project.relativePath(manifest)) so the catalog is bundled.")
+                    result.notes.append(
+                        "Created \(created) in a Swift package; add `defaultLocalization: \"\(project.sourceLanguage)\"` to \(project.relativePath(manifest)) so the catalog is bundled."
+                    )
                 }
             } else {
                 result.notes.append("Created \(created); make sure it is a member of your app target in Xcode.")
@@ -782,7 +798,8 @@ public struct Fixer {
         let destinationPlain = destination.contains("stringUnit")
         let destinationVaried = destination.contains("variations")
         if (destinationPlain && source.contains("variations") && !destinationVaried)
-            || (destinationVaried && source.contains("stringUnit") && !destinationPlain) {
+            || (destinationVaried && source.contains("stringUnit") && !destinationPlain)
+        {
             return destination
         }
         var merged = destination

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 @Suite("Linter")
@@ -30,7 +31,9 @@ struct LinterTests {
         #expect(format.first?.locales == ["ja"])
         #expect(findings(Rules.missingTranslation).first { $0.key == "inbox.unread" }?.locales == ["de", "ja", "pl"])
         #expect(findings(Rules.needsReview).map(\.key) == ["files.shared"])
-        #expect(findings(Rules.unusedKey).map(\.key) == ["files.shared", "inbox.unread", "old.unused", "settings.darkMode", "settings.dark_mode"], "stale, plus manual keys no Swift file references")
+        #expect(
+            findings(Rules.unusedKey).map(\.key) == ["files.shared", "inbox.unread", "old.unused", "settings.darkMode", "settings.dark_mode"],
+            "stale, plus manual keys no Swift file references")
         #expect(Set(findings(Rules.symbolCollision).compactMap(\.key)) == ["settings.darkMode", "settings.dark_mode"])
         #expect(findings(Rules.keyStyle).map(\.key) == ["settings.dark_mode"])
         #expect(report.summary.errors == 3)
@@ -68,7 +71,7 @@ struct LinterTests {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
             "Localizable.xcstrings": TestSupport.catalogJSON([
-                "home.title": TestSupport.manual("Home", translations: ["de": TestSupport.unit("Start")]),
+                "home.title": TestSupport.manual("Home", translations: ["de": TestSupport.unit("Start")])
             ]),
         ])
         var project = try Project.discover(root: root)
@@ -155,28 +158,44 @@ struct LinterTests {
                     "extractionState": "manual",
                     "comment": "Item count",
                     "localizations": [
-                        "en": ["variations": ["plural": [
-                            "one": TestSupport.unit("%lld item"),
-                            "other": TestSupport.unit("%lld items"),
-                        ]]],
-                        "pl": ["variations": ["plural": [
-                            "one": TestSupport.unit("%@ element"),
-                            "few": TestSupport.unit("", state: "new"),
-                            "other": TestSupport.unit(#"{"text":"%lld elementy"}"#, state: "needs_review"),
-                        ]]],
+                        "en": [
+                            "variations": [
+                                "plural": [
+                                    "one": TestSupport.unit("%lld item"),
+                                    "other": TestSupport.unit("%lld items"),
+                                ]
+                            ]
+                        ],
+                        "pl": [
+                            "variations": [
+                                "plural": [
+                                    "one": TestSupport.unit("%@ element"),
+                                    "few": TestSupport.unit("", state: "new"),
+                                    "other": TestSupport.unit(#"{"text":"%lld elementy"}"#, state: "needs_review"),
+                                ]
+                            ]
+                        ],
                     ],
                 ],
                 "account.notice": [
                     "extractionState": "manual",
                     "comment": "Account notice",
                     "localizations": [
-                        "en": ["variations": ["device": [
-                            "iphone": TestSupport.unit("Open Account on iPhone"),
-                            "mac": TestSupport.unit("Open Account on Mac"),
-                        ]]],
-                        "de": ["variations": ["device": [
-                            "iphone": TestSupport.unit("Open Account on iPhone"),
-                        ]]],
+                        "en": [
+                            "variations": [
+                                "device": [
+                                    "iphone": TestSupport.unit("Open Account on iPhone"),
+                                    "mac": TestSupport.unit("Open Account on Mac"),
+                                ]
+                            ]
+                        ],
+                        "de": [
+                            "variations": [
+                                "device": [
+                                    "iphone": TestSupport.unit("Open Account on iPhone")
+                                ]
+                            ]
+                        ],
                     ],
                 ],
                 "shared.files": [
@@ -189,11 +208,13 @@ struct LinterTests {
                                 "COUNT": [
                                     "argNum": 2,
                                     "formatSpecifier": "lld",
-                                    "variations": ["plural": [
-                                        "one": TestSupport.unit("%arg file"),
-                                        "other": TestSupport.unit("%arg files"),
-                                    ]],
-                                ],
+                                    "variations": [
+                                        "plural": [
+                                            "one": TestSupport.unit("%arg file"),
+                                            "other": TestSupport.unit("%arg files"),
+                                        ]
+                                    ],
+                                ]
                             ],
                         ],
                         "de": [
@@ -202,17 +223,21 @@ struct LinterTests {
                                 "COUNT": [
                                     "argNum": 1,
                                     "formatSpecifier": "d",
-                                    "variations": ["plural": [
-                                        "one": TestSupport.unit("%arg Datei"),
-                                    ]],
-                                ],
+                                    "variations": [
+                                        "plural": [
+                                            "one": TestSupport.unit("%arg Datei")
+                                        ]
+                                    ],
+                                ]
                             ],
                         ],
                     ],
                 ],
-                "empty.only": TestSupport.manual("Open Account %lld", translations: [
-                    "de": TestSupport.unit("", state: "new"),
-                ]),
+                "empty.only": TestSupport.manual(
+                    "Open Account %lld",
+                    translations: [
+                        "de": TestSupport.unit("", state: "new")
+                    ]),
             ]),
         ])
 

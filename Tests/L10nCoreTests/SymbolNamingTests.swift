@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 @Suite("Generated symbol naming")

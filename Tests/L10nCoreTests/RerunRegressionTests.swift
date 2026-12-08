@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 /// Regression tests for the findings of the pangi rerun (R1–R11).
@@ -170,32 +171,32 @@ struct RerunRegressionTests {
         let germanDevice = #"{"applewatch": {"stringUnit": {"state": "translated", "value": "%lld"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld Artikel"}}}"#
         let germanMember = german ? #""de": {"variations": {"device": \#(germanDevice)}}, "# : ""
         return """
-        {
-          "sourceLanguage": "en",
-          "strings": {
-            "inventory.items": {
-              "comment": "Number of items in the inventory",
-              "localizations": {
-                \(germanMember)"en": {"variations": {"device": {\(english)}}}
-              }
-            },
-            "inventory.symbols": {
-              "localizations": {
-                "en": {"variations": {"device": {"applewatch": {"stringUnit": {"state": "translated", "value": "%lld"}}, "other": {"stringUnit": {"state": "translated", "value": "•"}}}}}
-              }
-            },
-            "inventory.excluded": {
-              "shouldTranslate": false,
-              "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Excluded label"}}}
-            },
-            "inventory.stale": {
-              "extractionState": "stale",
-              "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stale label"}}}
+            {
+              "sourceLanguage": "en",
+              "strings": {
+                "inventory.items": {
+                  "comment": "Number of items in the inventory",
+                  "localizations": {
+                    \(germanMember)"en": {"variations": {"device": {\(english)}}}
+                  }
+                },
+                "inventory.symbols": {
+                  "localizations": {
+                    "en": {"variations": {"device": {"applewatch": {"stringUnit": {"state": "translated", "value": "%lld"}}, "other": {"stringUnit": {"state": "translated", "value": "•"}}}}}
+                  }
+                },
+                "inventory.excluded": {
+                  "shouldTranslate": false,
+                  "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Excluded label"}}}
+                },
+                "inventory.stale": {
+                  "extractionState": "stale",
+                  "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stale label"}}}
+                }
+              },
+              "version": "1.1"
             }
-          },
-          "version": "1.1"
-        }
-        """
+            """
     }
 
     @Test(arguments: [true, false], [false, true])
@@ -434,18 +435,18 @@ struct RerunRegressionTests {
     // R6
     @Test func migrationUsesCodeAndSectionComments() throws {
         let english = """
-        /* pangiMac — English */
+            /* pangiMac — English */
 
-        /* Settings */
+            /* Settings */
 
-        "settings.title" = "Settings";
-        "settings.lock" = "Lock";
-        /* Shown above the list. */
-        "settings.header" = "Header";
-        "settings.footer" = "Footer";
+            "settings.title" = "Settings";
+            "settings.lock" = "Lock";
+            /* Shown above the list. */
+            "settings.header" = "Header";
+            "settings.footer" = "Footer";
 
-        "settings.version" = "Version";
-        """
+            "settings.version" = "Version";
+            """
         let root = try TestSupport.makeProject([
             "App/en.lproj/Localizable.strings": english,
             "App/V.swift": "func f() -> String { NSLocalizedString(\"settings.lock\", comment: \"Button that locks the app now.\") }\n",
@@ -462,19 +463,19 @@ struct RerunRegressionTests {
     // R7
     @Test func filesOfTestTargetsAreNotScanned() throws {
         let pbxproj = """
-        // !$*UTF8*$!
-        {
-            archiveVersion = 1;
-            objectVersion = 77;
-            objects = {
-                G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = AppTests; sourceTree = "<group>"; };
-                G2 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
-                T1 = { isa = PBXNativeTarget; name = AppTests; productType = "com.apple.product-type.bundle.unit-test"; fileSystemSynchronizedGroups = (G1); };
-                T2 = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; fileSystemSynchronizedGroups = (G2); };
-            };
-            rootObject = P1;
-        }
-        """
+            // !$*UTF8*$!
+            {
+                archiveVersion = 1;
+                objectVersion = 77;
+                objects = {
+                    G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = AppTests; sourceTree = "<group>"; };
+                    G2 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+                    T1 = { isa = PBXNativeTarget; name = AppTests; productType = "com.apple.product-type.bundle.unit-test"; fileSystemSynchronizedGroups = (G1); };
+                    T2 = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; fileSystemSynchronizedGroups = (G2); };
+                };
+                rootObject = P1;
+            }
+            """
         let root = try TestSupport.makeProject([
             "App.xcodeproj/project.pbxproj": pbxproj,
             "AppTests/Polling.swift": "final class Poller { func f() { label.text = \"Waiting for sync\" } }\n",
@@ -493,14 +494,18 @@ struct RerunRegressionTests {
         #expect(FormatParity.wrapperProblem(source: "Hello", target: "```\nHallo\n```") != nil)
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
-            "L.xcstrings": TestSupport.catalogJSON(["error.unknown": TestSupport.manual("An error occurred: %@", translations: ["de": TestSupport.unit(#"{"text":"Ein Fehler ist aufgetreten: %@"}"#)])]),
+            "L.xcstrings": TestSupport.catalogJSON([
+                "error.unknown": TestSupport.manual("An error occurred: %@", translations: ["de": TestSupport.unit(#"{"text":"Ein Fehler ist aufgetreten: %@"}"#)])
+            ]),
         ])
         let findings = try lint(root, rules: ["L10N113"])
         #expect(findings.map(\.key) == ["error.unknown"] && findings.first?.severity == .warning)
 
         // translate rejects such model output and retries.
         let model = EchoTranslator(transform: { _, text in #"{"text":"\#(text)"}"# }).model()
-        let fresh = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\ntranslator: { maxRetries: 0 }\n", "L.xcstrings": TestSupport.catalogJSON(["a.title": TestSupport.manual("Hello")])])
+        let fresh = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de]\ntranslator: { maxRetries: 0 }\n", "L.xcstrings": TestSupport.catalogJSON(["a.title": TestSupport.manual("Hello")]),
+        ])
         let report = try await TranslationEngine(project: try Project.discover(root: fresh)).run(TranslateOptions(), model: model)
         #expect(report.translated == 0)
         #expect(report.failed.first?.reason.contains("JSON value") == true)
@@ -510,7 +515,9 @@ struct RerunRegressionTests {
     @Test func replacingApprovedTranslationsIsExplicit() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
-            "L.xcstrings": TestSupport.catalogJSON(["error.unknown": TestSupport.manual("An error occurred: %@", translations: ["de": TestSupport.unit(#"{"text":"Ein Fehler ist aufgetreten: %@"}"#)])]),
+            "L.xcstrings": TestSupport.catalogJSON([
+                "error.unknown": TestSupport.manual("An error occurred: %@", translations: ["de": TestSupport.unit(#"{"text":"Ein Fehler ist aufgetreten: %@"}"#)])
+            ]),
         ])
         let engine = TranslationEngine(project: try Project.discover(root: root))
         let fix = ProvidedTranslation(key: "error.unknown", locale: "de", value: "Ein Fehler ist aufgetreten: %@")
@@ -579,7 +586,9 @@ struct RerunRegressionTests {
 
     @Test func removeRefusesBuildAndExtractedKeys() throws {
         let root = try TestSupport.makeProject([
-            "App/InfoPlist.xcstrings": TestSupport.catalogJSON(["NSCameraUsageDescription": TestSupport.manual("Scan codes", translations: ["de": TestSupport.unit("Codes scannen")])]),
+            "App/InfoPlist.xcstrings": TestSupport.catalogJSON([
+                "NSCameraUsageDescription": TestSupport.manual("Scan codes", translations: ["de": TestSupport.unit("Codes scannen")])
+            ]),
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "%lld items": ["localizations": ["de": TestSupport.unit("%lld Einträge")]],
                 "Old text": ["extractionState": "stale", "localizations": ["de": TestSupport.unit("Alter Text")]],
@@ -598,20 +607,20 @@ struct RerunRegressionTests {
 
     @Test func nestedTestGroupsResolveThroughTheirParents() {
         let pbxproj = """
-        {
-            objects = {
-                M = { isa = PBXGroup; children = (TG, G2); sourceTree = "<group>"; };
-                TG = { isa = PBXGroup; children = (G1); path = Tests; sourceTree = "<group>"; };
-                G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
-                G2 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
-                G3 = { isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = SOURCE_ROOT; exceptions = (E1); };
-                E1 = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = T2; };
-                T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.bundle.unit-test"; fileSystemSynchronizedGroups = (G1, G3); };
-                T2 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; fileSystemSynchronizedGroups = (G2); };
-                P = { isa = PBXProject; mainGroup = M; };
-            };
-        }
-        """
+            {
+                objects = {
+                    M = { isa = PBXGroup; children = (TG, G2); sourceTree = "<group>"; };
+                    TG = { isa = PBXGroup; children = (G1); path = Tests; sourceTree = "<group>"; };
+                    G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+                    G2 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+                    G3 = { isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = SOURCE_ROOT; exceptions = (E1); };
+                    E1 = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = T2; };
+                    T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.bundle.unit-test"; fileSystemSynchronizedGroups = (G1, G3); };
+                    T2 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; fileSystemSynchronizedGroups = (G2); };
+                    P = { isa = PBXProject; mainGroup = M; };
+                };
+            }
+            """
         let folders = XcodeSettings.testFolders(pbxproj: pbxproj, projectDirectory: URL(fileURLWithPath: "/repo"))
         #expect(folders.map(\.path) == ["/repo/Tests/App"], "the nested group resolves under Tests; Shared gives files to the app")
     }
@@ -626,12 +635,12 @@ struct RerunRegressionTests {
 
     @Test func migrationSkipsHeadersAndPrefersCodeOverBlockComments() throws {
         let english = """
-        /* Copyright 2024 Acme Inc. */
+            /* Copyright 2024 Acme Inc. */
 
-        /* Toolbar */
-        "toolbar.add" = "Add";
-        "toolbar.edit" = "Edit";
-        """
+            /* Toolbar */
+            "toolbar.add" = "Add";
+            "toolbar.edit" = "Edit";
+            """
         let root = try TestSupport.makeProject([
             "App/en.lproj/Localizable.strings": english,
             "App/V.swift": "func f() -> String { NSLocalizedString(\"toolbar.edit\", comment: \"Edits the selected account.\") }\n",
@@ -648,7 +657,8 @@ struct RerunRegressionTests {
             ".l10n-agent.yml": "locales: [de]\n",
             "L.xcstrings": TestSupport.catalogJSON(["a.title": TestSupport.manual("Hello", translations: ["de": TestSupport.unit("Hallo")])]),
         ])
-        let report = try TranslationEngine(project: try Project.discover(root: root)).applyProvided([ProvidedTranslation(key: "a.title", locale: "de", value: "Hallo")], replaceApproved: true)
+        let report = try TranslationEngine(project: try Project.discover(root: root)).applyProvided(
+            [ProvidedTranslation(key: "a.title", locale: "de", value: "Hallo")], replaceApproved: true)
         #expect(report.translated == 0 && report.failed.isEmpty && report.warnings.first?.contains("left as is") == true)
         #expect(try StringCatalog.load(root.appendingPathComponent("L.xcstrings")).entry("a.title")?.localization("de")?.stringUnit?.state == "translated")
     }

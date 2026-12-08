@@ -28,7 +28,8 @@ public enum InitCommand {
         let locales = project.targetLocales(catalogs: catalogs)
         var detectedModel = model
         if needsConfig, detectedModel == nil, let baseURL = URL(string: project.config.translator.baseURL), HTTP.isLocal(baseURL),
-           let installed = try? await OllamaChatModel.installedModels(baseURL: baseURL) {
+            let installed = try? await OllamaChatModel.installedModels(baseURL: baseURL)
+        {
             detectedModel = installed.first { !$0.isRemote }?.name
         }
 
@@ -44,29 +45,38 @@ public enum InitCommand {
         // Every write below happens under one project lock.
         let baselined: Int = try ProjectLock.withLock(root: project.root) {
             if needsConfig {
-                try AtomicFile.write(configTemplate(
-                    sourceLanguage: project.sourceLanguage,
-                    locales: locales,
-                    catalog: unambiguousCatalog(project).map(project.relativePath),
-                    provider: provider,
-                    model: detectedModel,
-                    allowRemote: allowRemote,
-                    keys: keyPolicy
-                ), to: configURL)
+                try AtomicFile.write(
+                    configTemplate(
+                        sourceLanguage: project.sourceLanguage,
+                        locales: locales,
+                        catalog: unambiguousCatalog(project).map(project.relativePath),
+                        provider: provider,
+                        model: detectedModel,
+                        allowRemote: allowRemote,
+                        keys: keyPolicy
+                    ), to: configURL)
                 created = true
                 if remoteModel, allowRemote {
-                    notes.append("\(detectedModel ?? "The model") runs remotely: strings are sent off this machine. Wrote translator.allowRemote: true; every run also needs `export L10N_AGENT_ALLOW_REMOTE=1`.")
+                    notes.append(
+                        "\(detectedModel ?? "The model") runs remotely: strings are sent off this machine. Wrote translator.allowRemote: true; every run also needs `export L10N_AGENT_ALLOW_REMOTE=1`."
+                    )
                 } else if remoteModel {
-                    notes.append("\(detectedModel ?? "The model") runs remotely, so translate refuses it. To send strings off this machine, re-run init with --allow-remote (or set translator.allowRemote: true) and export L10N_AGENT_ALLOW_REMOTE=1.")
+                    notes.append(
+                        "\(detectedModel ?? "The model") runs remotely, so translate refuses it. To send strings off this machine, re-run init with --allow-remote (or set translator.allowRemote: true) and export L10N_AGENT_ALLOW_REMOTE=1."
+                    )
                 }
                 if keyPolicy != KeyPolicy() {
-                    notes.append("Key style inferred from \(catalogs.flatMap(\.entries).filter { $0.entry.isManual }.count) existing manual keys: \(keyPolicy.style.rawValue), \(keyPolicy.minDepth)-\(keyPolicy.maxDepth) segments.")
+                    notes.append(
+                        "Key style inferred from \(catalogs.flatMap(\.entries).filter { $0.entry.isManual }.count) existing manual keys: \(keyPolicy.style.rawValue), \(keyPolicy.minDepth)-\(keyPolicy.maxDepth) segments."
+                    )
                 }
                 if locales.isEmpty {
                     notes.append("No target locales detected. Add languages in Xcode (Project > Info > Localizations) or list them under `locales:`.")
                 }
                 if provider == .apple {
-                    notes.append("No local Ollama model found; configured Apple's on-device model (translator.provider: apple, batchSize \(TranslatorConfig.defaultBatchSize(for: .apple))). For higher quality, install a larger local model (e.g. `ollama pull qwen3`) and switch to provider: ollama.")
+                    notes.append(
+                        "No local Ollama model found; configured Apple's on-device model (translator.provider: apple, batchSize \(TranslatorConfig.defaultBatchSize(for: .apple))). For higher quality, install a larger local model (e.g. `ollama pull qwen3`) and switch to provider: ollama."
+                    )
                 } else if detectedModel == nil {
                     notes.append("No local Ollama model found. Install one (e.g. `ollama pull qwen3`) and set translator.model.")
                 }
@@ -110,50 +120,53 @@ public enum InitCommand {
         return policy
     }
 
-    static func configTemplate(sourceLanguage: String, locales: [String], catalog: String?, provider: TranslatorConfig.Provider = .ollama, model: String?, allowRemote: Bool = false, keys: KeyPolicy = KeyPolicy()) -> String {
+    static func configTemplate(
+        sourceLanguage: String, locales: [String], catalog: String?, provider: TranslatorConfig.Provider = .ollama, model: String?, allowRemote: Bool = false,
+        keys: KeyPolicy = KeyPolicy()
+    ) -> String {
         func yamlList(_ values: [String]) -> String {
             values.isEmpty ? "[]" : "[" + values.map { "\"\($0)\"" }.joined(separator: ", ") + "]"
         }
         let translator: String
         if provider == .apple {
             translator = """
-              provider: apple            # ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device, macOS 26+)
-              # baseURL, model and timeoutSeconds are not used by apple
-              batchSize: \(TranslatorConfig.defaultBatchSize(for: .apple))               # small context window on the on-device model
-            """
+                  provider: apple            # ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device, macOS 26+)
+                  # baseURL, model and timeoutSeconds are not used by apple
+                  batchSize: \(TranslatorConfig.defaultBatchSize(for: .apple))               # small context window on the on-device model
+                """
         } else {
             translator = """
-              provider: ollama           # ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device, macOS 26+)
-              baseURL: http://localhost:11434
-              \(model.map { "model: \"\($0)\"" } ?? "# model: qwen3")
-              batchSize: \(TranslatorConfig.defaultBatchSize(for: .ollama))
-            """
+                  provider: ollama           # ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device, macOS 26+)
+                  baseURL: http://localhost:11434
+                  \(model.map { "model: \"\($0)\"" } ?? "# model: qwen3")
+                  batchSize: \(TranslatorConfig.defaultBatchSize(for: .ollama))
+                """
         }
         return """
-        # l10n-agent configuration. All keys are optional.
-        sourceLanguage: \(sourceLanguage)
-        # Languages to translate into. Defaults to the Xcode project's knownRegions.
-        \(locales.isEmpty ? "# locales: [de, ja]" : "locales: \(yamlList(locales))")
-        \(catalog.map { "# Catalog that receives new keys from `fix`.\ncatalog: \"\($0)\"" } ?? "# catalog: App/Localizable.xcstrings")
-        # auto: generated symbols when STRING_CATALOG_GENERATE_SYMBOLS = YES, else String(localized:) literals.
-        codeStyle: auto
-        # Report English-text keys such as Text("Welcome") and propose semantic keys.
-        semanticKeys: true
-        keys:
-          style: \(keys.style.rawValue)        # dotted.camel | dotted.lower | dotted.snake
-          minDepth: \(keys.minDepth)
-          maxDepth: \(keys.maxDepth)
-          scopes: []                 # allowed first segments, e.g. [onboarding, settings, common]
-          forbiddenPrefixes: ["tmp.", "debug.", "test."]
-          dynamicPrefixes: []        # keys built at runtime, e.g. ["onboarding.step"]; never reported unused
-        exclude: ["**/Tests/**", "**/Preview Content/**"]
-        rules: {}                    # e.g. { L10N105: off, L10N101: error }
-        glossary: {}                 # e.g. { "Acme Cloud": { de: "Acme Cloud" }, account: { de: [Konto, Konten] } }
-        translator:
-        \(translator)
-          allowRemote: \(allowRemote)          # remote endpoints and :cloud models also need L10N_AGENT_ALLOW_REMOTE=1
-          instructions: {}           # style guide for the model, e.g. { de: "Use informal du." }
+            # l10n-agent configuration. All keys are optional.
+            sourceLanguage: \(sourceLanguage)
+            # Languages to translate into. Defaults to the Xcode project's knownRegions.
+            \(locales.isEmpty ? "# locales: [de, ja]" : "locales: \(yamlList(locales))")
+            \(catalog.map { "# Catalog that receives new keys from `fix`.\ncatalog: \"\($0)\"" } ?? "# catalog: App/Localizable.xcstrings")
+            # auto: generated symbols when STRING_CATALOG_GENERATE_SYMBOLS = YES, else String(localized:) literals.
+            codeStyle: auto
+            # Report English-text keys such as Text("Welcome") and propose semantic keys.
+            semanticKeys: true
+            keys:
+              style: \(keys.style.rawValue)        # dotted.camel | dotted.lower | dotted.snake
+              minDepth: \(keys.minDepth)
+              maxDepth: \(keys.maxDepth)
+              scopes: []                 # allowed first segments, e.g. [onboarding, settings, common]
+              forbiddenPrefixes: ["tmp.", "debug.", "test."]
+              dynamicPrefixes: []        # keys built at runtime, e.g. ["onboarding.step"]; never reported unused
+            exclude: ["**/Tests/**", "**/Preview Content/**"]
+            rules: {}                    # e.g. { L10N105: off, L10N101: error }
+            glossary: {}                 # e.g. { "Acme Cloud": { de: "Acme Cloud" }, account: { de: [Konto, Konten] } }
+            translator:
+            \(translator)
+              allowRemote: \(allowRemote)          # remote endpoints and :cloud models also need L10N_AGENT_ALLOW_REMOTE=1
+              instructions: {}           # style guide for the model, e.g. { de: "Use informal du." }
 
-        """
+            """
     }
 }

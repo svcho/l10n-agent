@@ -6,22 +6,28 @@ public enum PluralRules {
     public static let allCategories: [String] = ["zero", "one", "two", "few", "many", "other"]
 
     private static let groups: [([String], [String])] = [
-        (["other"], [
-            "bm", "bo", "dz", "hnj", "id", "ig", "ii", "in", "ja", "jbo", "jv", "jw", "kde", "kea", "km", "ko",
-            "lkt", "lo", "ms", "my", "nqo", "osa", "sah", "ses", "sg", "su", "th", "to", "tpi", "vi", "wo", "yo",
-            "yue", "zh",
-        ]),
-        (["one", "other"], [
-            "af", "ak", "am", "an", "as", "asa", "ast", "az", "bal", "bem", "bez", "bg", "bho", "bn", "brx", "ce",
-            "ceb", "cgg", "chr", "ckb", "da", "de", "doi", "dv", "ee", "el", "en", "eo", "et", "eu", "fa", "ff",
-            "fi", "fil", "fo", "fur", "fy", "gl", "gsw", "gu", "guw", "ha", "haw", "hi", "hu", "hy", "ia", "io",
-            "is", "ji", "jgo", "jmc", "ka", "kab", "kaj", "kcg", "kk", "kkj", "kl", "kn", "ks", "ksb", "ku", "ky",
-            "lb", "lg", "lij", "ln", "mas", "mg", "mgo", "mk", "ml", "mn", "mr", "nah", "nb", "nd", "ne", "nl",
-            "nn", "nnh", "no", "nr", "nso", "ny", "nyn", "om", "or", "os", "pa", "pap", "pcm", "ps", "rm", "rof",
-            "rwk", "saq", "sc", "sd", "sdh", "seh", "si", "sn", "so", "sq", "ss", "ssy", "st", "sv", "sw", "syr",
-            "ta", "te", "teo", "ti", "tig", "tk", "tl", "tn", "tr", "ts", "tzm", "ug", "ur", "uz", "ve", "vo",
-            "vun", "wa", "wae", "xh", "xog", "yi", "zu",
-        ]),
+        (
+            ["other"],
+            [
+                "bm", "bo", "dz", "hnj", "id", "ig", "ii", "in", "ja", "jbo", "jv", "jw", "kde", "kea", "km", "ko",
+                "lkt", "lo", "ms", "my", "nqo", "osa", "sah", "ses", "sg", "su", "th", "to", "tpi", "vi", "wo", "yo",
+                "yue", "zh",
+            ]
+        ),
+        (
+            ["one", "other"],
+            [
+                "af", "ak", "am", "an", "as", "asa", "ast", "az", "bal", "bem", "bez", "bg", "bho", "bn", "brx", "ce",
+                "ceb", "cgg", "chr", "ckb", "da", "de", "doi", "dv", "ee", "el", "en", "eo", "et", "eu", "fa", "ff",
+                "fi", "fil", "fo", "fur", "fy", "gl", "gsw", "gu", "guw", "ha", "haw", "hi", "hu", "hy", "ia", "io",
+                "is", "ji", "jgo", "jmc", "ka", "kab", "kaj", "kcg", "kk", "kkj", "kl", "kn", "ks", "ksb", "ku", "ky",
+                "lb", "lg", "lij", "ln", "mas", "mg", "mgo", "mk", "ml", "mn", "mr", "nah", "nb", "nd", "ne", "nl",
+                "nn", "nnh", "no", "nr", "nso", "ny", "nyn", "om", "or", "os", "pa", "pap", "pcm", "ps", "rm", "rof",
+                "rwk", "saq", "sc", "sd", "sdh", "seh", "si", "sn", "so", "sq", "ss", "ssy", "st", "sv", "sw", "syr",
+                "ta", "te", "teo", "ti", "tig", "tk", "tl", "tn", "tr", "ts", "tzm", "ug", "ur", "uz", "ve", "vo",
+                "vun", "wa", "wae", "xh", "xog", "yi", "zu",
+            ]
+        ),
         (["zero", "one", "other"], ["blo", "ksh", "lag", "lv", "prg"]),
         (["one", "two", "other"], ["he", "iu", "naq", "sat", "se", "sma", "smi", "smj", "smn", "sms"]),
         (["one", "few", "other"], ["bs", "hr", "mo", "ro", "sh", "shi", "sr"]),

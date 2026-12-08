@@ -156,7 +156,9 @@ public final class TranslationEngine: @unchecked Sendable {
         return Loaded(catalogs: catalogs, order: order, fingerprints: try FingerprintStore.load(root: project.root), locales: locales)
     }
 
-    func plan(_ loaded: inout Loaded, options: TranslateOptions, adoptBaselines: Bool) -> (units: [TranslationUnit], staleApproved: [TranslationIssue], unsupported: [TranslationIssue]) {
+    func plan(_ loaded: inout Loaded, options: TranslateOptions, adoptBaselines: Bool) -> (
+        units: [TranslationUnit], staleApproved: [TranslationIssue], unsupported: [TranslationIssue]
+    ) {
         var units: [TranslationUnit] = []
         var staleApproved: [TranslationIssue] = []
         var unsupported: [TranslationIssue] = []
@@ -190,7 +192,10 @@ public final class TranslationEngine: @unchecked Sendable {
                         if let forms = shape.forms {
                             // Never guess plural rules: unknown languages are reported, whatever the target holds.
                             if knownCategories == nil {
-                                unsupported.append(TranslationIssue(catalog: path, key: key, locale: locale, reason: "plural categories for \(locale) are unknown; add them under pluralCategories in \(L10nConfig.fileName)"))
+                                unsupported.append(
+                                    TranslationIssue(
+                                        catalog: path, key: key, locale: locale,
+                                        reason: "plural categories for \(locale) are unknown; add them under pluralCategories in \(L10nConfig.fileName)"))
                                 complete = false
                                 continue
                             }
@@ -215,7 +220,8 @@ public final class TranslationEngine: @unchecked Sendable {
                                 }
                                 let reference = forms[category] ?? forms["other"] ?? ""
                                 if FormatParity.problem(source: reference, target: leaf.unit.value, allowsOmission: category != "other") != nil
-                                    || FormatParity.wrapperProblem(source: reference, target: leaf.unit.value) != nil {
+                                    || FormatParity.wrapperProblem(source: reference, target: leaf.unit.value) != nil
+                                {
                                     needed.append(category)
                                     if allPresent { reason = "invalid" }
                                 } else if isStale {
@@ -225,10 +231,11 @@ public final class TranslationEngine: @unchecked Sendable {
                             }
                             guard !needed.isEmpty else { continue }
                             complete = false
-                            units.append(TranslationUnit(
-                                id: String(units.count + 1), catalog: path, key: key, locale: locale, path: shape.path,
-                                source: nil, sourceForms: forms, categories: needed, comment: entry.comment, reason: reason
-                            ))
+                            units.append(
+                                TranslationUnit(
+                                    id: String(units.count + 1), catalog: path, key: key, locale: locale, path: shape.path,
+                                    source: nil, sourceForms: forms, categories: needed, comment: entry.comment, reason: reason
+                                ))
                             continue
                         }
 
@@ -263,10 +270,11 @@ public final class TranslationEngine: @unchecked Sendable {
                             continue
                         }
                         complete = false
-                        units.append(TranslationUnit(
-                            id: String(units.count + 1), catalog: path, key: key, locale: locale, path: shape.path,
-                            source: shape.source, sourceForms: nil, categories: nil, comment: entry.comment, reason: reason
-                        ))
+                        units.append(
+                            TranslationUnit(
+                                id: String(units.count + 1), catalog: path, key: key, locale: locale, path: shape.path,
+                                source: shape.source, sourceForms: nil, categories: nil, comment: entry.comment, reason: reason
+                            ))
                     }
                     for note in approvedNotes.sorted() {
                         staleApproved.append(TranslationIssue(catalog: path, key: key, locale: locale, reason: note))
@@ -384,7 +392,9 @@ public final class TranslationEngine: @unchecked Sendable {
         if options.dryRun {
             var loaded = try load(options)
             let planned = plan(&loaded, options: options, adoptBaselines: false)
-            return TranslateReport(model: model?.name, dryRun: true, planned: planned.units.count, translated: 0, perLocale: [:], failed: planned.unsupported, approvedSkipped: planned.staleApproved, warnings: [], units: planned.units, aborted: nil)
+            return TranslateReport(
+                model: model?.name, dryRun: true, planned: planned.units.count, translated: 0, perLocale: [:], failed: planned.unsupported, approvedSkipped: planned.staleApproved,
+                warnings: [], units: planned.units, aborted: nil)
         }
         guard let model else { throw L10nError.translator("No translation model configured") }
         return try await ProjectLock.withLock(root: project.root) {
@@ -397,18 +407,24 @@ public final class TranslationEngine: @unchecked Sendable {
         // Resolved before planning: an unsupported locale gets no request, no catalog write and
         // no fingerprint change (not even baseline adoption for approved values), and is
         // reported before any request can abort the run.
-        let unsupportedLocales = Dictionary(uniqueKeysWithValues: loaded.locales.compactMap { locale in
-            model.unsupportedLanguageReason(source: project.sourceLanguage, target: locale).map { (locale, $0) }
-        })
+        let unsupportedLocales = Dictionary(
+            uniqueKeysWithValues: loaded.locales.compactMap { locale in
+                model.unsupportedLanguageReason(source: project.sourceLanguage, target: locale).map { (locale, $0) }
+            })
         loaded.untouchedLocales = Set(unsupportedLocales.keys)
         let planned = plan(&loaded, options: options, adoptBaselines: true)
-        var report = TranslateReport(model: model.name, dryRun: false, planned: planned.units.count, translated: 0, perLocale: [:], failed: planned.unsupported, approvedSkipped: planned.staleApproved, warnings: [], units: nil, aborted: nil)
+        var report = TranslateReport(
+            model: model.name, dryRun: false, planned: planned.units.count, translated: 0, perLocale: [:], failed: planned.unsupported, approvedSkipped: planned.staleApproved,
+            warnings: [], units: nil, aborted: nil)
         for (locale, reason) in unsupportedLocales.sorted(by: { $0.key < $1.key }) {
             let units = planned.units.filter { $0.locale == locale }
             report.warnings.append("\(LanguageNames.displayName(locale)) (\(locale)): skipped \(units.count) string(s); nothing was written for it. \(reason)")
             progress?("Skipping \(LanguageNames.displayName(locale)) (\(locale)): \(units.count) string(s); \(model.name) does not support it")
             for unit in units {
-                report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "\(LanguageNames.displayName(locale)) (\(locale)) is not supported by \(model.name); nothing was written"))
+                report.failed.append(
+                    TranslationIssue(
+                        catalog: unit.catalog, key: unit.key, locale: unit.locale,
+                        reason: "\(LanguageNames.displayName(locale)) (\(locale)) is not supported by \(model.name); nothing was written"))
             }
         }
         try saveTouched(&loaded, catalogs: [])
@@ -447,8 +463,11 @@ public final class TranslationEngine: @unchecked Sendable {
                     let group = GroupKey(unit.catalog, unit.key, unit.locale)
                     outstanding[group]?.remove(unit.id)
                     if outstanding[group]?.isEmpty == true, !failedGroups.contains(group), !loaded.untouchedLocales.contains(unit.locale),
-                       let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key) {
-                        loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: unit.locale, fingerprint: FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage)))
+                        let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key)
+                    {
+                        loaded.fingerprints.set(
+                            catalog: unit.catalog, key: unit.key, locale: unit.locale,
+                            fingerprint: FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage)))
                     }
                 }
                 try saveTouched(&loaded, catalogs: touched)
@@ -757,8 +776,13 @@ public final class TranslationEngine: @unchecked Sendable {
         let body = FormatSpecifier.tokens(in: reference).isEmpty ? trimmed : escapeRawPercents(trimmed)
         let value = leading + body + trailing
         if let problem = FormatParity.problem(source: reference, target: value, allowsOmission: allowsOmission)
-            ?? FormatParity.useProblem(source: reference, target: value, allowsOmission: allowsOmission) {
-            return .failure(Problem(message: "Placeholder problem: \(problem). Keep each argument's conversion and length as in the source; flags, width and precision may change, and positional forms such as %2$@ may reorder arguments."))
+            ?? FormatParity.useProblem(source: reference, target: value, allowsOmission: allowsOmission)
+        {
+            return .failure(
+                Problem(
+                    message:
+                        "Placeholder problem: \(problem). Keep each argument's conversion and length as in the source; flags, width and precision may change, and positional forms such as %2$@ may reorder arguments."
+                ))
         }
         if let problem = FormatParity.wrapperProblem(source: reference, target: value) {
             return .failure(Problem(message: "The translation \(problem); provide only the translated text."))
@@ -800,8 +824,10 @@ public final class TranslationEngine: @unchecked Sendable {
         }
         for (term, translations) in project.config.glossary.sorted(by: { $0.key < $1.key }) {
             guard let required = translations[unit.locale] else { continue }
-            for pair in pairs where pair.source.range(of: term, options: .caseInsensitive) != nil
-                && !required.isUsed(in: pair.target) {
+            for pair in pairs
+            where pair.source.range(of: term, options: .caseInsensitive) != nil
+                && !required.isUsed(in: pair.target)
+            {
                 let form = pair.label.map { " in form \"\($0)\"" } ?? ""
                 return "Glossary: translate \"\(term)\" as \(required.display)\(form)."
             }
@@ -837,7 +863,9 @@ public final class TranslationEngine: @unchecked Sendable {
             lines.append("Style guide from the app's developers:")
             lines += instructions.map { "- \($0)" }
         }
-        lines.append(#"Reply with only a JSON object: {"translations":[{"id":"1","text":"..."},{"id":"2","forms":{"one":"...","other":"..."}}]} containing every id exactly once. No markdown, no explanations."#)
+        lines.append(
+            #"Reply with only a JSON object: {"translations":[{"id":"1","text":"..."},{"id":"2","forms":{"one":"...","other":"..."}}]} containing every id exactly once. No markdown, no explanations."#
+        )
         return lines.joined(separator: "\n")
     }
 
@@ -905,7 +933,8 @@ public final class TranslationEngine: @unchecked Sendable {
         /// lone off-numbered answer be called the only answer.
         var objectIsWholeReply = false
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
-           let value = try? JSONParser.parse(String(text[first...last])) {
+            let value = try? JSONParser.parse(String(text[first...last]))
+        {
             parsedJSON = true
             objectIsWholeReply = Self.isOnlyJSONValue(prefix: text[..<first], suffix: text[text.index(after: last)...])
             let sources = [
@@ -997,7 +1026,9 @@ public final class TranslationEngine: @unchecked Sendable {
             // answer and nothing left unread: that answer can only belong to the item.
             var distinct: [UnitResult] = []
             for answer in offNumbered where !distinct.contains(answer) { distinct.append(answer) }
-            if units.count == 1, objectIsWholeReply, !malformedID, !unreadAnswers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1, let only = distinct.first {
+            if units.count == 1, objectIsWholeReply, !malformedID, !unreadAnswers, Set(unknownIDs).count == 1, !labeledInRange, unlabeled.isEmpty, distinct.count == 1,
+                let only = distinct.first
+            {
                 results = ["1": only]
             } else {
                 let shown = unknownIDs.prefix(3).map { "\"\($0.prefix(24))\"" }.joined(separator: ", ")
@@ -1078,7 +1109,8 @@ public final class TranslationEngine: @unchecked Sendable {
         case .forms(let forms):
             // Substitutions keep their argNum/formatSpecifier from the source.
             if unit.path.contains("substitutions"),
-               let sourceSubstitution = entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage).value(at: unit.path)?.objectValue {
+                let sourceSubstitution = entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage).value(at: unit.path)?.objectValue
+            {
                 for member in sourceSubstitution.members where member.key != "variations" {
                     target.setValue(member.value, at: unit.path + [member.key])
                 }
@@ -1104,21 +1136,27 @@ public final class TranslationEngine: @unchecked Sendable {
     public func applyProvided(_ provided: [ProvidedTranslation], replaceApproved: Bool = false) throws -> TranslateReport {
         try ProjectLock.withLock(root: project.root) {
             var loaded = try load(TranslateOptions())
-            var report = TranslateReport(model: "provided", dryRun: false, planned: provided.count, translated: 0, perLocale: [:], failed: [], approvedSkipped: [], warnings: [], units: nil, aborted: nil)
+            var report = TranslateReport(
+                model: "provided", dryRun: false, planned: provided.count, translated: 0, perLocale: [:], failed: [], approvedSkipped: [], warnings: [], units: nil, aborted: nil)
             var touched: Set<String> = []
             for item in provided {
                 let matches = loaded.order.filter { loaded.catalogs[$0]?.contains(item.key) == true }
                 if item.catalog == nil, matches.count > 1 {
-                    report.failed.append(TranslationIssue(catalog: "", key: item.key, locale: item.locale, reason: "the key exists in several catalogs (\(matches.joined(separator: ", "))); set catalog"))
+                    report.failed.append(
+                        TranslationIssue(
+                            catalog: "", key: item.key, locale: item.locale, reason: "the key exists in several catalogs (\(matches.joined(separator: ", "))); set catalog"))
                     continue
                 }
-                let path = item.catalog.map { project.relativePath((try? PathUtil.resolveInside($0, root: project.root)) ?? project.root.appendingPathComponent($0)) } ?? matches.first
+                let path =
+                    item.catalog.map { project.relativePath((try? PathUtil.resolveInside($0, root: project.root)) ?? project.root.appendingPathComponent($0)) } ?? matches.first
                 guard let path, let catalog = loaded.catalogs[path], let entry = catalog.entry(item.key) else {
                     report.failed.append(TranslationIssue(catalog: item.catalog ?? "", key: item.key, locale: item.locale, reason: "key not found in any catalog"))
                     continue
                 }
                 guard item.locale != catalog.sourceLanguage, loaded.locales.contains(item.locale) else {
-                    report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "\(item.locale) is not a target locale (\(loaded.locales.joined(separator: ", ")))"))
+                    report.failed.append(
+                        TranslationIssue(
+                            catalog: path, key: item.key, locale: item.locale, reason: "\(item.locale) is not a target locale (\(loaded.locales.joined(separator: ", ")))"))
                     continue
                 }
                 guard entry.shouldTranslate, !entry.isStale else {
@@ -1139,18 +1177,23 @@ public final class TranslationEngine: @unchecked Sendable {
                 // Plural forms: approved categories stay untouched; the caller fills the rest.
                 let approvedCategories = Set(approvedLeaves.compactMap { $0.path.count >= 3 && $0.path[$0.path.count - 3] == "variations" ? $0.path.last : nil })
                 if item.forms != nil, approvedLeaves.contains(where: { $0.path.isEmpty }) {
-                    report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "an approved plain translation exists; add plural variations in Xcode"))
+                    report.failed.append(
+                        TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "an approved plain translation exists; add plural variations in Xcode"))
                     continue
                 }
                 let sourceNode = entry.sourceNode(key: item.key, sourceLanguage: catalog.sourceLanguage)
                 let shapes = Self.unitShapes(sourceNode, path: [])
                 guard shapes.count == 1, let shape = shapes.first, shape.path.isEmpty else {
-                    report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "keys with device variations or substitutions must be edited in Xcode"))
+                    report.failed.append(
+                        TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "keys with device variations or substitutions must be edited in Xcode"))
                     continue
                 }
                 let categories = PluralRules.categories(for: item.locale, overrides: project.config.pluralCategories)
                 if shape.forms != nil, categories == nil {
-                    report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "plural categories for \(item.locale) are unknown; add them under pluralCategories in \(L10nConfig.fileName)"))
+                    report.failed.append(
+                        TranslationIssue(
+                            catalog: path, key: item.key, locale: item.locale,
+                            reason: "plural categories for \(item.locale) are unknown; add them under pluralCategories in \(L10nConfig.fileName)"))
                     continue
                 }
                 let needed = categories?.filter { !approvedCategories.contains($0) }
@@ -1158,7 +1201,9 @@ public final class TranslationEngine: @unchecked Sendable {
                     report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "every plural category is already approved"))
                     continue
                 }
-                let unit = TranslationUnit(id: "1", catalog: path, key: item.key, locale: item.locale, path: [], source: shape.source, sourceForms: shape.forms, categories: shape.forms == nil ? nil : needed, comment: entry.comment, reason: "provided")
+                let unit = TranslationUnit(
+                    id: "1", catalog: path, key: item.key, locale: item.locale, path: [], source: shape.source, sourceForms: shape.forms,
+                    categories: shape.forms == nil ? nil : needed, comment: entry.comment, reason: "provided")
                 let raw: UnitResult
                 if let forms = item.forms {
                     // Approved categories are ignored first; anything else must be a plural
@@ -1168,7 +1213,10 @@ public final class TranslationEngine: @unchecked Sendable {
                         let unknown = pending.keys.filter { !categories.contains($0) }.sorted()
                         if !unknown.isEmpty {
                             let verb = unknown.count == 1 ? "is not a plural category" : "are not plural categories"
-                            report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "\(unknown.joined(separator: ", ")) \(verb) of \(item.locale); use \(categories.joined(separator: ", "))"))
+                            report.failed.append(
+                                TranslationIssue(
+                                    catalog: path, key: item.key, locale: item.locale,
+                                    reason: "\(unknown.joined(separator: ", ")) \(verb) of \(item.locale); use \(categories.joined(separator: ", "))"))
                             continue
                         }
                     }

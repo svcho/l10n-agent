@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 @Suite("JSON and String Catalog round trip")
@@ -12,7 +13,8 @@ struct CatalogTests {
     }
 
     @Test func preservesUnknownFieldsAndExactKeys() throws {
-        let text = #"{"sourceLanguage":"en","strings":{"é":{},"é":{"customField":{"nested":[1,2.50,true,null]},"localizations":{"de":{"stringUnit":{"state":"translated","value":"x"},"futureThing":"keep"}}}},"version":"1.0"}"#
+        let text =
+            #"{"sourceLanguage":"en","strings":{"é":{},"é":{"customField":{"nested":[1,2.50,true,null]},"localizations":{"de":{"stringUnit":{"state":"translated","value":"x"},"futureThing":"keep"}}}},"version":"1.0"}"#
         let value = try JSONParser.parse(text)
         let written = XcodeJSONWriter.string(value)
         #expect(written.contains("\"customField\""))
@@ -25,20 +27,21 @@ struct CatalogTests {
     }
 
     @Test func writerUsesXcodeConventions() {
-        let value = JSONValue.object(JSONObject([
-            "z": .object(JSONObject()),
-            "a": .string("tab\t quote\" slash/ ctrl\u{01} ünï 😀"),
-            "Z": .bool(false),
-        ]))
+        let value = JSONValue.object(
+            JSONObject([
+                "z": .object(JSONObject()),
+                "a": .string("tab\t quote\" slash/ ctrl\u{01} ünï 😀"),
+                "Z": .bool(false),
+            ]))
         let expected = """
-        {
-          "Z" : false,
-          "a" : "tab\\t quote\\" slash/ ctrl\\u0001 ünï 😀",
-          "z" : {
+            {
+              "Z" : false,
+              "a" : "tab\\t quote\\" slash/ ctrl\\u0001 ünï 😀",
+              "z" : {
 
-          }
-        }
-        """
+              }
+            }
+            """
         #expect(XcodeJSONWriter.string(value) == expected)
     }
 
@@ -55,7 +58,8 @@ struct CatalogTests {
         // canonical format when syncing a new extracted string into it.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("xcstrings-parity-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let messy = #"{"version":"1.0","strings":{"zeta":{"shouldTranslate":false,"localizations":{"en":{"stringUnit":{"value":"Zeta \"q\" \\ / \n\r\t\u0001\b\f\u007f  😀","state":"translated"}}}},"Ápple":{},"apple":{},"Banana":{},"_under":{},"10 things":{},"éx":{},"p":{},"ｚ":{},"😀k":{},"items":{"extractionState":"manual","comment":"c","localizations":{"en":{"variations":{"plural":{"other":{"stringUnit":{"state":"translated","value":"%lld items"}},"one":{"stringUnit":{"state":"translated","value":"%lld item"}}}}},"de":{"substitutions":{"n":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"one":{"stringUnit":{"state":"new","value":""}}}}}},"stringUnit":{"state":"needs_review","value":"%#@n@"}}}}},"sourceLanguage":"en"}"#
+        let messy =
+            #"{"version":"1.0","strings":{"zeta":{"shouldTranslate":false,"localizations":{"en":{"stringUnit":{"value":"Zeta \"q\" \\ / \n\r\t\u0001\b\f\u007f  😀","state":"translated"}}}},"Ápple":{},"apple":{},"Banana":{},"_under":{},"10 things":{},"éx":{},"p":{},"ｚ":{},"😀k":{},"items":{"extractionState":"manual","comment":"c","localizations":{"en":{"variations":{"plural":{"other":{"stringUnit":{"state":"translated","value":"%lld items"}},"one":{"stringUnit":{"state":"translated","value":"%lld item"}}}}},"de":{"substitutions":{"n":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"one":{"stringUnit":{"state":"new","value":""}}}}}},"stringUnit":{"state":"needs_review","value":"%#@n@"}}}}},"sourceLanguage":"en"}"#
         let catalogURL = directory.appendingPathComponent("Localizable.xcstrings")
         try messy.write(to: catalogURL, atomically: true, encoding: .utf8)
 
@@ -84,7 +88,7 @@ struct CatalogTests {
                     "en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]],
                     "de": ["variations": ["device": ["iphone": TestSupport.unit("A"), "mac": TestSupport.unit("B", state: "needs_review")]]],
                 ],
-            ],
+            ]
         ])
         let catalog = StringCatalog(url: URL(fileURLWithPath: "/tmp/x.xcstrings"), root: try JSONParser.parse(json).objectValue!)
         let entry = try #require(catalog.entry("k"))

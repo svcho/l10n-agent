@@ -34,11 +34,13 @@ public struct StringCatalog: Sendable {
     }
 
     public static func empty(url: URL, sourceLanguage: String, version: String = "1.1") -> StringCatalog {
-        StringCatalog(url: url, root: JSONObject([
-            "sourceLanguage": .string(sourceLanguage),
-            "strings": .object(JSONObject()),
-            "version": .string(version),
-        ]))
+        StringCatalog(
+            url: url,
+            root: JSONObject([
+                "sourceLanguage": .string(sourceLanguage),
+                "strings": .object(JSONObject()),
+                "version": .string(version),
+            ]))
     }
 
     /// Table name used by `String(localized:table:)`; the file name without extension.

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 /// `translator.provider: apple` (on-device FoundationModels). The real model is never
@@ -102,7 +103,8 @@ struct AppleFoundationModelTests {
         #expect(config.translator.allowRemote == false)
         #expect(config.locales == ["de"])
 
-        let ollama = try L10nConfig.load(root: try TestSupport.makeProject([".l10n-agent.yml": InitCommand.configTemplate(sourceLanguage: "en", locales: [], catalog: nil, model: "qwen3")]))
+        let ollama = try L10nConfig.load(
+            root: try TestSupport.makeProject([".l10n-agent.yml": InitCommand.configTemplate(sourceLanguage: "en", locales: [], catalog: nil, model: "qwen3")]))
         #expect(ollama.translator.provider == .ollama)
         #expect(ollama.translator.model == "qwen3")
         #expect(ollama.translator.batchSize == 20)
@@ -235,9 +237,11 @@ struct AppleFoundationModelTests {
             "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home"), "home.done": TestSupport.manual("Done")]),
         ])
         let project = try Project.discover(root: root)
-        let model = try AppleFoundationChatModel(temperature: 0.2, availability: .available, backend: { _, _, _ in
-            throw L10nError.translator("The on-device Apple model's context window (about 4K tokens, prompt included) was exceeded.")
-        }, localeSupport: { $0 != "sw" })
+        let model = try AppleFoundationChatModel(
+            temperature: 0.2, availability: .available,
+            backend: { _, _, _ in
+                throw L10nError.translator("The on-device Apple model's context window (about 4K tokens, prompt included) was exceeded.")
+            }, localeSupport: { $0 != "sw" })
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
         #expect(report.aborted?.contains("context window") == true)
         #expect(report.translated == 0)
@@ -282,7 +286,9 @@ struct AppleFoundationModelTests {
         let source = try #require(model.unsupportedLanguageReason(source: "sw", target: "de"))
         #expect(source.contains("source language Swahili (sw)"))
         #expect(DoctorCommand.languageSupportDetail(model, sourceLanguage: "en", locales: ["de", "fr"]) == nil)
-        #expect(DoctorCommand.languageSupportDetail(model, sourceLanguage: "en", locales: ["de", "sw"])?.contains("skip these locales and write nothing for them: Apple's on-device model does not support Swahili (sw).") == true)
+        #expect(
+            DoctorCommand.languageSupportDetail(model, sourceLanguage: "en", locales: ["de", "sw"])?.contains(
+                "skip these locales and write nothing for them: Apple's on-device model does not support Swahili (sw).") == true)
         // Other providers never claim to know.
         #expect(ScriptedChatModel { _, _ in "" }.unsupportedLanguageReason(source: "en", target: "sw") == nil)
     }

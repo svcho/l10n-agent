@@ -71,7 +71,7 @@ public struct XcodeSettings: Equatable, Sendable {
     /// files through a build-file exception set.
     static func testFolders(pbxproj text: String, projectDirectory: URL) -> [URL] {
         guard let plist = try? PropertyListSerialization.propertyList(from: Data(text.utf8), format: nil) as? [String: Any],
-              let objects = plist["objects"] as? [String: [String: Any]]
+            let objects = plist["objects"] as? [String: [String: Any]]
         else { return [] }
         var parent: [String: String] = [:]
         for (id, object) in objects {
@@ -126,17 +126,17 @@ public struct XcodeSettings: Equatable, Sendable {
     /// Unit and UI test bundles never contain app strings, so their settings are ignored.
     static func symbolSettings(pbxproj text: String) -> (enabled: [String], disabled: [String]) {
         guard let plist = try? PropertyListSerialization.propertyList(from: Data(text.utf8), format: nil) as? [String: Any],
-              let objects = plist["objects"] as? [String: [String: Any]]
+            let objects = plist["objects"] as? [String: [String: Any]]
         else {
             // Not a property list (or a stub): count the settings textually.
             let enabled = text.matches(of: /STRING_CATALOG_GENERATE_SYMBOLS\s*=\s*"?YES"?/).map { _ in "?" }
             let disabled = text.matches(of: /STRING_CATALOG_GENERATE_SYMBOLS\s*=\s*"?NO"?/).map { _ in "?" }
             return (enabled, disabled)
         }
-        var owners: [String: (name: String, isTest: Bool)] = [:]   // configuration id → owner
+        var owners: [String: (name: String, isTest: Bool)] = [:]  // configuration id → owner
         for object in objects.values {
             guard let isa = object["isa"] as? String, let listID = object["buildConfigurationList"] as? String,
-                  let list = objects[listID], let configurations = list["buildConfigurations"] as? [String]
+                let list = objects[listID], let configurations = list["buildConfigurations"] as? [String]
             else { continue }
             let owner: (String, Bool)
             switch isa {
@@ -154,7 +154,7 @@ public struct XcodeSettings: Equatable, Sendable {
         var disabled: [String] = []
         for (id, object) in objects where object["isa"] as? String == "XCBuildConfiguration" {
             guard let settings = object["buildSettings"] as? [String: Any],
-                  let value = settings["STRING_CATALOG_GENERATE_SYMBOLS"] as? String
+                let value = settings["STRING_CATALOG_GENERATE_SYMBOLS"] as? String
             else { continue }
             let owner = owners[id] ?? ("?", false)
             if owner.isTest { continue }
@@ -207,7 +207,8 @@ public struct Project: Sendable {
                     enumerator?.skipDescendants()
                 } else if skippedDirectories.contains(name) || name.hasPrefix(".")
                     || ["xcassets", "xcworkspace", "lproj"].contains(url.pathExtension)
-                    || excludeMatchers.contains(where: { $0.matches(relative) || $0.matches(relative + "/") }) {
+                    || excludeMatchers.contains(where: { $0.matches(relative) || $0.matches(relative + "/") })
+                {
                     enumerator?.skipDescendants()
                 }
                 continue
@@ -216,7 +217,7 @@ public struct Project: Sendable {
             if !includeMatchers.isEmpty, !includeMatchers.contains(where: { $0.matches(relative) }) { continue }
             // Symlinked files must resolve inside the project; nothing outside it is read.
             guard ["swift", "xcstrings"].contains(url.pathExtension),
-                  url.resolvingSymlinksInPath().path.hasPrefix(resolvedRoot + "/")
+                url.resolvingSymlinksInPath().path.hasPrefix(resolvedRoot + "/")
             else { continue }
             switch url.pathExtension {
             case "xcstrings": catalogs.append(url.standardizedFileURL)
@@ -335,7 +336,8 @@ public struct Project: Sendable {
         let appCandidates = candidates.filter { PackageTarget.directory(for: $0, root: root) == nil }
         let filePath = file.standardizedFileURL.path
         if let nearest = appCandidates.filter({ filePath.hasPrefix($0.deletingLastPathComponent().path + "/") })
-            .max(by: { $0.path.count < $1.path.count }) {
+            .max(by: { $0.path.count < $1.path.count })
+        {
             return [nearest]
         }
         // Catalogs in sibling folders (App/Resources next to App/Sources): use the ones of

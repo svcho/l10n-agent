@@ -1,6 +1,7 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
-import FoundationNetworking
+    import FoundationNetworking
 #endif
 
 /// A chat-completion backend. Implementations must stay on the local machine unless
@@ -94,7 +95,7 @@ public struct OllamaChatModel: ChatModel {
 
     public static func installedModels(baseURL: URL, timeout: TimeInterval = 5) async throws -> [InstalledModel] {
         guard let json = try await HTTP.getJSON(baseURL.appendingPathComponent("api/tags"), timeout: timeout) as? [String: Any],
-              let models = json["models"] as? [[String: Any]]
+            let models = json["models"] as? [[String: Any]]
         else { throw L10nError.translator("Ollama is not reachable at \(baseURL.absoluteString). Start it with `ollama serve`.") }
         return models.compactMap { model in
             guard let name = model["name"] as? String else { return nil }
@@ -128,7 +129,7 @@ public struct OllamaChatModel: ChatModel {
             throw L10nError.translator("Ollama returned HTTP \(status): \(text.prefix(300))")
         }
         guard let object = json as? [String: Any], let message = object["message"] as? [String: Any],
-              let content = message["content"] as? String
+            let content = message["content"] as? String
         else { throw L10nError.translator("Ollama returned an unexpected response") }
         return content
     }
@@ -150,7 +151,7 @@ public struct OpenAICompatibleChatModel: ChatModel {
 
     public static func availableModels(baseURL: URL, timeout: TimeInterval = 5) async throws -> [String] {
         guard let json = try await HTTP.getJSON(baseURL.appendingPathComponent("v1/models"), timeout: timeout) as? [String: Any],
-              let models = json["data"] as? [[String: Any]]
+            let models = json["data"] as? [[String: Any]]
         else { throw L10nError.translator("No OpenAI-compatible server is reachable at \(baseURL.absoluteString).") }
         return models.compactMap { $0["id"] as? String }
     }
@@ -170,7 +171,7 @@ public struct OpenAICompatibleChatModel: ChatModel {
             throw L10nError.translator("Server returned HTTP \(status): \(text.prefix(300))")
         }
         guard let object = json as? [String: Any], let choices = object["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any], let content = message["content"] as? String
+            let message = choices.first?["message"] as? [String: Any], let content = message["content"] as? String
         else { throw L10nError.translator("Server returned an unexpected response") }
         return content
     }
@@ -198,7 +199,8 @@ public enum ChatModelFactory {
         // user's API key) off the machine: remote use also needs a user-level opt-in.
         let remoteAllowed = config.allowRemote && ProcessInfo.processInfo.environment["L10N_AGENT_ALLOW_REMOTE"] == "1"
         if !remoteAllowed, !HTTP.isLocal(baseURL) {
-            throw L10nError.config("translator.baseURL \(config.baseURL) is not on this machine. To send strings to it, set translator.allowRemote: true and export L10N_AGENT_ALLOW_REMOTE=1.")
+            throw L10nError.config(
+                "translator.baseURL \(config.baseURL) is not on this machine. To send strings to it, set translator.allowRemote: true and export L10N_AGENT_ALLOW_REMOTE=1.")
         }
         let requested = modelOverride ?? config.model
         switch config.provider {
@@ -208,7 +210,8 @@ public enum ChatModelFactory {
             if let requested {
                 if let match = installed.first(where: { $0.name == requested || $0.name == requested + ":latest" }) {
                     if match.isRemote, !remoteAllowed {
-                        throw L10nError.config("Ollama model \(match.name) runs in the cloud. Choose a local model, or set translator.allowRemote: true and export L10N_AGENT_ALLOW_REMOTE=1.")
+                        throw L10nError.config(
+                            "Ollama model \(match.name) runs in the cloud. Choose a local model, or set translator.allowRemote: true and export L10N_AGENT_ALLOW_REMOTE=1.")
                     }
                     model = match.name
                 } else {
@@ -237,9 +240,13 @@ public enum ChatModelFactory {
         }
     }
 
-    static func makeApple(_ config: TranslatorConfig, modelOverride: String?, availability: AppleFoundationAvailability = AppleFoundationChatModel.currentAvailability()) throws -> ChatModel {
+    static func makeApple(_ config: TranslatorConfig, modelOverride: String?, availability: AppleFoundationAvailability = AppleFoundationChatModel.currentAvailability()) throws
+        -> ChatModel
+    {
         if let requested = modelOverride ?? config.model, requested != AppleFoundationChatModel.modelName {
-            throw L10nError.config("provider apple has a single on-device model (\(AppleFoundationChatModel.modelName)); remove translator.model / --model \(requested), or choose provider ollama or openai.")
+            throw L10nError.config(
+                "provider apple has a single on-device model (\(AppleFoundationChatModel.modelName)); remove translator.model / --model \(requested), or choose provider ollama or openai."
+            )
         }
         return try AppleFoundationChatModel(temperature: config.temperature, availability: availability)
     }

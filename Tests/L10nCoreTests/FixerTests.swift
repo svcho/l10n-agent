@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 @Suite("Fixer")
@@ -112,10 +113,11 @@ struct FixerTests {
         let project = try Project.discover(root: root)
         let plan = try Fixer(project: project).plan()
         #expect(plan.codeStyle == "literal")
-        #expect(plan.items.map(\.replacement) == [
-            #"String(localized: "profile.hello.label", defaultValue: "Hello \(user.name)", table: "Settings", comment: "Label in ProfileView.update(user:). %@ is user.name.")"#,
-            #"String(localized: "profile.savedDraft.label", defaultValue: "Saved \"draft\"\n", table: "Settings", comment: "Label in ProfileView.update(user:).")"#,
-        ])
+        #expect(
+            plan.items.map(\.replacement) == [
+                #"String(localized: "profile.hello.label", defaultValue: "Hello \(user.name)", table: "Settings", comment: "Label in ProfileView.update(user:). %@ is user.name.")"#,
+                #"String(localized: "profile.savedDraft.label", defaultValue: "Saved \"draft\"\n", table: "Settings", comment: "Label in ProfileView.update(user:).")"#,
+            ])
         _ = try Fixer(project: project).apply(plan, includeReview: true)
         let catalog = try StringCatalog.load(root.appendingPathComponent("App/Settings.xcstrings"))
         #expect(catalog.entry("profile.savedDraft.label")?.localization("en")?.stringUnit?.value == "Saved \"draft\"\n")
@@ -123,7 +125,7 @@ struct FixerTests {
 
     @Test func createsCatalogWhenMissing() throws {
         let root = try TestSupport.makeProject([
-            "App/View.swift": "import UIKit\nfunc f() { label.text = \"Welcome aboard\" }\n",
+            "App/View.swift": "import UIKit\nfunc f() { label.text = \"Welcome aboard\" }\n"
         ])
         let project = try Project.discover(root: root)
         let result = try Fixer(project: project).apply(try Fixer(project: project).plan())
@@ -145,12 +147,17 @@ struct FixerTests {
 
         let generated = root.appendingPathComponent("Generated")
         try FileManager.default.createDirectory(at: generated, withIntermediateDirectories: true)
-        let (genStatus, genOutput) = TestSupport.shell(["xcrun", "xcstringstool", "generate-symbols", root.appendingPathComponent("SampleApp/Localizable.xcstrings").path, "-o", generated.path, "-l", "swift"])
+        let (genStatus, genOutput) = TestSupport.shell([
+            "xcrun", "xcstringstool", "generate-symbols", root.appendingPathComponent("SampleApp/Localizable.xcstrings").path, "-o", generated.path, "-l", "swift",
+        ])
         #expect(genStatus == 0, "\(genOutput)")
 
         let sources = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("SampleApp").path)
             .filter { $0.hasSuffix(".swift") }.map { root.appendingPathComponent("SampleApp/\($0)").path }
-        let (status, output) = TestSupport.shell(["xcrun", "--sdk", "iphonesimulator", "swiftc", "-typecheck", "-target", "arm64-apple-ios17.0-simulator", "-module-name", "SampleApp"] + sources + [generated.appendingPathComponent("GeneratedStringSymbols_Localizable.swift").path])
+        let (status, output) = TestSupport.shell(
+            ["xcrun", "--sdk", "iphonesimulator", "swiftc", "-typecheck", "-target", "arm64-apple-ios17.0-simulator", "-module-name", "SampleApp"] + sources + [
+                generated.appendingPathComponent("GeneratedStringSymbols_Localizable.swift").path
+            ])
         #expect(status == 0, "\(output)")
     }
 }

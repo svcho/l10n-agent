@@ -84,7 +84,10 @@ public struct KeyPolicy: Codable, Sendable, Equatable {
     /// them are never reported as unused (L10N106).
     public var dynamicPrefixes: [String]
 
-    public init(style: KeyStyle = .dottedCamel, minDepth: Int = 2, maxDepth: Int = 4, scopes: [String] = [], forbiddenPrefixes: [String] = ["tmp.", "debug.", "test."], dynamicPrefixes: [String] = []) {
+    public init(
+        style: KeyStyle = .dottedCamel, minDepth: Int = 2, maxDepth: Int = 4, scopes: [String] = [], forbiddenPrefixes: [String] = ["tmp.", "debug.", "test."],
+        dynamicPrefixes: [String] = []
+    ) {
         self.style = style
         self.minDepth = minDepth
         self.maxDepth = maxDepth
@@ -195,7 +198,10 @@ public struct TranslatorConfig: Codable, Sendable, Equatable {
     /// `{ de: "Use informal du. Say Konto, never Account." }`. Prompt only; lint does not check it.
     public var instructions: [String: String]
 
-    public init(provider: Provider = .ollama, baseURL: String? = nil, model: String? = nil, batchSize: Int? = nil, maxRetries: Int = 2, timeoutSeconds: Double = 600, temperature: Double = 0.2, allowRemote: Bool = false, instructions: [String: String] = [:]) {
+    public init(
+        provider: Provider = .ollama, baseURL: String? = nil, model: String? = nil, batchSize: Int? = nil, maxRetries: Int = 2, timeoutSeconds: Double = 600,
+        temperature: Double = 0.2, allowRemote: Bool = false, instructions: [String: String] = [:]
+    ) {
         self.provider = provider
         switch provider {
         case .ollama: self.baseURL = baseURL ?? "http://localhost:11434"

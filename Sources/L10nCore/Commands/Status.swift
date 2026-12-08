@@ -60,7 +60,8 @@ public enum StatusCommand {
                 for locale in locales {
                     perLocale[locale]!.total += 1
                     guard TranslationEngine.isComplete(entry.localization(locale), source: sourceNode, locale: locale, overrides: project.config.pluralCategories),
-                          let leaves = entry.localization(locale)?.leaves else {
+                        let leaves = entry.localization(locale)?.leaves
+                    else {
                         perLocale[locale]!.missing += 1
                         continue
                     }
@@ -74,7 +75,10 @@ public enum StatusCommand {
                     }
                 }
             }
-            result.append(CatalogStatus(catalog: path, sourceLanguage: catalog.sourceLanguage, keys: keyCount, manualKeys: manual, withoutText: withoutText, doNotTranslate: doNotTranslate, locales: locales.compactMap { perLocale[$0] }))
+            result.append(
+                CatalogStatus(
+                    catalog: path, sourceLanguage: catalog.sourceLanguage, keys: keyCount, manualKeys: manual, withoutText: withoutText, doNotTranslate: doNotTranslate,
+                    locales: locales.compactMap { perLocale[$0] }))
         }
         return StatusReport(sourceLanguage: project.sourceLanguage, targetLocales: locales, codeStyle: project.usesSymbols ? "symbols" : "literal", catalogs: result)
     }
@@ -84,7 +88,8 @@ public enum StatusCommand {
     public static func below(_ report: StatusReport, percent: Int, approvedOnly: Bool = false) -> [String] {
         report.catalogs.flatMap { catalog in
             catalog.locales.compactMap { locale -> String? in
-                let value = approvedOnly
+                let value =
+                    approvedOnly
                     ? (locale.total == 0 ? 100 : Int((Double(locale.approved) / Double(locale.total) * 100).rounded(.down)))
                     : locale.percentComplete
                 return value < percent ? "\(catalog.catalog) \(locale.locale) \(value)%" : nil
@@ -93,7 +98,10 @@ public enum StatusCommand {
     }
 
     public static func text(_ report: StatusReport) -> String {
-        var lines = ["Source language: \(report.sourceLanguage)", "Target locales: \(report.targetLocales.isEmpty ? "(none)" : report.targetLocales.joined(separator: ", "))", "Code style: \(report.codeStyle)"]
+        var lines = [
+            "Source language: \(report.sourceLanguage)", "Target locales: \(report.targetLocales.isEmpty ? "(none)" : report.targetLocales.joined(separator: ", "))",
+            "Code style: \(report.codeStyle)",
+        ]
         if report.catalogs.isEmpty {
             lines.append("No String Catalogs (.xcstrings) found.")
         }
@@ -106,7 +114,9 @@ public enum StatusCommand {
             lines.append("\(catalog.catalog)  (\(catalog.keys) keys, \(catalog.manualKeys) manual\(note))")
             for locale in catalog.locales {
                 let name = locale.locale.padding(toLength: 8, withPad: " ", startingAt: 0)
-                lines.append("  \(name) \(String(locale.percentComplete).leftPad(3))%  approved \(locale.approved), needs review \(locale.needsReview), missing \(locale.missing), stale \(locale.stale)")
+                lines.append(
+                    "  \(name) \(String(locale.percentComplete).leftPad(3))%  approved \(locale.approved), needs review \(locale.needsReview), missing \(locale.missing), stale \(locale.stale)"
+                )
             }
         }
         return lines.joined(separator: "\n")

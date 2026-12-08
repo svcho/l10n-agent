@@ -1,6 +1,6 @@
 import Foundation
-@_spi(Compiler) import SwiftParser
 import SwiftOperators
+@_spi(Compiler) import SwiftParser
 import SwiftSyntax
 
 /// Finds strings that reach the UI in Swift source, using syntax only (no type checking).
@@ -43,7 +43,7 @@ public struct SwiftScanner {
     /// Bytes between the quotes of `"plain"` (no pounds, no interpolation, one line).
     static func contentRange(of literal: StringLiteralExprSyntax) -> ByteRange? {
         guard literal.openingPounds == nil, literal.openingQuote.tokenKind == .stringQuote, literal.segments.count == 1,
-              case .stringSegment(let segment)? = literal.segments.first
+            case .stringSegment(let segment)? = literal.segments.first
         else { return nil }
         return ByteRange(start: segment.positionAfterSkippingLeadingTrivia.utf8Offset, end: segment.endPositionBeforeTrailingTrivia.utf8Offset)
     }
@@ -142,7 +142,8 @@ private final class ScanVisitor: SyntaxVisitor {
         var concatenationRoot: ExprSyntax?
         while let parent = expression.parent {
             if let tuple = parent.as(LabeledExprSyntax.self), let list = tuple.parent?.as(LabeledExprListSyntax.self),
-               let tupleExpr = list.parent?.as(TupleExprSyntax.self), list.count == 1, tuple.label == nil {
+                let tupleExpr = list.parent?.as(TupleExprSyntax.self), list.count == 1, tuple.label == nil
+            {
                 expression = ExprSyntax(tupleExpr)
                 continue
             }
@@ -180,12 +181,13 @@ private final class ScanVisitor: SyntaxVisitor {
         if letters == 0 {
             // Xcode still extracts letterless literals passed to localizing APIs as keys.
             if context.kind == .localizedText, !segments.isEmpty, expression.id == ExprSyntax(literal).id {
-                sites.append(makeSite(
-                    node: Syntax(literal), replaceNode: Syntax(literal), kind: .nonText, context: context.replacement,
-                    api: context.api, role: context.role, segments: segments,
-                    key: Self.xcodeKey(for: segments, typeHints: typeHints), table: context.table,
-                    hasDefaultValue: context.hasDefaultValue, unfixableReason: nil, codeComment: nil, typeHints: typeHints
-                ))
+                sites.append(
+                    makeSite(
+                        node: Syntax(literal), replaceNode: Syntax(literal), kind: .nonText, context: context.replacement,
+                        api: context.api, role: context.role, segments: segments,
+                        key: Self.xcodeKey(for: segments, typeHints: typeHints), table: context.table,
+                        hasDefaultValue: context.hasDefaultValue, unfixableReason: nil, codeComment: nil, typeHints: typeHints
+                    ))
             }
             return
         }
@@ -196,7 +198,8 @@ private final class ScanVisitor: SyntaxVisitor {
         if kind == .localizedText {
             key = Self.xcodeKey(for: segments, typeHints: typeHints)
             if !literal.segments.contains(where: { if case .expressionSegment = $0 { return true } else { return false } }),
-               let key, KeyPolicy.looksSemantic(key) {
+                let key, KeyPolicy.looksSemantic(key)
+            {
                 kind = .localizedKey
             }
         }
@@ -219,23 +222,24 @@ private final class ScanVisitor: SyntaxVisitor {
         } else if !hasInterpolation, FormatSpecifier.hasArguments(staticText) {
             unfixable = "the text contains printf-style specifiers; rewrite with interpolation manually"
         }
-        sites.append(makeSite(
-            node: Syntax(literal),
-            replaceNode: replaceNode,
-            kind: kind,
-            context: context.replacement,
-            api: context.api,
-            role: context.role,
-            segments: segments,
-            key: key,
-            table: context.table,
-            hasDefaultValue: context.hasDefaultValue,
-            unfixableReason: unfixable,
-            codeComment: context.codeComment,
-            heuristic: context.heuristic,
-            typeHints: typeHints,
-            literalContentRange: SwiftScanner.contentRange(of: literal)
-        ))
+        sites.append(
+            makeSite(
+                node: Syntax(literal),
+                replaceNode: replaceNode,
+                kind: kind,
+                context: context.replacement,
+                api: context.api,
+                role: context.role,
+                segments: segments,
+                key: key,
+                table: context.table,
+                hasDefaultValue: context.hasDefaultValue,
+                unfixableReason: unfixable,
+                codeComment: context.codeComment,
+                heuristic: context.heuristic,
+                typeHints: typeHints,
+                literalContentRange: SwiftScanner.contentRange(of: literal)
+            ))
     }
 
     private func reportConcatenation(root: ExprSyntax, context: Classification) {
@@ -265,30 +269,32 @@ private final class ScanVisitor: SyntaxVisitor {
         } else if context.table != nil {
             unfixable = "the concatenation uses a named table; rewrite manually"
         }
-        sites.append(makeSite(
-            node: Syntax(root),
-            replaceNode: Syntax(root),
-            kind: .concatenation,
-            context: .string,
-            api: context.api,
-            role: context.role,
-            segments: Self.mergeTextSegments(segments),
-            key: nil,
-            table: nil,
-            hasDefaultValue: false,
-            unfixableReason: unfixable,
-            codeComment: nil,
-            heuristic: context.heuristic,
-            typeHints: operands.flatMap { operand -> [String?] in
-                if let literal = operand.as(StringLiteralExprSyntax.self) { return typeHints(for: literal) }
-                return [declaredType(of: operand)]
-            }
-        ))
+        sites.append(
+            makeSite(
+                node: Syntax(root),
+                replaceNode: Syntax(root),
+                kind: .concatenation,
+                context: .string,
+                api: context.api,
+                role: context.role,
+                segments: Self.mergeTextSegments(segments),
+                key: nil,
+                table: nil,
+                hasDefaultValue: false,
+                unfixableReason: unfixable,
+                codeComment: nil,
+                heuristic: context.heuristic,
+                typeHints: operands.flatMap { operand -> [String?] in
+                    if let literal = operand.as(StringLiteralExprSyntax.self) { return typeHints(for: literal) }
+                    return [declaredType(of: operand)]
+                }
+            ))
     }
 
     private func flattenConcatenation(_ expression: ExprSyntax, into operands: inout [ExprSyntax]) {
         if let infix = expression.as(InfixOperatorExprSyntax.self),
-           infix.operator.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" {
+            infix.operator.as(BinaryOperatorExprSyntax.self)?.operator.text == "+"
+        {
             flattenConcatenation(infix.leftOperand, into: &operands)
             flattenConcatenation(infix.rightOperand, into: &operands)
         } else {
@@ -351,12 +357,14 @@ private final class ScanVisitor: SyntaxVisitor {
         guard let parent = expression.parent else { return nil }
 
         if let argument = parent.as(LabeledExprSyntax.self),
-           let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self) {
+            let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self)
+        {
             return classifyArgument(argument, in: call)
         }
 
         if let infix = parent.as(InfixOperatorExprSyntax.self), infix.operator.is(AssignmentExprSyntax.self),
-           infix.rightOperand.id == expression.id {
+            infix.rightOperand.id == expression.id
+        {
             let name: String?
             if let member = infix.leftOperand.as(MemberAccessExprSyntax.self) {
                 name = member.declName.baseName.text
@@ -374,16 +382,19 @@ private final class ScanVisitor: SyntaxVisitor {
 
         // `NSError(userInfo: [NSLocalizedDescriptionKey: "…"])`: these values are shown to users.
         if let element = parent.as(DictionaryElementSyntax.self), element.value.id == expression.id,
-           let keyName = Self.referenceName(element.key), APITables.errorUserInfoKeys.contains(keyName) {
+            let keyName = Self.referenceName(element.key), APITables.errorUserInfoKeys.contains(keyName)
+        {
             // Whether the error is ever shown cannot be seen from syntax (many are only logged).
-            var classification = Classification(kind: .unlocalized, replacement: .string, api: "userInfo[\(keyName)]", role: keyName == "NSLocalizedRecoverySuggestionErrorKey" ? "hint" : "message")
+            var classification = Classification(
+                kind: .unlocalized, replacement: .string, api: "userInfo[\(keyName)]", role: keyName == "NSLocalizedRecoverySuggestionErrorKey" ? "hint" : "message")
             classification.heuristic = true
             return classification
         }
 
         if let initializer = parent.as(InitializerClauseSyntax.self),
-           let binding = initializer.parent?.as(PatternBindingSyntax.self),
-           let identifier = binding.pattern.as(IdentifierPatternSyntax.self) {
+            let binding = initializer.parent?.as(PatternBindingSyntax.self),
+            let identifier = binding.pattern.as(IdentifierPatternSyntax.self)
+        {
             return classifyNamedValue(identifier.identifier.text, type: binding.typeAnnotation?.type)
         }
 
@@ -446,8 +457,9 @@ private final class ScanVisitor: SyntaxVisitor {
                 guard sawReturnPosition else { return nil }
                 return (function.name.text, function.signature.returnClause?.type)
             } else if parent.is(ClosureExprSyntax.self) || parent.is(FunctionCallExprSyntax.self)
-                        || parent.is(InfixOperatorExprSyntax.self) || parent.is(ArrayExprSyntax.self)
-                        || parent.is(DictionaryExprSyntax.self) || parent.is(SubscriptCallExprSyntax.self) {
+                || parent.is(InfixOperatorExprSyntax.self) || parent.is(ArrayExprSyntax.self)
+                || parent.is(DictionaryExprSyntax.self) || parent.is(SubscriptCallExprSyntax.self)
+            {
                 return nil
             }
             node = parent
@@ -493,19 +505,22 @@ private final class ScanVisitor: SyntaxVisitor {
         switch callee {
         case "String" where label == "localized":
             let hasDefault = arguments.contains { $0.label?.text == "defaultValue" }
-            return Classification(kind: .localizedText, replacement: .stringLocalizedCall, api: "String(localized:)", role: "text", table: table, hasDefaultValue: hasDefault, replaceWholeCall: call)
+            return Classification(
+                kind: .localizedText, replacement: .stringLocalizedCall, api: "String(localized:)", role: "text", table: table, hasDefaultValue: hasDefault, replaceWholeCall: call)
         case "String" where label == "format" && isFirst:
             return Classification(kind: .formatString, replacement: .string, api: "String(format:)", role: "text")
         case "AttributedString" where label == "localized":
             return Classification(kind: .localizedText, replacement: .swiftUIKey, api: "AttributedString(localized:)", role: "text", table: table)
         case "LocalizedStringResource" where label == "_" && isFirst:
             let hasDefault = arguments.contains { $0.label?.text == "defaultValue" }
-            return Classification(kind: .localizedText, replacement: .resourceCall, api: "LocalizedStringResource", role: "text", table: table, hasDefaultValue: hasDefault, replaceWholeCall: call)
+            return Classification(
+                kind: .localizedText, replacement: .resourceCall, api: "LocalizedStringResource", role: "text", table: table, hasDefaultValue: hasDefault, replaceWholeCall: call)
         case "LocalizedStringKey" where isFirst:
             return Classification(kind: .localizedText, replacement: .swiftUIKey, api: "LocalizedStringKey", role: "text")
         case "NSLocalizedString" where isFirst:
             let hasDefault = arguments.contains { $0.label?.text == "value" }
-            return Classification(kind: .localizedText, replacement: .nsLocalizedCall, api: "NSLocalizedString", role: "text", table: table, hasDefaultValue: hasDefault, replaceWholeCall: call)
+            return Classification(
+                kind: .localizedText, replacement: .nsLocalizedCall, api: "NSLocalizedString", role: "text", table: table, hasDefaultValue: hasDefault, replaceWholeCall: call)
         case "String", "AttributedString", "LocalizedStringResource", "LocalizedStringKey", "NSLocalizedString":
             if callee == "AttributedString", label == "_", isFirst {
                 break
@@ -539,7 +554,8 @@ private final class ScanVisitor: SyntaxVisitor {
                 return Classification(kind: .localizedText, replacement: .resourceValue, api: api, role: roleForName(label == "_" ? callee : label), table: table)
             }
             var classification = Classification(kind: .localizedText, replacement: .swiftUIKey, api: api, role: roleForName(label == "_" ? callee : label), table: table)
-            classification.unfixable = "\(api) takes a LocalizedStringKey, which cannot hold a generated symbol or String; pass a catalog key or change the parameter to LocalizedStringResource"
+            classification.unfixable =
+                "\(api) takes a LocalizedStringKey, which cannot hold a generated symbol or String; pass a catalog key or change the parameter to LocalizedStringResource"
             return classification
         }
         if let custom = userFacing.functions.first(where: { $0.name == callee }), custom.labels.contains(label) {
@@ -617,7 +633,8 @@ private final class ScanVisitor: SyntaxVisitor {
                 return "init(\(initializer.signature.parameterClause.parameters.map { "\($0.firstName.text):" }.joined()))"
             }
             if let binding = candidate.as(PatternBindingSyntax.self), binding.parent?.parent?.parent?.is(MemberBlockItemSyntax.self) == true,
-               let identifier = binding.pattern.as(IdentifierPatternSyntax.self) {
+                let identifier = binding.pattern.as(IdentifierPatternSyntax.self)
+            {
                 return identifier.identifier.text
             }
             if candidate.is(MemberBlockSyntax.self) || candidate.is(SourceFileSyntax.self) { return nil }
@@ -696,19 +713,23 @@ private final class ScanVisitor: SyntaxVisitor {
                     if let found { return found }
                 }
                 if let ifExpression = parent.as(IfExprSyntax.self), current.id == ifExpression.body.id,
-                   let match = conditionBinding(ifExpression.conditions) {
+                    let match = conditionBinding(ifExpression.conditions)
+                {
                     return match
                 }
                 if let whileStatement = parent.as(WhileStmtSyntax.self), current.id == whileStatement.body.id,
-                   let match = conditionBinding(whileStatement.conditions) {
+                    let match = conditionBinding(whileStatement.conditions)
+                {
                     return match
                 }
                 if let forStatement = parent.as(ForStmtSyntax.self), current.id == forStatement.body.id,
-                   let match = binding(in: forStatement.pattern, type: forStatement.typeAnnotation?.type) {
+                    let match = binding(in: forStatement.pattern, type: forStatement.typeAnnotation?.type)
+                {
                     return match
                 }
                 if let switchCase = parent.as(SwitchCaseSyntax.self), case .case(let label) = switchCase.label,
-                   Self.binds(Syntax(label), name: name) {
+                    Self.binds(Syntax(label), name: name)
+                {
                     return nil
                 }
                 if let catchClause = parent.as(CatchClauseSyntax.self), current.id == catchClause.body.id {

@@ -45,9 +45,10 @@ public struct ProjectIndex: Sendable, Equatable {
         var references: [String: (total: Int, logging: Int)] = [:]
         var parameters: [String: [String: String]] = [:]
         for (path, source) in sources { index.add(source: source, path: path, references: &references, parameters: &parameters) }
-        index.logOnlyNames = Set(references.compactMap { name, counts in
-            counts.total > 0 && counts.total == counts.logging ? name : nil
-        })
+        index.logOnlyNames = Set(
+            references.compactMap { name, counts in
+                counts.total > 0 && counts.total == counts.logging ? name : nil
+            })
         // Keep a parameter only when every declaration with that name and label is localized
         // (`A.show(title: LocalizedStringKey)` next to `B.show(title: String)` stays plain text).
         index.localizedParameters = parameters.compactMapValues { labels in
@@ -118,7 +119,8 @@ public struct ProjectIndex: Sendable, Equatable {
             return loggingFunctions.contains(reference.baseName.text)
         }
         if let member = call.calledExpression.as(MemberAccessExprSyntax.self), let base = member.base,
-           loggingMethods.contains(member.declName.baseName.text) {
+            loggingMethods.contains(member.declName.baseName.text)
+        {
             return looksLikeLogger(base)
         }
         return false
@@ -182,7 +184,7 @@ private final class IndexVisitor: SyntaxVisitor {
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
         for member in node.memberBlock.members {
             guard let variable = member.decl.as(VariableDeclSyntax.self),
-                  !variable.modifiers.contains(where: { $0.name.text == "static" })
+                !variable.modifiers.contains(where: { $0.name.text == "static" })
             else { continue }
             for binding in variable.bindings where binding.accessorBlock == nil {
                 guard let identifier = binding.pattern.as(IdentifierPatternSyntax.self), let annotation = binding.typeAnnotation else { continue }
@@ -244,7 +246,8 @@ private final class IndexVisitor: SyntaxVisitor {
                 return false
             }
             if let argument = parent.as(LabeledExprSyntax.self),
-               let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), ProjectIndex.isLoggingCall(call) {
+                let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), ProjectIndex.isLoggingCall(call)
+            {
                 return true
             }
             current = parent

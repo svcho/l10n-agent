@@ -96,9 +96,11 @@ extension JSONValue {
     public init(foundation value: Any) {
         switch value {
         case let dictionary as [String: Any]:
-            self = .object(JSONObject(dictionary.keys.sorted().map {
-                JSONObject.Member(key: $0, value: JSONValue(foundation: dictionary[$0]!))
-            }))
+            self = .object(
+                JSONObject(
+                    dictionary.keys.sorted().map {
+                        JSONObject.Member(key: $0, value: JSONValue(foundation: dictionary[$0]!))
+                    }))
         case let array as [Any]:
             self = .array(array.map(JSONValue.init(foundation:)))
         case let string as String:

@@ -78,11 +78,8 @@ public struct Linter {
     var scanner: SwiftScanner { SwiftScanner(userFacing: project.config.userFacing, index: index) }
 
     func severity(_ rule: RuleInfo) -> Severity {
-        project.config.rules[rule.id] ?? project.config.rules[rule.name] ?? (
-            rule.id == Rules.textAsKey.id && !project.config.semanticKeys ? .off :
-            rule.id == Rules.keyStyle.id && !project.config.semanticKeys ? .off :
-            rule.defaultSeverity
-        )
+        project.config.rules[rule.id] ?? project.config.rules[rule.name]
+            ?? (rule.id == Rules.textAsKey.id && !project.config.semanticKeys ? .off : rule.id == Rules.keyStyle.id && !project.config.semanticKeys ? .off : rule.defaultSeverity)
     }
 
     func enabled(_ rule: RuleInfo, _ options: LintOptions) -> Bool {
@@ -100,7 +97,8 @@ public struct Linter {
                 catalogs.append(try StringCatalog.load(url))
             } catch let error as L10nError {
                 if enabled(Rules.catalogParse, options) {
-                    diagnostics.append(Diagnostic(rule: Rules.catalogParse, severity: severity(Rules.catalogParse), message: error.description, file: project.relativePath(url), line: 1))
+                    diagnostics.append(
+                        Diagnostic(rule: Rules.catalogParse, severity: severity(Rules.catalogParse), message: error.description, file: project.relativePath(url), line: 1))
                 }
             }
         }
@@ -215,7 +213,10 @@ public struct Linter {
         var result: [Diagnostic] = []
         func add(_ rule: RuleInfo, _ message: String, fixable: Bool) {
             guard enabled(rule, options) else { return }
-            result.append(Diagnostic(rule: rule, severity: severity(rule), message: message, file: site.file, line: site.line, column: site.column, key: site.key, fixable: fixable, identity: site.displayText))
+            result.append(
+                Diagnostic(
+                    rule: rule, severity: severity(rule), message: message, file: site.file, line: site.line, column: site.column, key: site.key, fixable: fixable,
+                    identity: site.displayText))
         }
         let quoted = "\"\(Self.abbreviate(site.displayText))\""
 
@@ -241,7 +242,9 @@ public struct Linter {
             if let key = site.key {
                 let table = site.table ?? "Localizable"
                 if !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
-                    add(Rules.nonTextLiteral, "\(quoted) has no text to translate but \(site.api) extracts it as a key; mark it Don't translate (fix) or use Text(verbatim:)", fixable: true)
+                    add(
+                        Rules.nonTextLiteral, "\(quoted) has no text to translate but \(site.api) extracts it as a key; mark it Don't translate (fix) or use Text(verbatim:)",
+                        fixable: true)
                 }
             }
         case .localizedText:
@@ -268,8 +271,8 @@ public struct Linter {
     static func pluralHint(_ segments: [LiteralSegment]) -> String? {
         for (index, segment) in segments.enumerated() {
             guard case .expression(let expression) = segment,
-                  PlaceholderGuess.guess(expression).specifier == "%lld",
-                  index + 1 < segments.count, case .text(let next) = segments[index + 1]
+                PlaceholderGuess.guess(expression).specifier == "%lld",
+                index + 1 < segments.count, case .text(let next) = segments[index + 1]
             else { continue }
             let word = next.drop(while: { $0 == " " }).prefix(while: \.isLetter)
             if next.first == " ", word.count > 2, word.hasSuffix("s") {
@@ -298,7 +301,10 @@ public struct Linter {
             let source = catalog.sourceLanguage
             func add(_ rule: RuleInfo, _ message: String, key: String?, locales: [String]? = nil, fixable: Bool = false) {
                 guard enabled(rule, options) else { return }
-                diagnostics.append(Diagnostic(rule: rule, severity: severity(rule), message: message, file: file, line: key.flatMap { lines[$0] } ?? 1, column: key == nil ? nil : 5, key: key, locales: locales, fixable: fixable, identity: locales?.joined(separator: ",") ?? ""))
+                diagnostics.append(
+                    Diagnostic(
+                        rule: rule, severity: severity(rule), message: message, file: file, line: key.flatMap { lines[$0] } ?? 1, column: key == nil ? nil : 5, key: key,
+                        locales: locales, fixable: fixable, identity: locales?.joined(separator: ",") ?? ""))
             }
 
             if source != projectSource {
@@ -316,7 +322,10 @@ public struct Linter {
                     continue
                 }
                 if entry.isManual, checksReferences, !isReferenced(key, in: references) {
-                    add(Rules.unusedKey, "Key \"\(key)\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime", key: key)
+                    add(
+                        Rules.unusedKey,
+                        "Key \"\(key)\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime",
+                        key: key)
                 }
                 if entry.isManual, project.config.semanticKeys {
                     let violations = project.config.keys.violations(for: key)
@@ -332,7 +341,9 @@ public struct Linter {
                     add(Rules.missingComment, "Key \"\(key)\" has no comment for translators", key: key)
                 }
                 if sourceNode.variations.isEmpty, sourceNode.substitutions.isEmpty, let hint = Self.catalogPluralHint(sourceNode.stringUnit?.value ?? key) {
-                    add(Rules.catalogPluralCandidate, "Key \"\(key)\" counts something (\"\(hint)\"); add a plural variation (Vary by Plural) instead of one text for every count", key: key)
+                    add(
+                        Rules.catalogPluralCandidate, "Key \"\(key)\" counts something (\"\(hint)\"); add a plural variation (Vary by Plural) instead of one text for every count",
+                        key: key)
                 }
 
                 let currentFingerprint = FingerprintStore.sourceFingerprint(sourceNode)
@@ -355,14 +366,18 @@ public struct Linter {
                         review.append(locale)
                     }
                     if !populatedLeaves.isEmpty,
-                       let recorded = fingerprints.fingerprint(catalog: file, key: key, locale: locale),
-                       recorded != currentFingerprint {
+                        let recorded = fingerprints.fingerprint(catalog: file, key: key, locale: locale),
+                        recorded != currentFingerprint
+                    {
                         stale.append(locale)
                     }
                     for (name, substitution) in target.substitutions.sorted(by: { $0.key < $1.key }) {
                         guard let expected = sourceNode.substitutions[name] else { continue }
                         if substitution.argNum != expected.argNum || substitution.formatSpecifier != expected.formatSpecifier {
-                            add(Rules.formatMismatch, "Translation \(locale) of \"\(key)\": substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))", key: key, locales: [locale])
+                            add(
+                                Rules.formatMismatch,
+                                "Translation \(locale) of \"\(key)\": substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))",
+                                key: key, locales: [locale])
                         }
                     }
                     for leaf in populatedLeaves {
@@ -384,7 +399,7 @@ public struct Linter {
                         // Every populated variation whose source uses the term must use the required translation.
                         let violating = populatedLeaves.filter { leaf in
                             guard let match = FormatParity.sourceLeaf(for: leaf.path, in: sourceNode),
-                                  match.leaf.value.range(of: term, options: .caseInsensitive) != nil
+                                match.leaf.value.range(of: term, options: .caseInsensitive) != nil
                             else { return false }
                             return !required.isUsed(in: leaf.unit.value)
                         }

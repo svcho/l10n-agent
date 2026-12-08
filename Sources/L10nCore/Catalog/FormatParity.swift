@@ -116,7 +116,8 @@ public enum FormatParity {
                 return "\(token.text) has an invalid argument index \(invalid)"
             }
             guard case .argument(let index, _) = token.kind,
-                  let allowed = sourceConversions[index], let spelling = sourceSpelling[index] else { continue }
+                let allowed = sourceConversions[index], let spelling = sourceSpelling[index]
+            else { continue }
             if !allowed.contains(conversion(of: token.text)) {
                 return "argument \(index) is \(token.text) but the source uses \(spelling)"
             }

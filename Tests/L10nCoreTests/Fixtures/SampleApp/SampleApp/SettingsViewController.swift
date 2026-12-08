@@ -10,7 +10,7 @@ final class SettingsViewController: UIViewController {
         titleLabel.text = "Notifications"
         button.setTitle("Log out", for: .normal)
         titleLabel.accessibilityHint = "Shows notification options"
-        let identifier = "settings-cell" // not user-facing
+        let identifier = "settings-cell"  // not user-facing
         _ = identifier
     }
 
@@ -19,12 +19,12 @@ final class SettingsViewController: UIViewController {
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Log out", style: .destructive))
         present(alert, animated: true)
-        titleLabel.text = "Logged out" // l10n-agent:ignore
+        titleLabel.text = "Logged out"  // l10n-agent:ignore
     }
 
     #if DEBUG
-    func debugMenu() {
-        titleLabel.text = "Debug menu"
-    }
+        func debugMenu() {
+            titleLabel.text = "Debug menu"
+        }
     #endif
 }

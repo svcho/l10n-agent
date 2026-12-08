@@ -17,8 +17,8 @@ public enum PackageTarget {
         let components = file.standardizedFileURL.pathComponents
         let packageComponents = package.standardizedFileURL.pathComponents
         guard components.count > packageComponents.count + 2,
-              Array(components.prefix(packageComponents.count)) == packageComponents,
-              components[packageComponents.count] == "Sources"
+            Array(components.prefix(packageComponents.count)) == packageComponents,
+            components[packageComponents.count] == "Sources"
         else { return nil }
         return package.appendingPathComponent("Sources").appendingPathComponent(components[packageComponents.count + 1]).standardizedFileURL
     }

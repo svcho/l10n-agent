@@ -71,8 +71,8 @@ public struct LLMKeyNamer {
                 }
                 guard let group = itemGroup[index], !acceptedGroups.contains(group) else { continue }
                 guard let key = suggestion.key?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      ByteKey(key) != ByteKey(item.key),
-                      project.config.keys.violations(for: key).isEmpty
+                    ByteKey(key) != ByteKey(item.key),
+                    project.config.keys.violations(for: key).isEmpty
                 else { continue }
 
                 let members = Set(groupMembers[group] ?? [index])
@@ -92,9 +92,9 @@ public struct LLMKeyNamer {
                 let groupNeedsSymbols = members.contains { fileUsesSymbols(plan.items[$0].file) }
                 let otherPlannedManualKeys = plan.items.enumerated().compactMap { other -> ByteKey? in
                     guard !members.contains(other.offset),
-                          other.element.status != .skipped,
-                          other.element.doNotTranslate != true,
-                          other.element.catalog == item.catalog
+                        other.element.status != .skipped,
+                        other.element.doNotTranslate != true,
+                        other.element.catalog == item.catalog
                     else { return nil }
                     return ByteKey(other.element.key)
                 }
@@ -192,8 +192,8 @@ public struct LLMKeyNamer {
             text.removeSubrange(start.lowerBound..<end.upperBound)
         }
         guard let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first < last,
-              let value = try? JSONParser.parse(String(text[first...last])),
-              case .array(let list)? = value["keys"] ?? value["items"]
+            let value = try? JSONParser.parse(String(text[first...last])),
+            case .array(let list)? = value["keys"] ?? value["items"]
         else { return [:] }
         var result: [String: Suggestion] = [:]
         var conflicting: Set<String> = []

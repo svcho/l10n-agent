@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 @Suite("LLMKeyNamer")
@@ -34,12 +35,12 @@ struct LLMKeyNamerTests {
         let model = ScriptedChatModel(name: "stub") { _, user in
             await calls.append(user)
             return """
-            {"keys":[
-                {"id":"\(ready.id)","key":"content.saveAction.label","comment":"Save action label."},
-                {"id":"\(doNotTranslate.id)","key":"content.shouldNotRename","comment":"Should be ignored."},
-                {"id":"\(skipped.id)","key":"content.skippedShouldNotRename","comment":"Should be ignored."}
-            ]}
-            """
+                {"keys":[
+                    {"id":"\(ready.id)","key":"content.saveAction.label","comment":"Save action label."},
+                    {"id":"\(doNotTranslate.id)","key":"content.shouldNotRename","comment":"Should be ignored."},
+                    {"id":"\(skipped.id)","key":"content.skippedShouldNotRename","comment":"Should be ignored."}
+                ]}
+                """
         }
 
         let improved = try await LLMKeyNamer(project: project, model: model).improve(plan)
@@ -75,7 +76,7 @@ struct LLMKeyNamerTests {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: symbols\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
-                "settings.dark_mode": TestSupport.manual("Dark Mode"),
+                "settings.dark_mode": TestSupport.manual("Dark Mode")
             ]),
             "App/SettingsView.swift": """
             import SwiftUI
@@ -146,7 +147,7 @@ struct LLMKeyNamerTests {
             }
             """,
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
-                "home_title": TestSupport.manual("Home"),
+                "home_title": TestSupport.manual("Home")
             ]),
             "App/Settings.xcstrings": TestSupport.catalogJSON([:]),
             "App/AppView.swift": """
@@ -310,7 +311,7 @@ struct LLMKeyNamerTests {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: symbols\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
-                "settings.exportArchive.button": TestSupport.manual("Export archive"),
+                "settings.exportArchive.button": TestSupport.manual("Export archive")
             ]),
             "App/SettingsView.swift": """
             import SwiftUI
@@ -392,8 +393,8 @@ struct LLMKeyNamerTests {
         // Direct validator check: distinct UTF-8 bytes with the same bare symbol collide.
         let catalogRoot = try TestSupport.makeProject([
             "Localizable.xcstrings": TestSupport.catalogJSON([
-                nfcKey: TestSupport.manual("Coffee"),
-            ]),
+                nfcKey: TestSupport.manual("Coffee")
+            ])
         ])
         let catalog = try StringCatalog.load(catalogRoot.appendingPathComponent("Localizable.xcstrings"))
         #expect(SymbolNaming.manualKeySymbolIssue(for: nfcKey, in: catalog) == nil)
@@ -401,35 +402,35 @@ struct LLMKeyNamerTests {
         #expect(SymbolNaming.manualKeySymbolIssue(for: nfdKey, in: nil, additionalKeys: [ByteKey(nfcKey)]) == .collision(existingKey: nfcKey))
 
         let bothKeysCatalog = """
-        {
-          "sourceLanguage" : "en",
-          "strings" : {
-            "\(nfcKey)" : {
-              "extractionState" : "manual",
-              "localizations" : {
-                "en" : {
-                  "stringUnit" : {
-                    "state" : "translated",
-                    "value" : "Coffee"
+            {
+              "sourceLanguage" : "en",
+              "strings" : {
+                "\(nfcKey)" : {
+                  "extractionState" : "manual",
+                  "localizations" : {
+                    "en" : {
+                      "stringUnit" : {
+                        "state" : "translated",
+                        "value" : "Coffee"
+                      }
+                    }
+                  }
+                },
+                "\(nfdKey)" : {
+                  "extractionState" : "manual",
+                  "localizations" : {
+                    "en" : {
+                      "stringUnit" : {
+                        "state" : "translated",
+                        "value" : "Espresso"
+                      }
+                    }
                   }
                 }
-              }
-            },
-            "\(nfdKey)" : {
-              "extractionState" : "manual",
-              "localizations" : {
-                "en" : {
-                  "stringUnit" : {
-                    "state" : "translated",
-                    "value" : "Espresso"
-                  }
-                }
-              }
+              },
+              "version" : "1.1"
             }
-          },
-          "version" : "1.1"
-        }
-        """
+            """
 
         // With symbols enabled, reusing an existing manual NFD key when NFC also exists
         // must be rejected as a symbol collision by Fixer.prepare.

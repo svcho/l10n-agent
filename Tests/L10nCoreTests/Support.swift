@@ -1,4 +1,5 @@
 import Foundation
+
 @testable import L10nCore
 
 enum TestSupport {

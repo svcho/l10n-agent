@@ -83,9 +83,9 @@ public enum SymbolNaming {
         guard let bare = bareName(for: key) else { return .reserved }
         let ignored = ignoredKey ?? ByteKey(key)
         if let catalog,
-           let clash = catalog.entries.first(where: {
-               $0.entry.isManual && ByteKey($0.key) != ignored && bareName(for: $0.key) == bare
-           })
+            let clash = catalog.entries.first(where: {
+                $0.entry.isManual && ByteKey($0.key) != ignored && bareName(for: $0.key) == bare
+            })
         {
             return .collision(existingKey: clash.key)
         }

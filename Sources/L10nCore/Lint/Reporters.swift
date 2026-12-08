@@ -29,11 +29,15 @@ public enum Reporter {
             }
             let location = diagnostic.line.map { "\($0)" + (diagnostic.column.map { ":\($0)" } ?? "") } ?? "-"
             let fix = diagnostic.fixable ? " (fixable)" : ""
-            lines.append("  \(location.padding(toLength: 8, withPad: " ", startingAt: 0)) \(diagnostic.severity.rawValue.padding(toLength: 7, withPad: " ", startingAt: 0)) \(diagnostic.rule) \(diagnostic.message)\(fix)")
+            lines.append(
+                "  \(location.padding(toLength: 8, withPad: " ", startingAt: 0)) \(diagnostic.severity.rawValue.padding(toLength: 7, withPad: " ", startingAt: 0)) \(diagnostic.rule) \(diagnostic.message)\(fix)"
+            )
         }
         let summary = report.summary
         if !lines.isEmpty { lines.append("") }
-        lines.append("\(summary.errors) error\(summary.errors == 1 ? "" : "s"), \(summary.warnings) warning\(summary.warnings == 1 ? "" : "s"), \(summary.infos) info in \(summary.swiftFiles) Swift file\(summary.swiftFiles == 1 ? "" : "s") and \(summary.catalogs) catalog\(summary.catalogs == 1 ? "" : "s")")
+        lines.append(
+            "\(summary.errors) error\(summary.errors == 1 ? "" : "s"), \(summary.warnings) warning\(summary.warnings == 1 ? "" : "s"), \(summary.infos) info in \(summary.swiftFiles) Swift file\(summary.swiftFiles == 1 ? "" : "s") and \(summary.catalogs) catalog\(summary.catalogs == 1 ? "" : "s")"
+        )
         return lines.joined(separator: "\n")
     }
 
@@ -52,11 +56,12 @@ public enum Reporter {
 
     static func sarif(_ report: LintReport) -> String {
         let rules: [JSONValue] = Rules.all.map { rule in
-            .object(JSONObject([
-                "id": .string(rule.id),
-                "name": .string(rule.name),
-                "shortDescription": .object(JSONObject(["text": .string(rule.summary)])),
-            ]))
+            .object(
+                JSONObject([
+                    "id": .string(rule.id),
+                    "name": .string(rule.name),
+                    "shortDescription": .object(JSONObject(["text": .string(rule.summary)])),
+                ]))
         }
         let results: [JSONValue] = report.diagnostics.map { diagnostic in
             let level: String
@@ -67,30 +72,43 @@ public enum Reporter {
             }
             var region = JSONObject(["startLine": .number(String(diagnostic.line ?? 1))])
             if let column = diagnostic.column { region["startColumn"] = .number(String(column)) }
-            return .object(JSONObject([
-                "ruleId": .string(diagnostic.rule),
-                "level": .string(level),
-                "message": .object(JSONObject(["text": .string(diagnostic.message)])),
-                "locations": .array([.object(JSONObject([
-                    "physicalLocation": .object(JSONObject([
-                        "artifactLocation": .object(JSONObject(["uri": .string(diagnostic.file)])),
-                        "region": .object(region),
-                    ])),
-                ]))]),
-            ]))
+            return .object(
+                JSONObject([
+                    "ruleId": .string(diagnostic.rule),
+                    "level": .string(level),
+                    "message": .object(JSONObject(["text": .string(diagnostic.message)])),
+                    "locations": .array([
+                        .object(
+                            JSONObject([
+                                "physicalLocation": .object(
+                                    JSONObject([
+                                        "artifactLocation": .object(JSONObject(["uri": .string(diagnostic.file)])),
+                                        "region": .object(region),
+                                    ]))
+                            ]))
+                    ]),
+                ]))
         }
-        let document = JSONValue.object(JSONObject([
-            "$schema": .string("https://json.schemastore.org/sarif-2.1.0.json"),
-            "version": .string("2.1.0"),
-            "runs": .array([.object(JSONObject([
-                "tool": .object(JSONObject(["driver": .object(JSONObject([
-                    "name": .string("l10n-agent"),
-                    "informationUri": .string("https://github.com/svcho/l10n-agent"),
-                    "rules": .array(rules),
-                ]))])),
-                "results": .array(results),
-            ]))]),
-        ]))
+        let document = JSONValue.object(
+            JSONObject([
+                "$schema": .string("https://json.schemastore.org/sarif-2.1.0.json"),
+                "version": .string("2.1.0"),
+                "runs": .array([
+                    .object(
+                        JSONObject([
+                            "tool": .object(
+                                JSONObject([
+                                    "driver": .object(
+                                        JSONObject([
+                                            "name": .string("l10n-agent"),
+                                            "informationUri": .string("https://github.com/svcho/l10n-agent"),
+                                            "rules": .array(rules),
+                                        ]))
+                                ])),
+                            "results": .array(results),
+                        ]))
+                ]),
+            ]))
         return XcodeJSONWriter.string(document)
     }
 }

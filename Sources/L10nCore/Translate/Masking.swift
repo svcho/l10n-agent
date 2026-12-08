@@ -94,7 +94,10 @@ public struct MaskedText: Equatable, Sendable {
             let character = translated[index]
             if character == Self.open {
                 guard let close = translated[index...].firstIndex(of: Self.close) else { throw UnmaskError.unbalanced }
-                if !buffer.isEmpty { parts.append((false, buffer)); buffer = "" }
+                if !buffer.isEmpty {
+                    parts.append((false, buffer))
+                    buffer = ""
+                }
                 parts.append((true, String(translated[translated.index(after: index)..<close])))
                 index = translated.index(after: close)
                 continue
@@ -112,7 +115,8 @@ public struct MaskedText: Equatable, Sendable {
             guard argumentOrder == dynamicWidthOrder else { throw UnmaskError.reorderedDynamicWidth }
         }
         let contiguousInOrder = seen.isEmpty || seen == Array(1...seen.count)
-        let usePositions = dynamicWidthOrder == nil
+        let usePositions =
+            dynamicWidthOrder == nil
             ? (positional || !contiguousInOrder || argumentOrder.count != seen.count)
             : positional
 

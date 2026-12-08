@@ -10,7 +10,9 @@ public struct KeySuggester: Sendable {
     }
 
     static let typeSuffixes = ["ViewController", "ViewModel", "Controller", "View", "Screen", "Cell", "Model", "Sheet", "Page", "Row", "Store"]
-    static let stopwords: Set<String> = ["a", "an", "the", "to", "of", "for", "and", "or", "your", "you", "is", "are", "this", "that", "with", "in", "on", "at", "be", "it", "by", "from", "my", "our", "we", "i"]
+    static let stopwords: Set<String> = [
+        "a", "an", "the", "to", "of", "for", "and", "or", "your", "you", "is", "are", "this", "that", "with", "in", "on", "at", "be", "it", "by", "from", "my", "our", "we", "i",
+    ]
     static let roleSegments: [String: String] = [
         "button": "button", "title": "title", "subtitle": "subtitle", "label": "label", "toggle": "toggle",
         "picker": "picker", "link": "link", "placeholder": "placeholder", "menu": "menu", "header": "header",
@@ -30,7 +32,8 @@ public struct KeySuggester: Sendable {
     public func effectiveScope(for site: StringSite) -> String {
         let text = site.staticText.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         if !site.hasInterpolation, Self.commonWords.contains(text),
-           policy.scopes.isEmpty || policy.scopes.contains("common") {
+            policy.scopes.isEmpty || policy.scopes.contains("common")
+        {
             return "common"
         }
         return scope(for: site)
@@ -62,7 +65,8 @@ public struct KeySuggester: Sendable {
         if fallbackScope == "common" { return nil }
         // Error descriptions go where the catalog keeps its errors (`error.…`).
         if site.api.hasPrefix("userInfo["), let errorScope = Self.errorScope(catalogKeys),
-           policy.scopes.isEmpty || policy.scopes.contains(errorScope) {
+            policy.scopes.isEmpty || policy.scopes.contains(errorScope)
+        {
             return errorScope
         }
         var keys = siblings[site.enclosingType ?? ""] ?? []
@@ -118,7 +122,8 @@ public struct KeySuggester: Sendable {
         // initialized" → modelContainerInitialized) instead of stopping mid-phrase.
         // A negation in the middle is kept, so the key does not say the opposite.
         let negations: Set<String> = ["not", "no", "never", "without", "cannot", "cant", "dont", "isnt"]
-        let slugWords = meaningful.count > 3
+        let slugWords =
+            meaningful.count > 3
             ? Array(meaningful.prefix(2)) + meaningful.dropFirst(2).dropLast().filter { negations.contains($0.lowercased()) }.prefix(1) + [meaningful.last!]
             : meaningful
         var slug = format(words: slugWords)

@@ -74,7 +74,13 @@ public enum MigrateCommand {
             var failure: String?
             for file in group.files {
                 do {
-                    parsed.append((file, try file.kind == .strings ? StringsFile.parse(Data(contentsOf: file.url), titleWords: titleWords + [LanguageNames.displayName(file.locale)]) : StringsDictFile.parse(Data(contentsOf: file.url))))
+                    parsed.append(
+                        (
+                            file,
+                            try file.kind == .strings
+                                ? StringsFile.parse(Data(contentsOf: file.url), titleWords: titleWords + [LanguageNames.displayName(file.locale)])
+                                : StringsDictFile.parse(Data(contentsOf: file.url))
+                        ))
                 } catch {
                     failure = "\(project.relativePath(file.url)): \(error)"
                     break
@@ -117,7 +123,8 @@ public enum MigrateCommand {
                     // Comments: the one above the entry, else the code's `comment:`, else the
                     // comment heading its block, else its section.
                     if entry.comment == nil, locale == source,
-                       let comment = legacy.comment ?? codeComments[ByteKey(legacy.key)] ?? legacy.blockComment ?? legacy.sectionComment {
+                        let comment = legacy.comment ?? codeComments[ByteKey(legacy.key)] ?? legacy.blockComment ?? legacy.sectionComment
+                    {
                         entry.comment = comment
                     }
                     if locale == source { legacySource[ByteKey(legacy.key)] = legacy.node }
@@ -170,7 +177,8 @@ public enum MigrateCommand {
             if project.usesSymbols(for: catalogURL) {
                 let manual = catalog.entries.filter { $0.entry.isManual }.map(\.key)
                 for collision in SymbolNaming.collisions(among: manual) {
-                    result.notes.append("\(catalogPath): keys \(collision.joined(separator: ", ")) generate the same Swift symbol; rename one before building with STRING_CATALOG_GENERATE_SYMBOLS")
+                    result.notes.append(
+                        "\(catalogPath): keys \(collision.joined(separator: ", ")) generate the same Swift symbol; rename one before building with STRING_CATALOG_GENERATE_SYMBOLS")
                 }
             }
         }
@@ -183,7 +191,9 @@ public enum MigrateCommand {
                     text.contains("\(boundary)\(table).strings") || text.contains("\(boundary)\(table).stringsdict")
                 }
                 if mentioned {
-                    result.notes.append("\(project.relativePath(projectFile)) references \(table).strings: in Xcode, remove that file reference and add \(table).xcstrings to the same targets (synchronized folders pick it up automatically).")
+                    result.notes.append(
+                        "\(project.relativePath(projectFile)) references \(table).strings: in Xcode, remove that file reference and add \(table).xcstrings to the same targets (synchronized folders pick it up automatically)."
+                    )
                 }
             }
         }
@@ -247,7 +257,8 @@ public enum MigrateCommand {
     /// Every parsed value must be in the catalog unchanged, except where an existing
     /// catalog value won a conflict or a plural rule replaced a plain value.
     static func verify(parsed: [(file: LegacyFile, entries: [LegacyEntry])], catalog: StringCatalog, source: String, sourceLocale: String, conflicts: Set<String>) throws {
-        let pluralKeys = Set(parsed.filter { $0.file.kind == .stringsdict }.flatMap { file in file.entries.map { "\($0.key) [\(file.file.locale == "Base" ? source : file.file.locale)]" } })
+        let pluralKeys = Set(
+            parsed.filter { $0.file.kind == .stringsdict }.flatMap { file in file.entries.map { "\($0.key) [\(file.file.locale == "Base" ? source : file.file.locale)]" } })
         for (file, entries) in parsed {
             if file.locale == "Base", sourceLocale != "Base" { continue }
             let locale = file.locale == "Base" ? source : file.locale
@@ -287,8 +298,10 @@ public enum MigrateCommand {
             let relative = project.relativePath(url)
             let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard isDirectory else { continue }
-            if Project.skippedDirectories.contains(name) || name.hasPrefix(".") || ["xcodeproj", "xcworkspace", "xcassets", "bundle", "app", "framework"].contains(url.pathExtension)
-                || excludes.contains(where: { $0.matches(relative) || $0.matches(relative + "/") }) {
+            if Project.skippedDirectories.contains(name) || name.hasPrefix(".")
+                || ["xcodeproj", "xcworkspace", "xcassets", "bundle", "app", "framework"].contains(url.pathExtension)
+                || excludes.contains(where: { $0.matches(relative) || $0.matches(relative + "/") })
+            {
                 enumerator?.skipDescendants()
                 continue
             }
@@ -460,8 +473,9 @@ enum StringsFile {
                         guard var value = UInt32(hex, radix: 16) else { throw fail("invalid \\U escape") }
                         // A UTF-16 surrogate pair written as two escapes.
                         if (0xD800...0xDBFF).contains(value), index + 5 < scalars.count, scalars[index] == "\\",
-                           scalars[index + 1] == "U" || scalars[index + 1] == "u",
-                           let low = UInt32(String(String.UnicodeScalarView(scalars[(index + 2)..<(index + 6)])), radix: 16), (0xDC00...0xDFFF).contains(low) {
+                            scalars[index + 1] == "U" || scalars[index + 1] == "u",
+                            let low = UInt32(String(String.UnicodeScalarView(scalars[(index + 2)..<(index + 6)])), radix: 16), (0xDC00...0xDFFF).contains(low)
+                        {
                             value = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00)
                             index += 6
                         }
@@ -520,10 +534,13 @@ enum StringsFile {
             guard index < scalars.count, scalars[index] == ";" else { throw fail("expected \";\" after \"\(key)\"") }
             index += 1
             values[key] = value
-            let entry = LegacyEntry(key: key, node: LocalizationNode(unit: StringUnit(state: StringUnit.State.translated, value: value)), comment: direct, blockComment: inheritedBlock, sectionComment: sectionComment)
+            let entry = LegacyEntry(
+                key: key, node: LocalizationNode(unit: StringUnit(state: StringUnit.State.translated, value: value)), comment: direct, blockComment: inheritedBlock,
+                sectionComment: sectionComment)
             // A repeated key: the last value wins, as in Foundation.
             if let existing = entries.firstIndex(where: { $0.key.utf8.elementsEqual(key.utf8) }) {
-                entries[existing] = LegacyEntry(key: key, node: entry.node, comment: entry.comment ?? entries[existing].comment, blockComment: entry.blockComment, sectionComment: entry.sectionComment)
+                entries[existing] = LegacyEntry(
+                    key: key, node: entry.node, comment: entry.comment ?? entries[existing].comment, blockComment: entry.blockComment, sectionComment: entry.sectionComment)
             } else {
                 entries.append(entry)
             }

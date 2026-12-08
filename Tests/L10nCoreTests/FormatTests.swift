@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import L10nCore
 
 @Suite("Format specifiers, parity and masking")
@@ -7,14 +8,15 @@ struct FormatTests {
     @Test func parsesSpecifiers() {
         let tokens = FormatSpecifier.tokens(in: "%@ has %lld items (%.1f%%) %2$@ %#@files@ 100% sure")
         let kinds = tokens.map(\.kind)
-        #expect(kinds == [
-            .argument(index: 1, type: .object),
-            .argument(index: 2, type: .integer),
-            .argument(index: 3, type: .double),
-            .percentLiteral,
-            .argument(index: 2, type: .object),
-            .substitution(name: "files", index: nil),
-        ])
+        #expect(
+            kinds == [
+                .argument(index: 1, type: .object),
+                .argument(index: 2, type: .integer),
+                .argument(index: 3, type: .double),
+                .percentLiteral,
+                .argument(index: 2, type: .object),
+                .substitution(name: "files", index: nil),
+            ])
         #expect(FormatSpecifier.withPosition("%.1f", index: 3) == "%3$.1f")
         #expect(FormatSpecifier.stripPosition("%2$lld") == "%lld")
     }
@@ -92,7 +94,9 @@ struct FormatTests {
         #expect(FormatParity.problem(source: source, target: "%2$#@COUNT@ hat %1$@") == nil, "reordering keeps the index")
         #expect(FormatParity.problem(source: source, target: "%1$@ hat %#@COUNT@") == nil, "the index may be omitted")
         #expect(FormatParity.problem(source: "%1$@ has %#@COUNT@", target: "%1$@ hat %3$#@COUNT@") == "substitution COUNT uses argument 3 but the source has no explicit index")
-        #expect(FormatParity.problem(source: "%1$@ has %#@COUNT@", target: "%1$@ hat %#@COUNT@ (%3$#@COUNT@)") == "substitution COUNT uses argument 3 but the source has no explicit index")
+        #expect(
+            FormatParity.problem(source: "%1$@ has %#@COUNT@", target: "%1$@ hat %#@COUNT@ (%3$#@COUNT@)")
+                == "substitution COUNT uses argument 3 but the source has no explicit index")
         #expect(FormatParity.problem(source: "%1$#@COUNT@ vs %2$#@COUNT@", target: "%2$#@COUNT@ vs %1$#@COUNT@") == nil)
         #expect(FormatParity.problem(source: "%1$#@COUNT@ vs %2$#@COUNT@", target: "%1$#@COUNT@ vs %3$#@COUNT@") == "substitution COUNT uses argument 3 but the source uses 1, 2")
         #expect(FormatParity.problem(source: "%2$#@COUNT@", target: "%3$#@COUNT@", allowsOmission: true) == "substitution COUNT uses argument 3 but the source uses 2")

@@ -42,16 +42,18 @@ struct L10nAgent: AsyncParsableCommand {
         commandName: "l10n-agent",
         abstract: "Find, fix and translate localization issues in Xcode projects.",
         discussion: """
-        Typical loop:
-          l10n-agent lint                 # what is not localized or not translated
-          l10n-agent fix                  # preview code + catalog fixes
-          l10n-agent fix --apply          # apply them
-          l10n-agent translate            # fill translations with a local LLM (needs_review)
+            Typical loop:
+              l10n-agent lint                 # what is not localized or not translated
+              l10n-agent fix                  # preview code + catalog fixes
+              l10n-agent fix --apply          # apply them
+              l10n-agent translate            # fill translations with a local LLM (needs_review)
 
-        translator.provider: ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device FoundationModels, macOS 26+)
-        """,
+            translator.provider: ollama | openai (LM Studio, llama.cpp, vLLM) | apple (on-device FoundationModels, macOS 26+)
+            """,
         version: version,
-        subcommands: [Lint.self, Fix.self, Translate.self, SetTranslation.self, Status.self, Accept.self, Doctor.self, Init.self, Migrate.self, Keys.self, ListRules.self, MCP.self]
+        subcommands: [
+            Lint.self, Fix.self, Translate.self, SetTranslation.self, Status.self, Accept.self, Doctor.self, Init.self, Migrate.self, Keys.self, ListRules.self, MCP.self,
+        ]
     )
 }
 
@@ -64,17 +66,21 @@ struct Lint: AsyncParsableCommand {
     @Option(parsing: .upToNextOption, help: "Only scan these Swift files or folders.") var files: [String] = []
     @Flag(help: "Skip Swift code; check catalogs only.") var catalogsOnly = false
     @Flag(help: "Skip catalogs; check Swift code only.") var codeOnly = false
-    @Option(help: "Exit non-zero when a finding has at least this severity: error, warning (default; includes missing and stale translations and unlocalized text), info, off (never fail).") var failOn: Severity = .warning
+    @Option(
+        help:
+            "Exit non-zero when a finding has at least this severity: error, warning (default; includes missing and stale translations and unlocalized text), info, off (never fail)."
+    ) var failOn: Severity = .warning
 
     func run() async throws {
         try await execute {
             let project = try global.project()
-            let report = try Linter(project: project).run(LintOptions(
-                rules: rules.isEmpty ? nil : Set(rules),
-                files: files.isEmpty ? nil : files,
-                code: !catalogsOnly,
-                catalogs: !codeOnly
-            ))
+            let report = try Linter(project: project).run(
+                LintOptions(
+                    rules: rules.isEmpty ? nil : Set(rules),
+                    files: files.isEmpty ? nil : files,
+                    code: !catalogsOnly,
+                    catalogs: !codeOnly
+                ))
             let output = Reporter.render(report, format: format, root: project.root)
             if !output.isEmpty { print(output) }
             return report.exitCode(failOn: failOn) == 0 ? 0 : ExitCodes.findings
@@ -147,7 +153,8 @@ struct Fix: AsyncParsableCommand {
 struct Translate: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Translate missing and stale strings with a local LLM.",
-        discussion: "Uses translator.provider: ollama, openai (LM Studio, llama.cpp, vLLM) or apple (on-device FoundationModels, macOS 26+ with Apple Intelligence). Results are written with state needs_review. Approved (translated) entries are never overwritten."
+        discussion:
+            "Uses translator.provider: ollama, openai (LM Studio, llama.cpp, vLLM) or apple (on-device FoundationModels, macOS 26+ with Apple Intelligence). Results are written with state needs_review. Approved (translated) entries are never overwritten."
     )
 
     @OptionGroup var global: GlobalOptions
@@ -176,7 +183,8 @@ struct Translate: AsyncParsableCommand {
             var report = try await engine.run(options, model: chatModel)
             // Tell now, not on the real run, when the translator would be refused.
             if dryRun, report.planned > 0 {
-                report.warnings += await TranslationEngine.dryRunWarnings(project.config.translator, modelOverride: model, sourceLanguage: project.sourceLanguage, locales: (report.units ?? []).map(\.locale))
+                report.warnings += await TranslationEngine.dryRunWarnings(
+                    project.config.translator, modelOverride: model, sourceLanguage: project.sourceLanguage, locales: (report.units ?? []).map(\.locale))
             }
             if format == .json {
                 print(JSONOutput.encode(report))
@@ -216,12 +224,12 @@ struct SetTranslation: AsyncParsableCommand {
         commandName: "set-translation",
         abstract: "Write translations you made yourself (validated, state needs_review).",
         discussion: """
-        Examples:
-          l10n-agent set-translation --key settings.title --locale de --value "Einstellungen"
-          l10n-agent set-translation --key inbox.count --locale de --form one="%lld Nachricht" --form other="%lld Nachrichten"
-          l10n-agent set-translation --file translations.json   # [{"key", "locale", "value" | "forms", "catalog"?}]
-        Approved (translated) entries are never overwritten.
-        """
+            Examples:
+              l10n-agent set-translation --key settings.title --locale de --value "Einstellungen"
+              l10n-agent set-translation --key inbox.count --locale de --form one="%lld Nachricht" --form other="%lld Nachrichten"
+              l10n-agent set-translation --file translations.json   # [{"key", "locale", "value" | "forms", "catalog"?}]
+            Approved (translated) entries are never overwritten.
+            """
     )
     @OptionGroup var global: GlobalOptions
     @Option(help: "Key to translate.") var key: String?
@@ -286,7 +294,8 @@ struct Status: AsyncParsableCommand {
 struct Accept: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Mark translations as up to date with the current source text.",
-        discussion: "Use after reviewing translations whose source changed (L10N103). Approving the translation itself happens in Xcode's String Catalog editor. Pass --catalog to acknowledge one String Catalog only; without it every matching catalog is updated."
+        discussion:
+            "Use after reviewing translations whose source changed (L10N103). Approving the translation itself happens in Xcode's String Catalog editor. Pass --catalog to acknowledge one String Catalog only; without it every matching catalog is updated."
     )
     @OptionGroup var global: GlobalOptions
     @Option(parsing: .upToNextOption, help: "Only these keys.") var key: [String] = []
@@ -338,11 +347,11 @@ struct Migrate: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Convert legacy .lproj/*.strings and *.stringsdict files into String Catalogs.",
         discussion: """
-        Each <Table>.strings group becomes <Table>.xcstrings next to the .lproj folders. Values and \
-        the comment above each entry are kept, existing translations are marked translated, plural \
-        .stringsdict rules become plural variations or substitutions, and fingerprints are recorded. \
-        Without --apply only a preview is printed. Storyboard/XIB strings are left to Xcode.
-        """
+            Each <Table>.strings group becomes <Table>.xcstrings next to the .lproj folders. Values and \
+            the comment above each entry are kept, existing translations are marked translated, plural \
+            .stringsdict rules become plural variations or substitutions, and fingerprints are recorded. \
+            Without --apply only a preview is printed. Storyboard/XIB strings are left to Xcode.
+            """
     )
     @OptionGroup var global: GlobalOptions
     @Flag(help: "Write the catalogs.") var apply = false
@@ -358,7 +367,9 @@ struct Migrate: AsyncParsableCommand {
                 return result.failed.isEmpty ? 0 : ExitCodes.findings
             }
             for table in result.tables {
-                print("\(apply ? (table.created ? "created" : "updated") : (table.created ? "would create" : "would update")) \(table.catalog): \(table.keys) key(s), \(table.locales.joined(separator: ", "))")
+                print(
+                    "\(apply ? (table.created ? "created" : "updated") : (table.created ? "would create" : "would update")) \(table.catalog): \(table.keys) key(s), \(table.locales.joined(separator: ", "))"
+                )
                 for source in table.sources { print("  from \(source)") }
                 for conflict in table.conflicts { print("  kept existing catalog value for \(conflict)") }
             }
@@ -440,7 +451,9 @@ struct ListRules: ParsableCommand {
 
     func run() throws {
         for rule in Rules.all {
-            print("\(rule.id)  \(rule.name.padding(toLength: 20, withPad: " ", startingAt: 0)) \(rule.defaultSeverity.rawValue.padding(toLength: 8, withPad: " ", startingAt: 0)) \(rule.summary)")
+            print(
+                "\(rule.id)  \(rule.name.padding(toLength: 20, withPad: " ", startingAt: 0)) \(rule.defaultSeverity.rawValue.padding(toLength: 8, withPad: " ", startingAt: 0)) \(rule.summary)"
+            )
         }
     }
 }

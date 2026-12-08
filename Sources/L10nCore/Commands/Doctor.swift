@@ -28,22 +28,31 @@ public enum DoctorCommand {
         }
 
         if project.catalogURLs.isEmpty {
-            checks.append(DoctorCheck(name: "catalogs", status: .warning, detail: "No .xcstrings found. Create one in Xcode (File > New > File > String Catalog) or let `fix` create Localizable.xcstrings."))
+            checks.append(
+                DoctorCheck(
+                    name: "catalogs", status: .warning,
+                    detail: "No .xcstrings found. Create one in Xcode (File > New > File > String Catalog) or let `fix` create Localizable.xcstrings."))
         } else {
             var problems: [String] = []
             for url in project.catalogURLs {
                 do { _ = try StringCatalog.load(url) } catch { problems.append("\(error)") }
             }
-            checks.append(DoctorCheck(
-                name: "catalogs",
-                status: problems.isEmpty ? .ok : .error,
-                detail: problems.isEmpty ? project.catalogURLs.map(project.relativePath).joined(separator: ", ") : problems.joined(separator: "; ")
-            ))
+            checks.append(
+                DoctorCheck(
+                    name: "catalogs",
+                    status: problems.isEmpty ? .ok : .error,
+                    detail: problems.isEmpty ? project.catalogURLs.map(project.relativePath).joined(separator: ", ") : problems.joined(separator: "; ")
+                ))
         }
 
         let catalogs = (try? project.loadCatalogs()) ?? []
         let locales = project.targetLocales(catalogs: catalogs)
-        checks.append(DoctorCheck(name: "locales", status: locales.isEmpty ? .warning : .ok, detail: locales.isEmpty ? "No target locales. Add languages in Xcode (Project > Info > Localizations) or set `locales:` in \(L10nConfig.fileName)." : "source \(project.sourceLanguage) → \(locales.joined(separator: ", "))"))
+        checks.append(
+            DoctorCheck(
+                name: "locales", status: locales.isEmpty ? .warning : .ok,
+                detail: locales.isEmpty
+                    ? "No target locales. Add languages in Xcode (Project > Info > Localizations) or set `locales:` in \(L10nConfig.fileName)."
+                    : "source \(project.sourceLanguage) → \(locales.joined(separator: ", "))"))
         checks.append(DoctorCheck(name: "code-style", status: .ok, detail: codeStyleDetail(project)))
         checks.append(DoctorCheck(name: "swift-files", status: .ok, detail: swiftFilesDetail(project)))
 
@@ -82,7 +91,8 @@ public enum DoctorCommand {
         if config.provider == .apple {
             return "apple (on-device FoundationModels), model \(model), local only"
         }
-        let where_ = remote
+        let where_ =
+            remote
             ? "runs remotely (allowed by translator.allowRemote and L10N_AGENT_ALLOW_REMOTE=1; strings leave this machine)"
             : "local only"
         return "\(config.provider.rawValue) at \(config.baseURL), model \(model), \(where_)"
@@ -102,7 +112,8 @@ public enum DoctorCommand {
                 parts.append("\(name): generated symbols")
             case .mixed:
                 let off = project.xcode.symbolsDisabledIn[projectFile.path] ?? []
-                parts.append("\(name): literals, because STRING_CATALOG_GENERATE_SYMBOLS = NO in \(off.joined(separator: ", ")); set it to YES there (or codeStyle: symbols) to use symbols")
+                parts.append(
+                    "\(name): literals, because STRING_CATALOG_GENERATE_SYMBOLS = NO in \(off.joined(separator: ", ")); set it to YES there (or codeStyle: symbols) to use symbols")
             case .disabled:
                 parts.append("\(name): literals; enable STRING_CATALOG_GENERATE_SYMBOLS (or set codeStyle: symbols) to use symbols")
             }

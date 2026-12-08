@@ -68,9 +68,15 @@ public struct JSONParser {
         case UInt8(ascii: "{"): return .object(try parseObject())
         case UInt8(ascii: "["): return .array(try parseArray())
         case UInt8(ascii: "\""): return .string(try parseString())
-        case UInt8(ascii: "t"): try expect("true"); return .bool(true)
-        case UInt8(ascii: "f"): try expect("false"); return .bool(false)
-        case UInt8(ascii: "n"): try expect("null"); return .null
+        case UInt8(ascii: "t"):
+            try expect("true")
+            return .bool(true)
+        case UInt8(ascii: "f"):
+            try expect("false")
+            return .bool(false)
+        case UInt8(ascii: "n"):
+            try expect("null")
+            return .null
         default: return .number(try parseNumber())
         }
     }
@@ -78,7 +84,7 @@ public struct JSONParser {
     private mutating func expect(_ literal: String) throws {
         let literalBytes = Array(literal.utf8)
         guard index + literalBytes.count <= bytes.count,
-              Array(bytes[index..<index + literalBytes.count]) == literalBytes
+            Array(bytes[index..<index + literalBytes.count]) == literalBytes
         else { throw error("Expected \(literal)") }
         index += literalBytes.count
     }
@@ -149,7 +155,7 @@ public struct JSONParser {
             index += 1
         }
         guard index > start, let literal = String(bytes: bytes[start..<index], encoding: .utf8),
-              literal.wholeMatch(of: /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/) != nil
+            literal.wholeMatch(of: /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/) != nil
         else { throw error("Invalid number") }
         return literal
     }
@@ -157,7 +163,7 @@ public struct JSONParser {
     private static func isNumberByte(_ byte: UInt8) -> Bool {
         switch byte {
         case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "-"), UInt8(ascii: "+"),
-             UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E"):
+            UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E"):
             return true
         default:
             return false
@@ -215,7 +221,7 @@ public struct JSONParser {
 
     private mutating func parseHex4() throws -> UInt32 {
         guard index + 4 <= bytes.count, let text = String(bytes: bytes[index..<index + 4], encoding: .ascii),
-              let value = UInt32(text, radix: 16)
+            let value = UInt32(text, radix: 16)
         else { throw error("Invalid unicode escape") }
         index += 4
         return value

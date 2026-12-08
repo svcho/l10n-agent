@@ -124,7 +124,7 @@ public enum KeysCommand {
             var sources: [String: SourceText] = [:]
             var found = 0
             var manual: [String] = []
-            var lookupRanges: [String: Set<ByteRange>] = [:]   // file → literal ranges that are lookups
+            var lookupRanges: [String: Set<ByteRange>] = [:]  // file → literal ranges that are lookups
             for file in project.swiftFiles where project.catalogURLs(forTable: target.tableName, file: file).map(\.standardizedFileURL).contains(target.url.standardizedFileURL) {
                 let source = try SourceText.read(file)
                 let relative = project.relativePath(file)
@@ -132,7 +132,8 @@ public enum KeysCommand {
                 // Tests and generated files count too: they would break on a missing key.
                 for site in scanner.scan(source: source.text, path: relative, includeSkipped: true)
                 where (site.kind == .localizedKey || site.kind == .localizedText) && (site.table ?? "Localizable") == target.tableName
-                    && site.key.map({ $0.utf8.elementsEqual(old.utf8) }) == true {
+                    && site.key.map({ $0.utf8.elementsEqual(old.utf8) }) == true
+                {
                     found += 1
                     if let range = site.literalContentRange {
                         lookupRanges[relative, default: []].insert(range)
@@ -169,7 +170,9 @@ public enum KeysCommand {
             // Renaming would strand them and let a later remove delete the translations.
             let plain = plainUses(of: old, files: linter.referenceFiles(for: target), lookups: lookupRanges, project: project)
             if !plain.isEmpty {
-                return reject("\"\(old)\" is also used as a plain or built string (\(plain.prefix(5).joined(separator: ", "))\(plain.count > 5 ? ", …" : "")); rename those by hand first, then run keys rename")
+                return reject(
+                    "\"\(old)\" is also used as a plain or built string (\(plain.prefix(5).joined(separator: ", "))\(plain.count > 5 ? ", …" : "")); rename those by hand first, then run keys rename"
+                )
             }
             if let prefix = project.config.keys.dynamicPrefixes.first(where: { old.hasPrefix($0) }) {
                 return reject("\"\(old)\" is under keys.dynamicPrefixes (\(prefix)); code builds it at runtime, so rename it by hand")
@@ -262,7 +265,8 @@ public enum KeysCommand {
                 guard node.declName.baseName.text.utf8.elementsEqual(symbol.utf8) else { return .visitChildren }
                 if let namespace {
                     guard let base = node.base?.as(MemberAccessExprSyntax.self), base.base == nil,
-                          base.declName.baseName.text == namespace else { return .visitChildren }
+                        base.declName.baseName.text == namespace
+                    else { return .visitChildren }
                 } else if node.base != nil {
                     return .visitChildren
                 }
@@ -334,7 +338,8 @@ public enum KeysCommand {
             expression = Syntax(call)
         }
         if let argument = expression.parent?.as(LabeledExprSyntax.self),
-           let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self) {
+            let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self)
+        {
             if argument.label?.text == "localized" { return true }
             let callee: String?
             if let reference = call.calledExpression.as(DeclReferenceExprSyntax.self) {
@@ -347,7 +352,8 @@ public enum KeysCommand {
             return callee.map(symbolAPIs.contains) ?? false
         }
         if let initializer = expression.parent?.as(InitializerClauseSyntax.self),
-           let binding = initializer.parent?.as(PatternBindingSyntax.self) {
+            let binding = initializer.parent?.as(PatternBindingSyntax.self)
+        {
             return binding.typeAnnotation?.type.trimmedDescription == "LocalizedStringResource"
         }
         return false
