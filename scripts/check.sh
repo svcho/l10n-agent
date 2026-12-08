@@ -11,13 +11,10 @@ start=$(date +%s)
 step "Format (swift format lint --strict; fix with scripts/format.sh)"
 swift format lint --strict --parallel --recursive Sources Tests Package.swift
 
-step "Project rules (scripts/lint-rules.sh)"
-scripts/lint-rules.sh
-
 step "Secret scan"
 scripts/secret-scan.sh
 
-step "Build and test (warnings are errors)"
+step "Build, project rules and tests (warnings are errors)"
 swift test -Xswiftc -warnings-as-errors
 
 echo

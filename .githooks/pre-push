@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs scripts/check.sh before a push that updates main or release/*. Other branches push
 # without it. The check runs on the working tree, so the pushed commit must be HEAD with
-# no uncommitted changes to tracked files. Bypass only deliberately: git push --no-verify.
+# no changes in the index or build inputs. Bypass only deliberately: git push --no-verify.
 set -euo pipefail
 zero=0000000000000000000000000000000000000000
 pushed=""
@@ -19,8 +19,14 @@ for sha in $pushed; do
     exit 1
   fi
 done
-if ! git diff --quiet HEAD --; then
+if ! git diff --cached --quiet HEAD -- || ! git diff --quiet --; then
   echo "pre-push: tracked files have uncommitted changes; commit or stash them so scripts/check.sh tests the pushed commit."
+  exit 1
+fi
+extra_files=$(git ls-files --others -- Sources Tests)
+if [ -n "$extra_files" ]; then
+  echo "pre-push: untracked files under Sources or Tests would affect the check:"
+  printf '%s\n' "$extra_files"
   exit 1
 fi
 echo "pre-push: running scripts/check.sh for a push to main or release/*"

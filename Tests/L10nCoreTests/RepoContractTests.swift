@@ -37,41 +37,39 @@ struct RepoContractTests {
         return repo
     }
 
-    @Test func projectRulesPassOnCleanSources() throws {
+    @Test func preCommitLintsTheStagedSwiftBlob() throws {
+        let config = try String(contentsOf: Self.repoRoot.appendingPathComponent(".swift-format"), encoding: .utf8)
         let repo = try scratchRepo(
-            script: "scripts/lint-rules.sh",
+            script: ".githooks/pre-commit",
             files: [
-                "Sources/L10nCore/A.swift": "import Foundation\n#if canImport(FoundationModels)\n    import FoundationModels\n#endif\nlet x = 1\n",
-                "Sources/L10nCore/Support/Support.swift": "import Foundation\nfunc w(_ d: Data, _ u: URL) throws { try d.write(to: u) }\n",
-                "Sources/l10n-agent/Main.swift": "import ArgumentParser\nimport L10nCore\nprint(\"hi\")\n",
+                ".swift-format": config,
+                "scripts/secret-scan.sh": "#!/usr/bin/env bash\nexit 0\n",
             ])
-        let (status, output) = TestSupport.shell(["bash", "scripts/lint-rules.sh"], cwd: repo)
-        #expect(status == 0, "\(output)")
-    }
-
-    @Test func projectRulesReportEachViolation() throws {
-        let repo = try scratchRepo(
-            script: "scripts/lint-rules.sh",
-            files: [
-                "Sources/L10nCore/Bad.swift":
-                    "import Foundation\nimport MCP\nimport FoundationModels\n    print(\"x\")\nfunc w(_ d: Data, _ u: URL) throws { try d.write(to: u) }\n",
-                "Sources/L10nMCP/Server.swift": "@preconcurrency import ArgumentParser\nlet h = FileHandle.standardOutput\n",
-            ])
-        let (status, output) = TestSupport.shell(["bash", "scripts/lint-rules.sh"], cwd: repo)
-        #expect(status != 0)
-        #expect(output.contains("Sources/L10nCore/Bad.swift: L10nCore must not import MCP"))
-        #expect(output.contains("Sources/L10nMCP/Server.swift: L10nMCP must not import ArgumentParser"))
-        #expect(output.contains("Sources/L10nCore/Bad.swift:3: import FoundationModels outside #if canImport(FoundationModels)"))
-        #expect(output.contains("Sources/L10nCore/Bad.swift:4:"))
-        #expect(output.contains("Sources/L10nMCP/Server.swift:2:"))
-        #expect(output.contains("Sources/L10nCore/Bad.swift:5:") && output.contains("write files through"))
+        defer { try? FileManager.default.removeItem(at: repo) }
+        #expect(TestSupport.shell(["chmod", "+x", "scripts/secret-scan.sh"], cwd: repo).0 == 0)
+        let name = "Ü space.swift"
+        let swift = repo.appendingPathComponent(name)
+        let good = "let example = 1\n"
+        let bad = "let example=1;\n"
+        func check(staged: String, worktree: String) throws -> (Int32, String) {
+            try staged.write(to: swift, atomically: true, encoding: .utf8)
+            #expect(TestSupport.shell(["git", "add", ".swift-format", name], cwd: repo).0 == 0)
+            try worktree.write(to: swift, atomically: true, encoding: .utf8)
+            return TestSupport.shell(["bash", ".githooks/pre-commit"], cwd: repo)
+        }
+        let rejected = try check(staged: bad, worktree: good)
+        #expect(rejected.0 != 0 && rejected.1.contains(name), "\(rejected.1)")
+        let accepted = try check(staged: good, worktree: bad)
+        #expect(accepted.0 == 0, "\(accepted.1)")
     }
 
     @Test func prePushChecksOnlyMainAndReleaseBranches() throws {
-        let repo = try scratchRepo(script: ".githooks/pre-push", files: ["scripts/check.sh": "#!/usr/bin/env bash\necho CHECK-RAN\n"])
+        let checkScript = "#!/usr/bin/env bash\necho CHECK-RAN\n"
+        let repo = try scratchRepo(script: ".githooks/pre-push", files: ["scripts/check.sh": checkScript])
+        defer { try? FileManager.default.removeItem(at: repo) }
         _ = TestSupport.shell(["chmod", "+x", "scripts/check.sh", ".githooks/pre-push"], cwd: repo)
         _ = TestSupport.shell(["git", "add", "."], cwd: repo)
-        #expect(TestSupport.shell(["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init"], cwd: repo).0 == 0)
         let head = TestSupport.shell(["git", "rev-parse", "HEAD"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines)
         let zero = String(repeating: "0", count: 40)
 
@@ -91,5 +89,16 @@ struct RepoContractTests {
         try "changed\n".write(to: repo.appendingPathComponent("scripts/check.sh"), atomically: true, encoding: .utf8)
         let dirty = push("refs/heads/x \(head) refs/heads/main \(zero)")
         #expect(dirty.0 != 0 && dirty.1.contains("uncommitted"))
+        #expect(TestSupport.shell(["git", "add", "scripts/check.sh"], cwd: repo).0 == 0)
+        try checkScript.write(to: repo.appendingPathComponent("scripts/check.sh"), atomically: false, encoding: .utf8)
+        let staged = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(staged.0 != 0 && staged.1.contains("uncommitted"))
+        #expect(TestSupport.shell(["git", "add", "scripts/check.sh"], cwd: repo).0 == 0)
+
+        let sources = repo.appendingPathComponent("Sources")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        try "let extra = true\n".write(to: sources.appendingPathComponent("Extra.swift"), atomically: true, encoding: .utf8)
+        let extra = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(extra.0 != 0 && extra.1.contains("untracked files"))
     }
 }

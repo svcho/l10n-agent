@@ -307,6 +307,6 @@ scripts/format.sh          # apply swift-format (.swift-format) in place
 scripts/install-hooks.sh   # pre-commit: secret scan + format; pre-push: check.sh for main and release/*
 ```
 
-The tests include checks against `xcstringstool` and an iOS type-check when Xcode is installed. `scripts/lint-rules.sh` enforces module boundaries (`L10nCore` imports no front end), no stdout writes in the library or MCP server, file writes only through `Support.swift`, and `FoundationModels` behind `#if canImport`.
+The tests include checks against `xcstringstool` and an iOS type-check when Xcode is installed. `SourceContractTests` uses SwiftSyntax to check target imports, common stdout and direct file write calls, and `FoundationModels` imports under `#if canImport(FoundationModels)`.
 
 Tests never call a live model; the translator is replaced by a scripted fake. Do not commit credentials, `.env*` files, private keys or recorded model output.
