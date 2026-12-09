@@ -17,11 +17,7 @@ hooks_dir="${L10N_AGENT_HOOKS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/l10n-agent/
 # directory to exist yet: a relative path would otherwise become a core.hooksPath resolved
 # against whichever worktree git runs the hook from.
 case "$hooks_dir" in /*) ;; *) hooks_dir="$PWD/$hooks_dir" ;; esac
-# `..` in a tail that does not exist yet cannot be resolved safely, and newlines are lost in
-# command substitution; refuse both before anything is written.
-case "/$hooks_dir/" in
-  */../*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must not contain '..' components ($hooks_dir)" >&2; exit 1 ;;
-esac
+# Newlines are lost in command substitution; refuse them before anything is written.
 case "$hooks_dir" in
   *$'\n'*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must not contain a newline" >&2; exit 1 ;;
 esac
@@ -33,6 +29,11 @@ while [ ! -d "$existing" ]; do
   rest="/$(basename "$existing")$rest"
   existing=$(dirname "$existing")
 done
+# `..` is fine in the part that exists (cd -P resolves it physically) but cannot be resolved
+# safely in a tail that does not exist yet.
+case "$rest/" in
+  */../*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must not contain '..' after a missing directory ($hooks_dir)" >&2; exit 1 ;;
+esac
 # A trailing newline in a directory name would be stripped by command substitution; keep it
 # visible with a sentinel and refuse such paths.
 physical=$(cd -P "$existing" && pwd -P && printf x)

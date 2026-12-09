@@ -144,11 +144,14 @@ struct RepoContractTests {
             environment: ["L10N_AGENT_HOOKS_DIR": "\(parent)/missing/../\(repo.lastPathComponent)/new/hooks"])
         #expect(dotdot.0 != 0 && dotdot.1.contains(".."), "\(dotdot.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("new").path))
-        let upper = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": "\(parent)/\(repo.lastPathComponent.uppercased())/alt/hooks"])
-        let caseInsensitive = FileManager.default.fileExists(atPath: "\(parent)/\(repo.lastPathComponent.uppercased())")
-        if caseInsensitive { #expect(upper.0 != 0 && upper.1.contains("outside the worktree"), "\(upper.1)") }
+        let upperPath = "\(parent)/\(repo.lastPathComponent.uppercased())"
+        // Only meaningful on a case-insensitive volume, where the uppercase spelling is the worktree itself.
+        if FileManager.default.fileExists(atPath: upperPath) {
+            let upper = TestSupport.shell(
+                ["bash", "scripts/install-hooks.sh"], cwd: repo,
+                environment: ["L10N_AGENT_HOOKS_DIR": "\(upperPath)/alt/hooks"])
+            #expect(upper.0 != 0 && upper.1.contains("outside the worktree"), "\(upper.1)")
+        }
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("alt").path))
         // cd -P: a symlink inside the worktree pointing outside is resolved before `..`.
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-out-\(UUID().uuidString)")
@@ -160,6 +163,14 @@ struct RepoContractTests {
             environment: ["L10N_AGENT_HOOKS_DIR": repo.path + "/escape/hooks"])
         #expect(escaped.0 == 0, "a symlink leaving the worktree is a legitimate outside dir: \(escaped.1)")
         #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("child/hooks/pre-push").path))
+        // `..` in the part that exists is legitimate: a sibling of the worktree is outside it.
+        let sibling = repo.deletingLastPathComponent().appendingPathComponent("l10n-sib-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: sibling) }
+        let dotdotOK = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"], cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": "../\(sibling.lastPathComponent)/hooks"])
+        #expect(dotdotOK.0 == 0, "\(dotdotOK.1)")
+        #expect(FileManager.default.fileExists(atPath: sibling.appendingPathComponent("hooks/pre-push").path))
         // A symlink whose physical target name ends in a newline must not be silently truncated into the worktree.
         let sneaky = repo.appendingPathComponent("sub\n")
         try FileManager.default.createDirectory(at: sneaky, withIntermediateDirectories: true)
@@ -169,7 +180,7 @@ struct RepoContractTests {
         let newline = TestSupport.shell(
             ["bash", "scripts/install-hooks.sh"], cwd: repo,
             environment: ["L10N_AGENT_HOOKS_DIR": sneakyLink.path + "/hooks"])
-        #expect(newline.0 != 0, "\(newline.1)")
+        #expect(newline.0 != 0 && newline.1.contains("newline"), "\(newline.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("sub/hooks").path))
     }
 
