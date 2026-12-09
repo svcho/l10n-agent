@@ -118,6 +118,10 @@ struct RepoContractTests {
             cwd: repo,
             environment: ["L10N_AGENT_HOOKS_DIR": repo.appendingPathComponent("rel-hooks").path])
         #expect(inside.0 != 0 && inside.1.contains("outside the worktree"), "\(inside.1)")
+        // The refusal happens before git config, so the installed path is unchanged.
+        let after = TestSupport.shell(["git", "config", "core.hooksPath"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(after == hooksPath, "core.hooksPath changed on refusal: \(after)")
+        #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("rel-hooks").path))
     }
 
     @Test func scratchGitSubprocessesIgnoreInheritedGitEnvironment() throws {
