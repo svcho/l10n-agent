@@ -137,7 +137,29 @@ struct RepoContractTests {
             environment: ["L10N_AGENT_HOOKS_DIR": link.appendingPathComponent("new/hooks").path])
         #expect(viaLink.0 != 0 && viaLink.1.contains("outside the worktree"), "\(viaLink.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("new").path))
-        #expect(TestSupport.shell(["git", "config", "core.hooksPath"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines) == hooksPath)
+        // `..` through a missing directory, and a case-different spelling of the worktree, are refused.
+        let parent = repo.deletingLastPathComponent().path
+        let dotdot = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"], cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": "\(parent)/missing/../\(repo.lastPathComponent)/new/hooks"])
+        #expect(dotdot.0 != 0 && dotdot.1.contains(".."), "\(dotdot.1)")
+        #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("new").path))
+        let upper = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"], cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": "\(parent)/\(repo.lastPathComponent.uppercased())/alt/hooks"])
+        let caseInsensitive = FileManager.default.fileExists(atPath: "\(parent)/\(repo.lastPathComponent.uppercased())")
+        if caseInsensitive { #expect(upper.0 != 0 && upper.1.contains("outside the worktree"), "\(upper.1)") }
+        #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("alt").path))
+        // cd -P: a symlink inside the worktree pointing outside is resolved before `..`.
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-out-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.createDirectory(at: outside.appendingPathComponent("child"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: repo.appendingPathComponent("escape"), withDestinationURL: outside.appendingPathComponent("child"))
+        let escaped = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"], cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": repo.path + "/escape/hooks"])
+        #expect(escaped.0 == 0, "a symlink leaving the worktree is a legitimate outside dir: \(escaped.1)")
+        #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("child/hooks/pre-push").path))
     }
 
     @Test func scratchGitSubprocessesIgnoreInheritedGitEnvironment() throws {

@@ -17,21 +17,35 @@ hooks_dir="${L10N_AGENT_HOOKS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/l10n-agent/
 # directory to exist yet: a relative path would otherwise become a core.hooksPath resolved
 # against whichever worktree git runs the hook from.
 case "$hooks_dir" in /*) ;; *) hooks_dir="$PWD/$hooks_dir" ;; esac
-# Resolve the deepest existing ancestor physically (symlinks included) and re-append the
-# components that do not exist yet, so a nested new path or a symlink into the worktree
-# cannot slip past the check below.
+# `..` in a tail that does not exist yet cannot be resolved safely, and newlines are lost in
+# command substitution; refuse both before anything is written.
+case "/$hooks_dir/" in
+  */../*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must not contain '..' components ($hooks_dir)" >&2; exit 1 ;;
+esac
+case "$hooks_dir" in
+  *$'\n'*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must not contain a newline" >&2; exit 1 ;;
+esac
+# Resolve the deepest existing ancestor physically (cd -P follows symlinks) and re-append the
+# components that do not exist yet.
 existing="$hooks_dir"
 rest=""
 while [ ! -d "$existing" ]; do
   rest="/$(basename "$existing")$rest"
   existing=$(dirname "$existing")
 done
-hooks_dir="$(cd "$existing" && pwd -P)$rest"
+hooks_dir="$(cd -P "$existing" && pwd -P)$rest"
 # The wrappers must live outside the worktree; a dir inside it could be sparse-excluded.
+# Compare by filesystem identity (-ef) so case-insensitive volumes and aliases cannot slip by.
 toplevel=$(git rev-parse --show-toplevel)
-case "$hooks_dir/" in
-  "$toplevel"/*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must be outside the worktree ($hooks_dir)" >&2; exit 1 ;;
-esac
+probe="$hooks_dir"
+while :; do
+  if [ -e "$probe" ] && [ "$probe" -ef "$toplevel" ]; then
+    echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must be outside the worktree ($hooks_dir)" >&2
+    exit 1
+  fi
+  [ "$probe" = "/" ] && break
+  probe=$(dirname "$probe")
+done
 mkdir -p "$hooks_dir"
 for hook in pre-commit pre-push; do
   # Write-then-rename so a hook running in another clone never reads a half-written wrapper.
