@@ -50,12 +50,13 @@ enum TestSupport {
     /// scratch-repo subprocesses (including the hooks they launch) can never resolve the caller's
     /// repository instead of their own.
     @discardableResult
-    static func shell(_ arguments: [String], cwd: URL? = nil) -> (Int32, String) {
+    static func shell(_ arguments: [String], cwd: URL? = nil, environment overrides: [String: String] = [:]) -> (Int32, String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys where key.hasPrefix("GIT_") { environment.removeValue(forKey: key) }
+        for (key, value) in overrides { environment[key] = value }
         process.environment = environment
         if let cwd { process.currentDirectoryURL = cwd }
         let pipe = Pipe()

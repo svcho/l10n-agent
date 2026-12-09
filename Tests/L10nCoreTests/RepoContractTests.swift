@@ -69,6 +69,50 @@ struct RepoContractTests {
         #expect(hyphenResult.0 == 0, "\(hyphenResult.1)")
     }
 
+    /// The installed hook entry points live outside the worktree and fail closed when a sparse
+    /// checkout excludes .githooks/, so git can never silently skip the gates.
+    @Test func installedHooksWrapVersionedHooksAndFailClosedWhenMissing() throws {
+        let checkScript = "#!/usr/bin/env bash\necho CHECK-RAN\n"
+        let hookSource = try String(contentsOf: Self.repoRoot.appendingPathComponent(".githooks/pre-push"), encoding: .utf8)
+        let repo = try scratchRepo(
+            script: "scripts/install-hooks.sh",
+            files: [
+                "scripts/check.sh": checkScript,
+                ".githooks/pre-push": hookSource,
+            ])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        #expect(TestSupport.shell(["chmod", "+x", "scripts/check.sh"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "add", "."], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init"], cwd: repo).0 == 0)
+        let head = TestSupport.shell(["git", "rev-parse", "HEAD"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        let zero = String(repeating: "0", count: 40)
+
+        let hooksDir = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-hooks-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: hooksDir) }
+        #expect(
+            TestSupport.shell(["bash", "scripts/install-hooks.sh"], cwd: repo, environment: ["L10N_AGENT_HOOKS_DIR": hooksDir.path]).0 == 0)
+        let hooksPath = TestSupport.shell(["git", "config", "core.hooksPath"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        // install-hooks.sh normalizes to a physical path (pwd -P); resolve both sides.
+        let resolved = URL(fileURLWithPath: hooksPath).resolvingSymlinksInPath().path
+        #expect(resolved == hooksDir.resolvingSymlinksInPath().path, "core.hooksPath=\(hooksPath)")
+        #expect(FileManager.default.fileExists(atPath: hooksDir.appendingPathComponent("pre-push").path))
+
+        // git hook discovery finds the installed wrapper (git hook run does not forward stdin,
+        // so run the wrapper directly for the end-to-end push input).
+        #expect(TestSupport.shell(["git", "hook", "run", "pre-push"], cwd: repo).0 == 0)
+        let pushLine = "refs/heads/x \(head) refs/heads/main \(zero)"
+        let ran = TestSupport.shell(
+            ["bash", "-c", "printf '%s\\n' \"$1\" | bash \"$2\"", "sh", pushLine, hooksDir.appendingPathComponent("pre-push").path],
+            cwd: repo)
+        #expect(ran.0 == 0 && ran.1.contains("CHECK-RAN"), "\(ran.1)")
+
+        #expect(TestSupport.shell(["git", "sparse-checkout", "init", "--cone"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "sparse-checkout", "set", "scripts"], cwd: repo).0 == 0)
+        let failClosed = TestSupport.shell(["git", "hook", "run", "pre-push"], cwd: repo)
+        #expect(failClosed.0 != 0 && failClosed.1.contains("missing"), "\(failClosed.1)")
+        #expect(TestSupport.shell(["git", "sparse-checkout", "disable"], cwd: repo).0 == 0)
+    }
+
     @Test func scratchGitSubprocessesIgnoreInheritedGitEnvironment() throws {
         let outer = try scratchRepo(script: ".githooks/pre-push", files: ["scripts/check.sh": "#!/usr/bin/env bash\n"])
         defer { try? FileManager.default.removeItem(at: outer) }

@@ -90,7 +90,7 @@ L10N001-L10N006 (code), L10N100-L10N113 (catalogs). IDs are stable; add new rule
 
 ## Checks
 
-Run `scripts/check.sh` before committing or merging; it is the only gate (format, secret scan, warnings-as-errors build, source contracts and all tests). Fix formatting with `scripts/format.sh`. `scripts/install-hooks.sh` installs the pre-commit and pre-push hooks (pre-push runs `check.sh` for `main` and `release/*`).
+Run `scripts/check.sh` before committing or merging; it is the only gate (format, secret scan, warnings-as-errors build, source contracts and all tests). Fix formatting with `scripts/format.sh`. `scripts/install-hooks.sh` installs the pre-commit and pre-push hooks from a wrapper dir outside the worktree (pre-push runs `check.sh` for `main` and `release/*`); the wrappers exec `.githooks/` and fail closed if a sparse checkout excludes it; if the config dir is deleted, re-run the script to restore the gates.
 
 ## Release and docs policy
 
