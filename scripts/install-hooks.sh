@@ -33,10 +33,23 @@ while [ ! -d "$existing" ]; do
   rest="/$(basename "$existing")$rest"
   existing=$(dirname "$existing")
 done
-hooks_dir="$(cd -P "$existing" && pwd -P)$rest"
+# A trailing newline in a directory name would be stripped by command substitution; keep it
+# visible with a sentinel and refuse such paths.
+physical=$(cd -P "$existing" && pwd -P && printf x)
+physical=${physical%x}
+physical=${physical%$'\n'}
+case "$physical" in
+  *$'\n'*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR resolves to a path with a newline" >&2; exit 1 ;;
+esac
+hooks_dir="$physical$rest"
 # The wrappers must live outside the worktree; a dir inside it could be sparse-excluded.
 # Compare by filesystem identity (-ef) so case-insensitive volumes and aliases cannot slip by.
-toplevel=$(git rev-parse --show-toplevel)
+toplevel=$(git rev-parse --show-toplevel && printf x)
+toplevel=${toplevel%x}
+toplevel=${toplevel%$'\n'}
+case "$toplevel" in
+  *$'\n'*) echo "install-hooks.sh: refusing a worktree path with a newline" >&2; exit 1 ;;
+esac
 probe="$hooks_dir"
 while :; do
   if [ -e "$probe" ] && [ "$probe" -ef "$toplevel" ]; then

@@ -160,6 +160,17 @@ struct RepoContractTests {
             environment: ["L10N_AGENT_HOOKS_DIR": repo.path + "/escape/hooks"])
         #expect(escaped.0 == 0, "a symlink leaving the worktree is a legitimate outside dir: \(escaped.1)")
         #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("child/hooks/pre-push").path))
+        // A symlink whose physical target name ends in a newline must not be silently truncated into the worktree.
+        let sneaky = repo.appendingPathComponent("sub\n")
+        try FileManager.default.createDirectory(at: sneaky, withIntermediateDirectories: true)
+        let sneakyLink = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-nl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: sneakyLink) }
+        try FileManager.default.createSymbolicLink(at: sneakyLink, withDestinationURL: sneaky)
+        let newline = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"], cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": sneakyLink.path + "/hooks"])
+        #expect(newline.0 != 0, "\(newline.1)")
+        #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("sub/hooks").path))
     }
 
     @Test func scratchGitSubprocessesIgnoreInheritedGitEnvironment() throws {
