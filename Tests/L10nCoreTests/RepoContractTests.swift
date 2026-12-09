@@ -122,6 +122,22 @@ struct RepoContractTests {
         let after = TestSupport.shell(["git", "config", "core.hooksPath"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(after == hooksPath, "core.hooksPath changed on refusal: \(after)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("rel-hooks").path))
+
+        // A nested path that does not exist yet, and a symlink pointing into the worktree, are refused too.
+        let nested = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"], cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": repo.appendingPathComponent("a/b/hooks").path])
+        #expect(nested.0 != 0 && nested.1.contains("outside the worktree"), "\(nested.1)")
+        #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("a").path))
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-link-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: link) }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: repo)
+        let viaLink = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"], cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": link.appendingPathComponent("new/hooks").path])
+        #expect(viaLink.0 != 0 && viaLink.1.contains("outside the worktree"), "\(viaLink.1)")
+        #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("new").path))
+        #expect(TestSupport.shell(["git", "config", "core.hooksPath"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines) == hooksPath)
     }
 
     @Test func scratchGitSubprocessesIgnoreInheritedGitEnvironment() throws {

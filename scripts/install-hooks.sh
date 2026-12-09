@@ -17,9 +17,16 @@ hooks_dir="${L10N_AGENT_HOOKS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/l10n-agent/
 # directory to exist yet: a relative path would otherwise become a core.hooksPath resolved
 # against whichever worktree git runs the hook from.
 case "$hooks_dir" in /*) ;; *) hooks_dir="$PWD/$hooks_dir" ;; esac
-if [ -d "$(dirname "$hooks_dir")" ]; then
-  hooks_dir=$(cd "$(dirname "$hooks_dir")" && pwd -P)/$(basename "$hooks_dir")
-fi
+# Resolve the deepest existing ancestor physically (symlinks included) and re-append the
+# components that do not exist yet, so a nested new path or a symlink into the worktree
+# cannot slip past the check below.
+existing="$hooks_dir"
+rest=""
+while [ ! -d "$existing" ]; do
+  rest="/$(basename "$existing")$rest"
+  existing=$(dirname "$existing")
+done
+hooks_dir="$(cd "$existing" && pwd -P)$rest"
 # The wrappers must live outside the worktree; a dir inside it could be sparse-excluded.
 toplevel=$(git rev-parse --show-toplevel)
 case "$hooks_dir/" in
