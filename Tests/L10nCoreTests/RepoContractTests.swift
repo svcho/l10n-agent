@@ -141,7 +141,7 @@ struct RepoContractTests {
         let parent = repo.deletingLastPathComponent().path
         let dotdot = TestSupport.shell(
             ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": "\(parent)/missing/../\(repo.lastPathComponent)/new/hooks"])
+            environment: ["L10N_AGENT_HOOKS_DIR": "\(parent)/l10n-missing-\(UUID().uuidString)/../\(repo.lastPathComponent)/new/hooks"])
         #expect(dotdot.0 != 0 && dotdot.1.contains(".."), "\(dotdot.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("new").path))
         let upperPath = "\(parent)/\(repo.lastPathComponent.uppercased())"
