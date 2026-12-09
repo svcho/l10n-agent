@@ -23,32 +23,57 @@ if ! git diff --cached --quiet HEAD -- || ! git diff --quiet --; then
   echo "pre-push: tracked files have uncommitted changes; commit or stash them so scripts/check.sh tests the pushed commit."
   exit 1
 fi
-# git diff honors assume-unchanged/skip-worktree; ls-files -v tags them h (assume-unchanged),
-# S (skip-worktree), s (both). Uppercase H is the normal tracked state and must not match.
-if ! listing=$(git ls-files -v); then
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+# git diff honors assume-unchanged/skip-worktree. ls-files -v -z emits raw NUL-delimited
+# paths (no quoting, so non-ASCII and spaces survive); the tag is one character: any
+# lowercase tag means assume-unchanged and always hides changes from git diff, so it is
+# always refused. S (skip-worktree) is refused when the file still exists on disk
+# (tampering, whatever its path), when sparse checkout is off (an absent S file has no
+# legitimate meaning there), or when the absent file is a build input (under sparse
+# checkout out-of-cone build inputs carry S and are deleted from disk; the check must
+# never run on a partial tree).
+if ! git ls-files -v -z > "$list"; then
   echo "pre-push: could not enumerate tracked files."
   exit 1
 fi
-# Under sparse checkout every out-of-cone file legitimately reports S; that is not tampering.
 sparse=$(git config --bool core.sparseCheckout || true)
-if [ "$sparse" != "true" ]; then
-  hidden=$(printf '%s\n' "$listing" | grep -E '^[Ssh]' || true)
-  if [ -n "$hidden" ]; then
-    echo "pre-push: assume-unchanged/skip-worktree flags would hide changes from scripts/check.sh:"
-    printf '%s\n' "$hidden"
-    exit 1
-  fi
+hidden=
+while IFS= read -r -d '' entry; do
+  tag=${entry%% *}
+  path=${entry#* }
+  case $tag in
+    S)
+      case $path in
+        Sources/*|Tests/*|scripts/*|.githooks/*|Package*.swift|Package.resolved|.swift-format) input=true ;;
+        *) input=false ;;
+      esac
+      if [ "$sparse" != "true" ] || [ "$input" = true ] || [ -e "$path" ] || [ -L "$path" ]; then
+        hidden="$hidden$entry"$'\n'
+      fi
+      ;;
+    [a-z]) hidden="$hidden$entry"$'\n' ;;
+  esac
+done < "$list"
+if [ -n "$hidden" ]; then
+  echo "pre-push: assume-unchanged/skip-worktree flags would hide changes from scripts/check.sh:"
+  printf '%s' "$hidden"
+  exit 1
 fi
 # Untracked inputs that would change the check: sources/tests plus versioned SwiftPM
 # manifests (Package@swift-*.swift), which SwiftPM selects at build time.
-if ! extra_files=$(git ls-files --others -- Sources Tests 'Package*.swift'); then
+if ! git ls-files --others -z -- Sources Tests 'Package*.swift' > "$list"; then
   echo "pre-push: could not enumerate untracked build inputs."
   exit 1
 fi
+extra_files=
+while IFS= read -r -d '' path; do extra_files="$extra_files$path"$'\n'; done < "$list"
 if [ -n "$extra_files" ]; then
   echo "pre-push: untracked files under Sources, Tests or root Package*.swift would affect the check:"
-  printf '%s\n' "$extra_files"
+  printf '%s' "$extra_files"
   exit 1
 fi
+rm -f "$list"
+trap - EXIT
 echo "pre-push: running scripts/check.sh for a push to main or release/*"
 exec scripts/check.sh

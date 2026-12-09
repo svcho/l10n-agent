@@ -65,7 +65,12 @@ struct RepoContractTests {
 
     @Test func prePushChecksOnlyMainAndReleaseBranches() throws {
         let checkScript = "#!/usr/bin/env bash\necho CHECK-RAN\n"
-        let repo = try scratchRepo(script: ".githooks/pre-push", files: ["scripts/check.sh": checkScript])
+        let repo = try scratchRepo(
+            script: ".githooks/pre-push",
+            files: [
+                "scripts/check.sh": checkScript, "docs/Note.md": "note\n", "skills/X.md": "x\n", "Übung.md": "u\n", "Tests/A/t.swift": "let a = 1\n",
+                "Tests/B/t.swift": "let b = 1\n",
+            ])
         defer { try? FileManager.default.removeItem(at: repo) }
         _ = TestSupport.shell(["chmod", "+x", "scripts/check.sh", ".githooks/pre-push"], cwd: repo)
         _ = TestSupport.shell(["git", "add", "."], cwd: repo)
@@ -112,13 +117,61 @@ struct RepoContractTests {
         try FileManager.default.removeItem(at: repo.appendingPathComponent("Package@swift-6.0.swift"))
 
         // skip-worktree/assume-unchanged hide local changes from git diff; the hook must refuse.
+        // The refusal is path-independent: any flagged file still on disk is tampering.
         #expect(TestSupport.shell(["git", "update-index", "--skip-worktree", "scripts/check.sh"], cwd: repo).0 == 0)
         let skipped = push("refs/heads/x \(head) refs/heads/main \(zero)")
-        #expect(skipped.0 != 0 && skipped.1.contains("skip-worktree"), "\(skipped.1)")
+        #expect(skipped.0 != 0 && skipped.1.contains("S scripts/check.sh"), "\(skipped.1)")
         #expect(TestSupport.shell(["git", "update-index", "--no-skip-worktree", "scripts/check.sh"], cwd: repo).0 == 0)
         #expect(TestSupport.shell(["git", "update-index", "--assume-unchanged", "scripts/check.sh"], cwd: repo).0 == 0)
         let assumed = push("refs/heads/x \(head) refs/heads/main \(zero)")
-        #expect(assumed.0 != 0 && assumed.1.contains("assume-unchanged"), "\(assumed.1)")
+        #expect(assumed.0 != 0 && assumed.1.contains("h scripts/check.sh"), "\(assumed.1)")
         #expect(TestSupport.shell(["git", "update-index", "--no-assume-unchanged", "scripts/check.sh"], cwd: repo).0 == 0)
+        // Non-gate paths and non-ASCII names are refused too when the file exists on disk.
+        #expect(TestSupport.shell(["git", "update-index", "--skip-worktree", "docs/Note.md"], cwd: repo).0 == 0)
+        let skippedDocs = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(skippedDocs.0 != 0 && skippedDocs.1.contains("S docs/Note.md"), "\(skippedDocs.1)")
+        #expect(TestSupport.shell(["git", "update-index", "--no-skip-worktree", "docs/Note.md"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "update-index", "--skip-worktree", "Übung.md"], cwd: repo).0 == 0)
+        let skippedUnicode = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(skippedUnicode.0 != 0 && skippedUnicode.1.contains("S Übung.md"), "\(skippedUnicode.1)")
+        #expect(TestSupport.shell(["git", "update-index", "--no-skip-worktree", "Übung.md"], cwd: repo).0 == 0)
+        // Without sparse checkout an S file deleted from disk is refused too.
+        #expect(TestSupport.shell(["git", "update-index", "--skip-worktree", "docs/Note.md"], cwd: repo).0 == 0)
+        try FileManager.default.removeItem(at: repo.appendingPathComponent("docs/Note.md"))
+        let skippedDeleted = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(skippedDeleted.0 != 0 && skippedDeleted.1.contains("S docs/Note.md"), "\(skippedDeleted.1)")
+        #expect(TestSupport.shell(["git", "update-index", "--no-skip-worktree", "docs/Note.md"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "checkout", "--", "docs/Note.md"], cwd: repo).0 == 0)
+
+        // assume-unchanged is refused even with sparse checkout enabled.
+        #expect(TestSupport.shell(["git", "config", "core.sparseCheckout", "true"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "update-index", "--assume-unchanged", "scripts/check.sh"], cwd: repo).0 == 0)
+        let sparseAssumed = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(sparseAssumed.0 != 0 && sparseAssumed.1.contains("h scripts/check.sh"), "\(sparseAssumed.1)")
+        #expect(TestSupport.shell(["git", "update-index", "--no-assume-unchanged", "scripts/check.sh"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "config", "--unset", "core.sparseCheckout"], cwd: repo).0 == 0)
+
+        // Real cone sparse checkout: out-of-cone non-input files carry S but are deleted from
+        // disk, which is legitimate; with the build inputs in cone the push runs the check.
+        #expect(TestSupport.shell(["git", "sparse-checkout", "init", "--cone"], cwd: repo).0 == 0)
+        #expect(TestSupport.shell(["git", "sparse-checkout", "set", "scripts", ".githooks", "Tests"], cwd: repo).0 == 0)
+        let sparseListing = TestSupport.shell(["git", "ls-files", "-v"], cwd: repo).1
+        #expect(sparseListing.contains("S docs/Note.md") && sparseListing.contains("S skills/X.md"), "\(sparseListing)")
+        let sparseOk = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(sparseOk.0 == 0 && sparseOk.1.contains("CHECK-RAN"), "\(sparseOk.1)")
+        // An out-of-cone build input (Tests/B) is refused even though it is absent from disk.
+        #expect(TestSupport.shell(["git", "sparse-checkout", "set", "scripts", ".githooks", "Tests/A"], cwd: repo).0 == 0)
+        let sparseBuildInput = push("refs/heads/x \(head) refs/heads/main \(zero)")
+        #expect(sparseBuildInput.0 != 0 && sparseBuildInput.1.contains("S Tests/B/t.swift"), "\(sparseBuildInput.1)")
+        // With a gate script out of cone the push fails closed (the check script is absent).
+        #expect(TestSupport.shell(["git", "sparse-checkout", "set", "docs", "skills"], cwd: repo).0 == 0)
+        let hookBlob = repo.appendingPathComponent("hook-from-index")
+        #expect(TestSupport.shell(["bash", "-c", "git show HEAD:.githooks/pre-push > \"$1\"", "sh", hookBlob.path], cwd: repo).0 == 0)
+        let sparseGate = TestSupport.shell(
+            ["bash", "-c", "printf '%s\\n' \"$1\" | bash \"$2\"", "hook", "refs/heads/x \(head) refs/heads/main \(zero)", hookBlob.path],
+            cwd: repo)
+        #expect(sparseGate.0 != 0, "\(sparseGate.1)")
+        #expect(TestSupport.shell(["git", "sparse-checkout", "disable"], cwd: repo).0 == 0)
+        try? FileManager.default.removeItem(at: hookBlob)
     }
 }
