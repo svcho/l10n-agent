@@ -58,6 +58,7 @@ struct SourceContractTests {
             func output() { Swift.print("hello") }
             let handle = FileHandle.standardOutput
             let qualified = Foundation.FileHandle.standardOutput
+            Foundation.puts("hello")
             try data.write(
                 to: url
             )
@@ -87,10 +88,32 @@ struct SourceContractTests {
                 "Sources/L10nCore/Ü.swift:20: stdout writes belong in the CLI target",
                 "Sources/L10nCore/Ü.swift:21: stdout writes belong in the CLI target",
                 "Sources/L10nCore/Ü.swift:22: stdout writes belong in the CLI target",
-                "Sources/L10nCore/Ü.swift:23: use the atomic writer or FileTransaction for direct file writes",
-                "Sources/L10nCore/Ü.swift:28: use the atomic writer or FileTransaction for direct file writes",
-                "Sources/L10nCore/Ü.swift:32: use the atomic writer or FileTransaction for direct file writes",
-                "Sources/L10nCore/Ü.swift:36: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:23: stdout writes belong in the CLI target",
+                "Sources/L10nCore/Ü.swift:24: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:29: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:31: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:33: use the atomic writer or FileTransaction for direct file writes",
+                "Sources/L10nCore/Ü.swift:37: use the atomic writer or FileTransaction for direct file writes",
+            ])
+    }
+
+    @Test func onlySupportSwiftMayContainTheRawWriters() {
+        let rule = SourceRules(path: "Sources/L10nCore/Support/Support.swift", allowedImports: ["Foundation"], allowsStdout: false)
+        let findings = rule.check(
+            #"""
+            enum AtomicFile {
+                static func write(_ d: Data, to u: URL) throws { try d.write(to: u) }
+            }
+            struct FileTransaction {
+                mutating func write(_ d: Data, to u: URL) throws { try d.write(to: u) }
+            }
+            struct Other {
+                func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
+            }
+            """#)
+        #expect(
+            findings == [
+                "Sources/L10nCore/Support/Support.swift:8: use the atomic writer or FileTransaction for direct file writes"
             ])
     }
 }
@@ -164,19 +187,23 @@ private final class SourceRuleVisitor: SyntaxVisitor {
         let owner = member?.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
         let name = bareName ?? memberName
         let labels = node.arguments.compactMap { $0.label?.text }
-        if !rules.allowsStdout, bareName != nil || owner == "Swift", let name,
+        // Any receiver qualifier counts: Foundation.puts writes to stdout just like Swift.print.
+        if !rules.allowsStdout, let name,
             ["print", "debugPrint", "dump", "puts", "putchar"].contains(name), !labels.contains("to")
         {
             report(node, "stdout writes belong in the CLI target")
         }
         // Direct writes are `data.write(to:)`-style: the destination is the first label. The
         // sanctioned writers take the payload first (`AtomicFile.write(data, to: url)`), and the
-        // only legal raw writes live inside the AtomicFile/FileTransaction types themselves.
+        // only legal raw writes live inside the AtomicFile/FileTransaction types declared in
+        // Support.swift itself; a same-named type anywhere else is not exempt.
         let firstLabel = node.arguments.first?.label?.text
         let nearestType = sequence(first: Syntax(node), next: { $0.parent })
             .compactMap { typeDeclName($0) }
             .first
-        let insideAtomicWriter = nearestType.map { ["AtomicFile", "FileTransaction"].contains($0) } == true
+        let insideAtomicWriter =
+            rules.path == "Sources/L10nCore/Support/Support.swift"
+            && nearestType.map { ["AtomicFile", "FileTransaction"].contains($0) } == true
         if !insideAtomicWriter,
             (memberName == "write" && firstLabel.map { $0 == "to" || $0 == "toFile" } == true)
                 || (memberName == "createFile" && firstLabel == "atPath")

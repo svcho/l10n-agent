@@ -26,9 +26,10 @@ struct GoldenLintTests {
             try FileManager.default.createDirectory(at: Self.goldenDirectory, withIntermediateDirectories: true)
             try rendered.write(to: golden, atomically: true, encoding: .utf8)
         }
-        let expected = try String(contentsOf: golden, encoding: .utf8)
+        // Compare bytes, not Strings: canonically equivalent Unicode must not compare equal.
+        let expected = try Data(contentsOf: golden)
         #expect(
-            rendered == expected,
+            Data(rendered.utf8) == expected,
             "lint \(format.rawValue) output changed. If intentional, run UPDATE_GOLDEN=1 swift test --filter GoldenLintTests and review the golden diff."
         )
     }

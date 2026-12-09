@@ -18,7 +18,7 @@ if ! configuration=$(git show :.swift-format); then
 fi
 while IFS= read -r -d '' path; do
   # :0: pins stage 0 so a root-level file named like "0:Example.swift" is not misparsed.
-  if ! git show ":0:$path" | swift format lint --strict --configuration "$configuration" --assume-filename "$path" -; then
+  if ! git show ":0:$path" | swift format lint --strict --configuration "$configuration" --assume-filename="$path" -; then
     echo "Run scripts/format.sh and stage the result."
     exit 1
   fi

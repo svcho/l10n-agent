@@ -61,6 +61,35 @@ struct RepoContractTests {
         #expect(rejected.0 != 0 && rejected.1.contains(name), "\(rejected.1)")
         let accepted = try check(staged: good, worktree: bad)
         #expect(accepted.0 == 0, "\(accepted.1)")
+        // A leading-hyphen filename must not be parsed as a swift-format option.
+        let hyphen = "-name.swift"
+        try good.write(to: repo.appendingPathComponent(hyphen), atomically: true, encoding: .utf8)
+        #expect(TestSupport.shell(["git", "add", "--", hyphen], cwd: repo).0 == 0)
+        let hyphenResult = TestSupport.shell(["bash", ".githooks/pre-commit"], cwd: repo)
+        #expect(hyphenResult.0 == 0, "\(hyphenResult.1)")
+    }
+
+    @Test func scratchGitSubprocessesIgnoreInheritedGitEnvironment() throws {
+        let outer = try scratchRepo(script: ".githooks/pre-push", files: ["scripts/check.sh": "#!/usr/bin/env bash\n"])
+        defer { try? FileManager.default.removeItem(at: outer) }
+        #expect(TestSupport.shell(["git", "add", "."], cwd: outer).0 == 0)
+        #expect(TestSupport.shell(["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "outer"], cwd: outer).0 == 0)
+        let outerHead = TestSupport.shell(["git", "rev-parse", "HEAD"], cwd: outer).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outerTree = TestSupport.shell(["git", "write-tree"], cwd: outer).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        setenv("GIT_DIR", outer.appendingPathComponent(".git").path, 1)
+        setenv("GIT_WORK_TREE", outer.path, 1)
+        setenv("GIT_INDEX_FILE", outer.appendingPathComponent(".git/index").path, 1)
+        defer {
+            unsetenv("GIT_DIR")
+            unsetenv("GIT_WORK_TREE")
+            unsetenv("GIT_INDEX_FILE")
+        }
+        let inner = try scratchRepo(script: ".githooks/pre-push", files: ["scripts/check.sh": "#!/usr/bin/env bash\necho INNER\n"])
+        defer { try? FileManager.default.removeItem(at: inner) }
+        #expect(TestSupport.shell(["git", "add", "."], cwd: inner).0 == 0)
+        #expect(TestSupport.shell(["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "inner"], cwd: inner).0 == 0)
+        #expect(TestSupport.shell(["git", "rev-parse", "HEAD"], cwd: outer).1.trimmingCharacters(in: .whitespacesAndNewlines) == outerHead)
+        #expect(TestSupport.shell(["git", "write-tree"], cwd: outer).1.trimmingCharacters(in: .whitespacesAndNewlines) == outerTree)
     }
 
     @Test func prePushChecksOnlyMainAndReleaseBranches() throws {

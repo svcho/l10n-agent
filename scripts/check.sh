@@ -15,7 +15,7 @@ step "Secret scan"
 scripts/secret-scan.sh
 
 step "Build, project rules and tests (warnings are errors)"
-swift test -Xswiftc -warnings-as-errors
+UPDATE_GOLDEN=0 swift test -Xswiftc -warnings-as-errors
 
 echo
 echo "All checks passed in $(( $(date +%s) - start ))s."
