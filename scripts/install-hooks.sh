@@ -6,7 +6,8 @@
 # L10N_AGENT_HOOKS_DIR): a sparse checkout that excludes .githooks/ would make git silently
 # skip hooks installed at .githooks, so the wrappers fail closed when the versioned hook is
 # missing. Hooks run with the repository root as working directory, so the wrappers are
-# repo-agnostic and shared safely between clones.
+# repo-agnostic and shared safely between clones. Note: a future hook added to this list
+# will also fail closed in older clones sharing the dir until they re-run this script.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 hooks_dir="${L10N_AGENT_HOOKS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/l10n-agent/hooks}"
@@ -14,8 +15,15 @@ mkdir -p "$hooks_dir"
 # Normalize to an absolute path: a relative XDG_CONFIG_HOME would otherwise become a
 # relative core.hooksPath resolved against the worktree root.
 hooks_dir=$(cd "$hooks_dir" && pwd -P)
+# The wrappers must live outside the worktree; a dir inside it could be sparse-excluded.
+toplevel=$(git rev-parse --show-toplevel)
+case "$hooks_dir/" in
+  "$toplevel"/*) echo "install-hooks.sh: L10N_AGENT_HOOKS_DIR must be outside the worktree ($hooks_dir)" >&2; exit 1 ;;
+esac
 for hook in pre-commit pre-push; do
-  cat > "$hooks_dir/$hook" <<EOF
+  # Write-then-rename so a hook running in another clone never reads a half-written wrapper.
+  tmp="$hooks_dir/.$hook.$$"
+  cat > "$tmp" <<EOF
 #!/usr/bin/env bash
 # Installed by scripts/install-hooks.sh; runs the versioned .githooks/$hook and fails closed
 # if it is missing (e.g. a sparse checkout excluded .githooks/).
@@ -26,7 +34,8 @@ if [ ! -f ".githooks/$hook" ]; then
 fi
 exec bash ".githooks/$hook" "\$@"
 EOF
-  chmod +x "$hooks_dir/$hook"
+  chmod +x "$tmp"
+  mv -f "$tmp" "$hooks_dir/$hook"
 done
 git config core.hooksPath "$hooks_dir"
 echo "Git hooks installed (core.hooksPath=$hooks_dir wrapping .githooks/)."

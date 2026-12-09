@@ -111,6 +111,13 @@ struct RepoContractTests {
         let failClosed = TestSupport.shell(["git", "hook", "run", "pre-push"], cwd: repo)
         #expect(failClosed.0 != 0 && failClosed.1.contains("missing"), "\(failClosed.1)")
         #expect(TestSupport.shell(["git", "sparse-checkout", "disable"], cwd: repo).0 == 0)
+
+        // A hooks dir inside the worktree would be sparse-excludable; the installer refuses it.
+        let inside = TestSupport.shell(
+            ["bash", "scripts/install-hooks.sh"],
+            cwd: repo,
+            environment: ["L10N_AGENT_HOOKS_DIR": repo.appendingPathComponent("rel-hooks").path])
+        #expect(inside.0 != 0 && inside.1.contains("outside the worktree"), "\(inside.1)")
     }
 
     @Test func scratchGitSubprocessesIgnoreInheritedGitEnvironment() throws {
