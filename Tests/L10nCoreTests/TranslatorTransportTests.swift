@@ -39,3 +39,12 @@ struct TranslatorTransportTests {
         #expect(message?.contains("NSURLErrorDomain") == false)
     }
 }
+
+@Suite("Translator endpoint text")
+struct TranslatorEndpointTests {
+    @Test func endpointDropsPathAndKeepsIPv6Brackets() {
+        #expect(HTTP.endpoint(URL(string: "http://localhost:11434/api/tags")!) == "http://localhost:11434")
+        #expect(HTTP.endpoint(URL(string: "http://[::1]:1234/v1/models?x=1")!) == "http://[::1]:1234")
+        #expect(HTTP.endpoint(URL(string: "https://user:pw@example.com/v1")!) == "https://example.com")
+    }
+}

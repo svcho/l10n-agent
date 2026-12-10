@@ -55,22 +55,43 @@ public enum HTTP {
         if url.path.hasPrefix("/v1/"), let key = ProcessInfo.processInfo.environment["L10N_AGENT_API_KEY"], !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
-        // Unreachable servers read as nil so callers report them in their own words.
-        guard let (data, response) = try? await send(request, timeout: timeout),
-            let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status)
-        else { return nil }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await send(request, timeout: timeout)
+        } catch is L10nError {
+            // Unreachable servers read as nil so callers report them in their own words.
+            return nil
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
     }
 
     /// Sends a request, turning transport failures (server not running, timeout) into a
-    /// short translator error instead of a raw `NSError` dump.
+    /// short translator error instead of a raw `NSError` dump. Cancellation stays cancellation.
     private static func send(_ request: URLRequest, timeout: TimeInterval) async throws -> (Data, URLResponse) {
         do {
             return try await session(timeout).data(for: request)
         } catch let error as URLError {
-            let target = request.url.map { "\($0.scheme ?? "http")://\($0.host ?? "")\($0.port.map { ":\($0)" } ?? "")" } ?? "the translator"
+            if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+            let target = request.url.map(endpoint) ?? "the translator"
+            if error.code == .timedOut {
+                throw L10nError.translator(
+                    "\(target) did not answer within \(Int(timeout)) seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
+            }
             throw L10nError.translator("Could not reach \(target): \(error.localizedDescription) Is the translator server running?")
         }
+    }
+
+    /// Scheme, host and port of `url` (no path, query or credentials).
+    static func endpoint(_ url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return url.absoluteString }
+        components.user = nil
+        components.password = nil
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        return components.string ?? url.absoluteString
     }
 
     private static func session(_ timeout: TimeInterval) -> URLSession {
