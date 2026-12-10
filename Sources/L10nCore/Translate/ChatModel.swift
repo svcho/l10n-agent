@@ -77,7 +77,7 @@ public enum HTTP {
             let target = request.url.map(endpoint) ?? "the translator"
             if error.code == .timedOut {
                 throw L10nError.translator(
-                    "\(target) did not answer within \(Int(timeout)) seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
+                    "\(target) did not answer within \(Int(timeout.rounded(.up))) seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
             }
             throw L10nError.translator("Could not reach \(target): \(error.localizedDescription) Is the translator server running?")
         }
@@ -130,7 +130,7 @@ public struct OllamaChatModel: ChatModel {
     public static func installedModels(baseURL: URL, timeout: TimeInterval = 5) async throws -> [InstalledModel] {
         guard let json = try await HTTP.getJSON(baseURL.appendingPathComponent("api/tags"), timeout: timeout) as? [String: Any],
             let models = json["models"] as? [[String: Any]]
-        else { throw L10nError.translator("Ollama is not reachable at \(baseURL.absoluteString). Start it with `ollama serve`.") }
+        else { throw L10nError.translator("Ollama is not reachable at \(HTTP.endpoint(baseURL)). Start it with `ollama serve`.") }
         return models.compactMap { model in
             guard let name = model["name"] as? String else { return nil }
             let remote = model["remote_host"] != nil || isCloudName(name)
@@ -186,7 +186,7 @@ public struct OpenAICompatibleChatModel: ChatModel {
     public static func availableModels(baseURL: URL, timeout: TimeInterval = 5) async throws -> [String] {
         guard let json = try await HTTP.getJSON(baseURL.appendingPathComponent("v1/models"), timeout: timeout) as? [String: Any],
             let models = json["data"] as? [[String: Any]]
-        else { throw L10nError.translator("No OpenAI-compatible server is reachable at \(baseURL.absoluteString).") }
+        else { throw L10nError.translator("No OpenAI-compatible server is reachable at \(HTTP.endpoint(baseURL)).") }
         return models.compactMap { $0["id"] as? String }
     }
 
