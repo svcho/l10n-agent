@@ -44,7 +44,7 @@ public enum HTTP {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await session(timeout).data(for: request)
+        let (data, response) = try await send(request, timeout: timeout)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let text = String(data: data, encoding: .utf8) ?? ""
         return (status, try? JSONSerialization.jsonObject(with: data), text)
@@ -55,9 +55,22 @@ public enum HTTP {
         if url.path.hasPrefix("/v1/"), let key = ProcessInfo.processInfo.environment["L10N_AGENT_API_KEY"], !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await session(timeout).data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return nil }
+        // Unreachable servers read as nil so callers report them in their own words.
+        guard let (data, response) = try? await send(request, timeout: timeout),
+            let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status)
+        else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    /// Sends a request, turning transport failures (server not running, timeout) into a
+    /// short translator error instead of a raw `NSError` dump.
+    private static func send(_ request: URLRequest, timeout: TimeInterval) async throws -> (Data, URLResponse) {
+        do {
+            return try await session(timeout).data(for: request)
+        } catch let error as URLError {
+            let target = request.url.map { "\($0.scheme ?? "http")://\($0.host ?? "")\($0.port.map { ":\($0)" } ?? "")" } ?? "the translator"
+            throw L10nError.translator("Could not reach \(target): \(error.localizedDescription) Is the translator server running?")
+        }
     }
 
     private static func session(_ timeout: TimeInterval) -> URLSession {

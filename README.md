@@ -120,6 +120,8 @@ Saved plans are treated as untrusted input. `apply` re-scans every file and take
 | `rules` | List lint rules. |
 | `mcp` | Run the MCP server over stdio. |
 
+Exit codes: `0` success; `1` findings at `--fail-on`, coverage below `--fail-under`, or an unexpected error; `2` a configuration or input error; `3` the translator is unreachable or unavailable, or some strings failed to translate.
+
 All commands accept `--path <project root>` (default: current directory). `--format json` is available for `lint`, `fix`, `translate`, `set-translation`, `migrate`, `status` and `doctor`.
 
 ## Lint rules

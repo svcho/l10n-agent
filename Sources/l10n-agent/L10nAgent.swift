@@ -32,6 +32,7 @@ func execute(_ body: () async throws -> Int32) async throws {
         if code != 0 { throw ExitCode(code) }
     } catch let error as L10nError {
         printError(error)
+        if case .translator = error { throw ExitCode(ExitCodes.translator) }
         throw ExitCode(ExitCodes.usage)
     }
 }
