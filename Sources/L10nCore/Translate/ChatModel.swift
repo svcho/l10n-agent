@@ -86,7 +86,10 @@ public enum HTTP {
     /// counts as reachable. Throws a one-line translator error otherwise.
     static func probe(_ url: URL, timeout: TimeInterval, unreachable: String) async throws {
         do {
-            try await receiveHeaders(URLRequest(url: url, timeoutInterval: timeout), timeout: timeout)
+            // HEAD: the status line is the whole answer, so no body can keep the probe waiting.
+            var request = URLRequest(url: url, timeoutInterval: timeout)
+            request.httpMethod = "HEAD"
+            try await receiveHeaders(request, timeout: timeout)
         } catch TransportFailure.timedOut(let target, let seconds) {
             throw L10nError.translator("\(target) did not answer within \(seconds) seconds. Is it overloaded or still starting?")
         } catch is TransportFailure {

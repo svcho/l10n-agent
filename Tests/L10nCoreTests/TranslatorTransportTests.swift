@@ -61,9 +61,8 @@ struct TranslatorTransportTests {
     }
 
     @Test func probeNeedsOnlyTheResponseHeaders() async throws {
-        // Headers promise a body that never comes; waiting for it would time out. Without a
-        // Content-Type, CFNetwork sniffs the body before delivering the response.
-        let server = try OneShotServer(reply: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{", holdSeconds: 4)
+        // Headers alone, then a body that never comes; waiting for it would time out.
+        let server = try OneShotServer(reply: "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n", holdSeconds: 4)
         try await HTTP.probe(server.url.appendingPathComponent("v1/models"), timeout: 2, unreachable: "unreachable")
     }
 
