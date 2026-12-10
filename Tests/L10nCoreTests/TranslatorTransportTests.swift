@@ -50,8 +50,18 @@ struct TranslatorTransportTests {
         #expect(translator.detail.contains("No OpenAI-compatible server is reachable at http://127.0.0.1:1."))
     }
 
+    @Test func redirectsAreNeverFollowed() async throws {
+        // The redirect target never answers; following it would time out instead.
+        let silent = try SilentServer()
+        let server = try OneShotServer(
+            reply: "HTTP/1.1 307 Temporary Redirect\r\nLocation: \(silent.url.absoluteString)/v1/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let model = OpenAICompatibleChatModel(baseURL: server.url, model: "m", temperature: 0, timeout: 2)
+        let message = await translatorMessage { _ = try await model.complete(system: "s", user: "u") }
+        #expect(message?.hasPrefix("Server returned HTTP 307") == true, "\(message ?? "no error")")
+    }
+
     @Test func doctorAcceptsAServerWithoutAModelList() async throws {
-        let server = try NotFoundServer()
+        let server = try OneShotServer()
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\ntranslator:\n  provider: openai\n  baseURL: \(server.url.absoluteString)\n  model: m\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
@@ -95,13 +105,13 @@ final class SilentServer {
     deinit { close(fd) }
 }
 
-/// A loopback server that answers one request with `404 Not Found` and then closes. The
+/// A loopback server that answers one request with a fixed reply and then closes. The
 /// serving thread owns the listening socket, so its descriptor is never closed while
 /// `accept` still waits on it (a reused descriptor could steal another test's connection).
-struct NotFoundServer {
+struct OneShotServer {
     let url: URL
 
-    init() throws {
+    init(reply text: String = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") throws {
         let listener = try SilentServer.open()
         url = URL(string: "http://127.0.0.1:\(listener.port)")!
         Thread.detachNewThread {
@@ -109,7 +119,7 @@ struct NotFoundServer {
             if client >= 0 {
                 var buffer = [UInt8](repeating: 0, count: 4096)
                 _ = read(client, &buffer, buffer.count)
-                let reply = Array("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                let reply = Array(text.utf8)
                 _ = reply.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
                 close(client)
             }

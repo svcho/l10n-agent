@@ -105,11 +105,25 @@ public enum HTTP {
     private static func send(_ request: URLRequest, timeout: TimeInterval) async throws -> (Data, URLResponse) {
         do {
             return try await session(timeout).data(for: request)
-        } catch let error as URLError {
-            if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+        } catch {
+            // URL loading errors may arrive as URLError or as a plain NSError in its domain.
+            let nsError = error as NSError
+            guard nsError.domain == NSURLErrorDomain else { throw error }
+            if nsError.code == NSURLErrorCancelled || Task.isCancelled { throw CancellationError() }
             let target = request.url.map(endpoint) ?? "the translator"
-            if error.code == .timedOut { throw TransportFailure.timedOut(target: target, seconds: Int(timeout.rounded(.up))) }
-            throw TransportFailure.unreachable(target: target, reason: error.localizedDescription)
+            if nsError.code == NSURLErrorTimedOut { throw TransportFailure.timedOut(target: target, seconds: Int(timeout.rounded(.up))) }
+            throw TransportFailure.unreachable(target: target, reason: nsError.localizedDescription)
+        }
+    }
+
+    /// Redirects are never followed: a 3xx is returned as the response. Following one could
+    /// resend a request body (strings to translate) to a host the local-only check never saw.
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
         }
     }
 
@@ -128,7 +142,7 @@ public enum HTTP {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = timeout
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
 
     public static func isLocal(_ url: URL) -> Bool {
