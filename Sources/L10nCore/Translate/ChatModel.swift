@@ -82,6 +82,18 @@ public enum HTTP {
         return try? JSONSerialization.jsonObject(with: data)
     }
 
+    /// Whether a server answers at `url` at all: any HTTP response, even an error status,
+    /// counts as reachable. Throws a one-line translator error otherwise.
+    static func probe(_ url: URL, timeout: TimeInterval, unreachable: String) async throws {
+        do {
+            _ = try await send(URLRequest(url: url, timeoutInterval: timeout), timeout: timeout)
+        } catch TransportFailure.timedOut(let target, let seconds) {
+            throw L10nError.translator("\(target) did not answer within \(seconds) seconds. Is it overloaded or still starting?")
+        } catch is TransportFailure {
+            throw L10nError.translator(unreachable)
+        }
+    }
+
     /// Why a request never got an HTTP response. Cancellation stays `CancellationError`.
     enum TransportFailure: Error {
         case timedOut(target: String, seconds: Int)

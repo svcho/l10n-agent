@@ -49,6 +49,17 @@ struct TranslatorTransportTests {
         #expect(translator.status == .warning)
         #expect(translator.detail.contains("No OpenAI-compatible server is reachable at http://127.0.0.1:1."))
     }
+
+    @Test func doctorAcceptsAServerWithoutAModelList() async throws {
+        let server = try NotFoundServer()
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de]\ntranslator:\n  provider: openai\n  baseURL: \(server.url.absoluteString)\n  model: m\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
+        ])
+        let report = await DoctorCommand.run(project: try Project.discover(root: root))
+        let translator = try #require(report.checks.first { $0.name == "translator" })
+        #expect(translator.status == .ok, "\(translator.detail)")
+    }
 }
 
 /// A loopback listener that never accepts: connections complete in the kernel backlog
@@ -58,6 +69,11 @@ final class SilentServer {
     let port: UInt16
 
     init() throws {
+        (fd, port) = try Self.open()
+    }
+
+    /// A listening loopback socket on an ephemeral port.
+    static func open() throws -> (fd: Int32, port: UInt16) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
@@ -71,13 +87,35 @@ final class SilentServer {
             if fd >= 0 { close(fd) }
             throw POSIXError(.EADDRNOTAVAIL)
         }
-        self.fd = fd
-        port = UInt16(bigEndian: address.sin_port)
+        return (fd, UInt16(bigEndian: address.sin_port))
     }
 
     var url: URL { URL(string: "http://127.0.0.1:\(port)")! }
 
     deinit { close(fd) }
+}
+
+/// A loopback server that answers one request with `404 Not Found` and then closes. The
+/// serving thread owns the listening socket, so its descriptor is never closed while
+/// `accept` still waits on it (a reused descriptor could steal another test's connection).
+struct NotFoundServer {
+    let url: URL
+
+    init() throws {
+        let listener = try SilentServer.open()
+        url = URL(string: "http://127.0.0.1:\(listener.port)")!
+        Thread.detachNewThread {
+            let client = accept(listener.fd, nil, nil)
+            if client >= 0 {
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                _ = read(client, &buffer, buffer.count)
+                let reply = Array("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                _ = reply.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
+                close(client)
+            }
+            close(listener.fd)
+        }
+    }
 }
 
 @Suite("Translator timeouts")

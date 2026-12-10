@@ -60,9 +60,12 @@ public enum DoctorCommand {
         do {
             let model = try await ChatModelFactory.make(config)
             // With translator.model set, the factory never contacts an OpenAI-compatible
-            // server; probe it so doctor does not report a stopped server as ok.
+            // server; probe it so doctor does not report a stopped server as ok. Any HTTP
+            // answer counts: some servers serve chat completions but not /v1/models.
             if config.provider == .openai, config.model != nil, let baseURL = URL(string: config.baseURL) {
-                _ = try await OpenAICompatibleChatModel.availableModels(baseURL: baseURL)
+                try await HTTP.probe(
+                    baseURL.appendingPathComponent("v1/models"), timeout: 5,
+                    unreachable: "No OpenAI-compatible server is reachable at \(HTTP.endpoint(baseURL)).")
             }
             let remote = await ChatModelFactory.isRemote(config, model: model.name)
             checks.append(DoctorCheck(name: "translator", status: .ok, detail: translatorDetail(config, model: model.name, remote: remote)))

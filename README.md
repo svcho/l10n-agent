@@ -120,7 +120,7 @@ Saved plans are treated as untrusted input. `apply` re-scans every file and take
 | `rules` | List lint rules. |
 | `mcp` | Run the MCP server over stdio. |
 
-Exit codes: `0` success; `1` findings at `--fail-on`, coverage below `--fail-under`, refused or failed items (`set-translation`, `migrate`, `keys`), `doctor` errors, or an unexpected error; `2` a configuration, project or input error (including a busy project lock or a changed plan); `3` a translator error (server unreachable or timed out, HTTP error, Apple model unavailable) or strings that failed to translate; `64` invalid command-line usage.
+Exit codes: `0` success; `1` findings at `--fail-on`, coverage below `--fail-under`, refused or failed items (`set-translation`, `migrate`, `keys`), `doctor` errors, or an unexpected error; `2` a configuration, project or input error (including a busy project lock or a changed plan); `3` a translator error (server unreachable or timed out, HTTP error, Apple model unavailable) or strings that failed to translate; `64` invalid command-line usage. `doctor` reports translator problems as warnings and still exits 0, since `lint` and `fix` work without a model.
 
 All commands accept `--path <project root>` (default: current directory). `--format json` is available for `lint`, `fix`, `translate`, `set-translation`, `migrate`, `status` and `doctor`.
 
