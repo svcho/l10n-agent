@@ -44,7 +44,19 @@ public enum HTTP {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await send(request, timeout: timeout)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await send(request, timeout: timeout)
+        } catch let failure as TransportFailure {
+            switch failure {
+            case .timedOut(let target, let seconds):
+                throw L10nError.translator(
+                    "\(target) did not answer within \(seconds) seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
+            case .unreachable(let target, let reason):
+                throw L10nError.translator("Could not reach \(target): \(reason) Is the translator server running?")
+            }
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let text = String(data: data, encoding: .utf8) ?? ""
         return (status, try? JSONSerialization.jsonObject(with: data), text)
@@ -59,7 +71,10 @@ public enum HTTP {
         let response: URLResponse
         do {
             (data, response) = try await send(request, timeout: timeout)
-        } catch is L10nError {
+        } catch TransportFailure.timedOut(let target, let seconds) {
+            // Model listing uses a short fixed deadline, not translator.timeoutSeconds.
+            throw L10nError.translator("\(target) did not list its models within \(seconds) seconds. Is it overloaded or still starting?")
+        } catch is TransportFailure {
             // Unreachable servers read as nil so callers report them in their own words.
             return nil
         }
@@ -67,19 +82,22 @@ public enum HTTP {
         return try? JSONSerialization.jsonObject(with: data)
     }
 
-    /// Sends a request, turning transport failures (server not running, timeout) into a
-    /// short translator error instead of a raw `NSError` dump. Cancellation stays cancellation.
+    /// Why a request never got an HTTP response. Cancellation stays `CancellationError`.
+    enum TransportFailure: Error {
+        case timedOut(target: String, seconds: Int)
+        case unreachable(target: String, reason: String)
+    }
+
+    /// Sends a request, classifying transport failures so callers can report them in one
+    /// line instead of a raw `NSError` dump.
     private static func send(_ request: URLRequest, timeout: TimeInterval) async throws -> (Data, URLResponse) {
         do {
             return try await session(timeout).data(for: request)
         } catch let error as URLError {
             if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
             let target = request.url.map(endpoint) ?? "the translator"
-            if error.code == .timedOut {
-                throw L10nError.translator(
-                    "\(target) did not answer within \(Int(timeout.rounded(.up))) seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
-            }
-            throw L10nError.translator("Could not reach \(target): \(error.localizedDescription) Is the translator server running?")
+            if error.code == .timedOut { throw TransportFailure.timedOut(target: target, seconds: Int(timeout.rounded(.up))) }
+            throw TransportFailure.unreachable(target: target, reason: error.localizedDescription)
         }
     }
 

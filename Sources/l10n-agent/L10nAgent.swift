@@ -212,7 +212,11 @@ enum TranslateText {
                 lines.append("  \(locale): \(count)")
             }
         }
-        for issue in report.failed { lines.append("failed \(issue.key) [\(issue.locale)]: \(issue.reason)") }
+        // Strings a run abort left unattempted share one cause: list them without repeating it.
+        let notAttempted = report.aborted.map { "not attempted: \($0)" }
+        for issue in report.failed {
+            lines.append(issue.reason == notAttempted ? "not attempted \(issue.key) [\(issue.locale)]" : "failed \(issue.key) [\(issue.locale)]: \(issue.reason)")
+        }
         for issue in report.approvedSkipped { lines.append("stale  \(issue.key) [\(issue.locale)]: \(issue.reason)") }
         for warning in report.warnings { lines.append("warning: \(warning)") }
         if let aborted = report.aborted { lines.append("aborted: \(aborted)") }

@@ -59,6 +59,11 @@ public enum DoctorCommand {
         let config = project.config.translator
         do {
             let model = try await ChatModelFactory.make(config)
+            // With translator.model set, the factory never contacts an OpenAI-compatible
+            // server; probe it so doctor does not report a stopped server as ok.
+            if config.provider == .openai, config.model != nil, let baseURL = URL(string: config.baseURL) {
+                _ = try await OpenAICompatibleChatModel.availableModels(baseURL: baseURL)
+            }
             let remote = await ChatModelFactory.isRemote(config, model: model.name)
             checks.append(DoctorCheck(name: "translator", status: .ok, detail: translatorDetail(config, model: model.name, remote: remote)))
             if let detail = languageSupportDetail(model, sourceLanguage: project.sourceLanguage, locales: locales) {

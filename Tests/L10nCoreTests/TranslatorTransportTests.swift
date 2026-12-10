@@ -38,6 +38,70 @@ struct TranslatorTransportTests {
         #expect(message?.hasPrefix("Could not reach http://127.0.0.1:1: ") == true)
         #expect(message?.contains("NSURLErrorDomain") == false)
     }
+
+    @Test func doctorProbesAnOpenAIServerWithAnExplicitModel() async throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de]\ntranslator:\n  provider: openai\n  baseURL: http://127.0.0.1:1\n  model: m\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
+        ])
+        let report = await DoctorCommand.run(project: try Project.discover(root: root))
+        let translator = try #require(report.checks.first { $0.name == "translator" })
+        #expect(translator.status == .warning)
+        #expect(translator.detail.contains("No OpenAI-compatible server is reachable at http://127.0.0.1:1."))
+    }
+}
+
+/// A loopback listener that never accepts: connections complete in the kernel backlog
+/// and requests hang until they time out. Stays offline.
+final class SilentServer {
+    let fd: Int32
+    let port: UInt16
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, length) == 0 && listen(fd, 8) == 0 && getsockname(fd, $0, &length) == 0 }
+        }
+        guard fd >= 0, bound else {
+            if fd >= 0 { close(fd) }
+            throw POSIXError(.EADDRNOTAVAIL)
+        }
+        self.fd = fd
+        port = UInt16(bigEndian: address.sin_port)
+    }
+
+    var url: URL { URL(string: "http://127.0.0.1:\(port)")! }
+
+    deinit { close(fd) }
+}
+
+@Suite("Translator timeouts")
+struct TranslatorTimeoutTests {
+    @Test func chatTimeoutNamesTheConfigKnobs() async throws {
+        let server = try SilentServer()
+        let model = OpenAICompatibleChatModel(baseURL: server.url, model: "m", temperature: 0, timeout: 1)
+        do {
+            _ = try await model.complete(system: "s", user: "u")
+            Issue.record("expected a timeout")
+        } catch let L10nError.translator(message) {
+            #expect(message == "\(server.url.absoluteString) did not answer within 1 seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
+        }
+    }
+
+    @Test func listingTimeoutIsNotReportedAsUnreachable() async throws {
+        let server = try SilentServer()
+        do {
+            _ = try await OllamaChatModel.installedModels(baseURL: server.url, timeout: 1)
+            Issue.record("expected a timeout")
+        } catch let L10nError.translator(message) {
+            #expect(message == "\(server.url.absoluteString) did not list its models within 1 seconds. Is it overloaded or still starting?")
+        }
+    }
 }
 
 @Suite("Translator endpoint text")
