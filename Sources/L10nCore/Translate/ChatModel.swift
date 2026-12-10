@@ -86,7 +86,7 @@ public enum HTTP {
     /// counts as reachable. Throws a one-line translator error otherwise.
     static func probe(_ url: URL, timeout: TimeInterval, unreachable: String) async throws {
         do {
-            _ = try await send(URLRequest(url: url, timeoutInterval: timeout), timeout: timeout)
+            try await receiveHeaders(URLRequest(url: url, timeoutInterval: timeout), timeout: timeout)
         } catch TransportFailure.timedOut(let target, let seconds) {
             throw L10nError.translator("\(target) did not answer within \(seconds) seconds. Is it overloaded or still starting?")
         } catch is TransportFailure {
@@ -103,8 +103,22 @@ public enum HTTP {
     /// Sends a request, classifying transport failures so callers can report them in one
     /// line instead of a raw `NSError` dump.
     private static func send(_ request: URLRequest, timeout: TimeInterval) async throws -> (Data, URLResponse) {
+        let session = session(timeout)
+        // A session retains its delegate until invalidated; one session per request.
+        defer { session.finishTasksAndInvalidate() }
+        return try await classifyingTransportErrors(request, timeout: timeout) { try await session.data(for: request) }
+    }
+
+    /// Waits only for the response headers, then cancels the body.
+    private static func receiveHeaders(_ request: URLRequest, timeout: TimeInterval) async throws {
+        let session = session(timeout)
+        defer { session.invalidateAndCancel() }
+        _ = try await classifyingTransportErrors(request, timeout: timeout) { try await session.bytes(for: request).1 }
+    }
+
+    private static func classifyingTransportErrors<T>(_ request: URLRequest, timeout: TimeInterval, _ body: () async throws -> T) async throws -> T {
         do {
-            return try await session(timeout).data(for: request)
+            return try await body()
         } catch {
             // URL loading errors may arrive as URLError or as a plain NSError in its domain.
             let nsError = error as NSError

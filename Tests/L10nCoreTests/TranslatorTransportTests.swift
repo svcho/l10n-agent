@@ -60,6 +60,13 @@ struct TranslatorTransportTests {
         #expect(message?.hasPrefix("Server returned HTTP 307") == true, "\(message ?? "no error")")
     }
 
+    @Test func probeNeedsOnlyTheResponseHeaders() async throws {
+        // Headers promise a body that never comes; waiting for it would time out. Without a
+        // Content-Type, CFNetwork sniffs the body before delivering the response.
+        let server = try OneShotServer(reply: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{", holdSeconds: 4)
+        try await HTTP.probe(server.url.appendingPathComponent("v1/models"), timeout: 2, unreachable: "unreachable")
+    }
+
     @Test func doctorAcceptsAServerWithoutAModelList() async throws {
         let server = try OneShotServer()
         let root = try TestSupport.makeProject([
@@ -111,7 +118,8 @@ final class SilentServer {
 struct OneShotServer {
     let url: URL
 
-    init(reply text: String = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") throws {
+    /// `holdSeconds` keeps the connection open after the reply (a body that never arrives).
+    init(reply text: String = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", holdSeconds: UInt32 = 0) throws {
         let listener = try SilentServer.open()
         url = URL(string: "http://127.0.0.1:\(listener.port)")!
         Thread.detachNewThread {
@@ -121,6 +129,7 @@ struct OneShotServer {
                 _ = read(client, &buffer, buffer.count)
                 let reply = Array(text.utf8)
                 _ = reply.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
+                if holdSeconds > 0 { sleep(holdSeconds) }
                 close(client)
             }
             close(listener.fd)
