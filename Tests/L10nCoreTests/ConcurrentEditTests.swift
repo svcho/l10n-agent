@@ -50,7 +50,7 @@ struct ConcurrentEditTests {
         try FingerprintStore.load(root: root).fingerprint(catalog: Self.path, key: key, locale: "de")
     }
 
-    @Test(arguments: ["translated", "needs_review"]) func translationsWrittenDuringTheRunAreKept(state: String) async throws {
+    @Test(arguments: ["translated", "needs_review", "new"]) func translationsWrittenDuringTheRunAreKept(state: String) async throws {
         // Request 1 translates a.title; b.title is still planned when the human fills it in.
         let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close")]
         let (root, report) = try await translate(strings) { try Self.set($0, "b.title", "de", "Mensch", state: state) }
@@ -235,6 +235,62 @@ struct ConcurrentEditTests {
         let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
         #expect(report.translated == 1 && report.warnings.count == 1)
         #expect(try fingerprint(root, "a.hint") == "old-source")
+    }
+
+    static func device(_ translations: [String: [String: Any]] = [:]) -> [String: Any] {
+        var localizations: [String: Any] = ["en": ["variations": ["device": ["iphone": TestSupport.unit("Tap"), "mac": TestSupport.unit("Click")]]]]
+        if !translations.isEmpty { localizations["de"] = ["variations": ["device": translations]] }
+        return ["extractionState": "manual", "localizations": localizations]
+    }
+
+    static func changeSource(_ root: URL, _ key: String, device: String, to value: String) throws {
+        try update(root) { catalog in
+            var entry = catalog.entry(key)!
+            var source = entry.localization("en")!
+            source.setUnit(StringUnit(state: "translated", value: value), at: ["variations", "device", device])
+            entry.setLocalization("en", source)
+            catalog.setEntry(key, entry)
+        }
+    }
+
+    /// The source changes while a later, unrelated key is translated.
+    @Test func partlyTranslatedKeyRemembersItsSource() async throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.hint": Self.device(), "b.title": TestSupport.manual("Close")]),
+        ])
+        let model = ScriptedChatModel { _, user in
+            if user.contains("Click") { return #"{"translations":[]}"# }
+            if user.contains("Close") { try Self.changeSource(root, "a.hint", device: "iphone", to: "Touch") }
+            return #"{"translations":[{"id":"1","text":"Neu"}]}"#
+        }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
+        #expect(report.translated == 2 && report.failed.count == 1)
+        let next = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
+        #expect(next.units?.map(\.reason).sorted() == ["missing", "stale"])
+    }
+
+    @Test func fingerprintChangedForTheKeyInFlightIsKept() async throws {
+        let (root, report) = try await translate(["a.hint": Self.device(["mac": TestSupport.unit("Klicken")])]) { root in
+            var store = try FingerprintStore.load(root: root)
+            store.set(catalog: Self.path, key: "a.hint", locale: "de", fingerprint: "from-git")
+            try store.save()
+        }
+        #expect(report.translated == 1)
+        #expect(try fingerprint(root, "a.hint") == "from-git")
+    }
+
+    @Test(arguments: [true, false]) func editsAreReportedWhenTheModelFails(source: Bool) async throws {
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.title": TestSupport.manual("Open")])])
+        let model = ScriptedChatModel { _, _ in
+            try Self.set(root, "a.title", source ? "en" : "de", "Edited")
+            return #"{"translations":[]}"#
+        }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
+        if source {
+            #expect(report.failed.count == 1 && report.failed[0].reason.contains("source text changed"))
+        } else {
+            #expect(report.failed.isEmpty && report.warnings.count == 1)
+        }
     }
 
     /// Both device cases are written by the same run: its own first write is not an outside edit.

@@ -460,47 +460,53 @@ public final class TranslationEngine: @unchecked Sendable {
                 }
                 report.warnings += outcome.warnings
                 var touched: Set<String> = []
-                // Parts of a key written earlier in this run belong to its old source. When that
-                // changed, record the old one, so they become stale instead of being adopted for
-                // the new text (also when the rest of the key failed or is skipped below).
+                // Outside edits come first, whatever the model answered: they are reported and kept.
+                var edited: Set<String> = []
                 for unit in batch {
-                    guard let baseline = baselines[GroupKey(unit.catalog, unit.key, unit.locale)], baseline.written,
-                        let current = Baseline.sourceFingerprint(of: unit, in: loaded), current != baseline.source
-                    else { continue }
-                    loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: unit.locale, fingerprint: baseline.source)
+                    let group = GroupKey(unit.catalog, unit.key, unit.locale)
+                    guard let baseline = baselines[group] else { continue }
+                    // Parts of the key written earlier in this run belong to its old source. When that
+                    // changed, record the old one, so they become stale instead of being adopted.
+                    if baseline.written, let current = Baseline.sourceFingerprint(of: unit, in: loaded), current != baseline.source {
+                        loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: locale, fingerprint: baseline.source)
+                    }
+                    guard let edit = baseline.outsideEdit(of: unit, in: loaded) else { continue }
+                    edited.insert(unit.id)
+                    failedGroups.insert(group)
+                    switch edit {
+                    case .notTranslatable:
+                        report.warnings.append("\(unit.key) [\(locale)]: removed or no longer translatable since the run started; nothing was written")
+                    case .target:
+                        report.warnings.append("\(unit.key) [\(locale)]: its translation was edited or cleared during the run and was left as it is now")
+                    case .source:
+                        report.failed.append(
+                            TranslationIssue(
+                                catalog: unit.catalog, key: unit.key, locale: locale,
+                                reason: "its source text changed during the run, so nothing was written; run translate again"))
+                    }
                 }
-                for (unit, problem) in outcome.failures {
+                for (unit, problem) in outcome.failures where !edited.contains(unit.id) {
                     report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: problem))
                     failedGroups.insert(GroupKey(unit.catalog, unit.key, unit.locale))
                 }
-                for (unit, result) in outcome.results {
+                for (unit, result) in outcome.results where !edited.contains(unit.id) {
                     let group = GroupKey(unit.catalog, unit.key, unit.locale)
                     guard var baseline = baselines[group] else { continue }
-                    if let edit = baseline.outsideEdit(of: unit, in: loaded) {
-                        failedGroups.insert(group)
-                        switch edit {
-                        case .notTranslatable:
-                            report.warnings.append("\(unit.key) [\(locale)]: removed or no longer translatable since the run started; nothing was written")
-                        case .target:
-                            report.warnings.append("\(unit.key) [\(locale)]: its translation was edited or cleared during the run and was left as it is now")
-                        case .source:
-                            report.failed.append(
-                                TranslationIssue(
-                                    catalog: unit.catalog, key: unit.key, locale: locale,
-                                    reason: "its source text changed during the run, so nothing was written; run translate again"))
-                        }
-                        continue
-                    }
                     write(result, for: unit, into: &loaded)
-                    baseline.recordWrite(of: unit, in: loaded)
-                    baselines[group] = baseline
                     touched.insert(unit.catalog)
                     report.translated += 1
                     report.perLocale[locale, default: 0] += 1
                     outstanding[group]?.remove(unit.id)
-                    if outstanding[group]?.isEmpty == true, !failedGroups.contains(group), !loaded.untouchedLocales.contains(unit.locale) {
-                        loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: unit.locale, fingerprint: baseline.source)
+                    let complete = outstanding[group]?.isEmpty == true && !failedGroups.contains(group)
+                    let recorded = loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: locale)
+                    // A part of a key without a fingerprint is recorded right away: the rest may fail,
+                    // and the source may change before the next run. An existing fingerprint is replaced
+                    // only once the key is complete, and never when someone else changed it meanwhile.
+                    if recorded == baseline.fingerprint, complete || recorded == nil {
+                        loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: locale, fingerprint: baseline.source)
                     }
+                    baseline.recordWrite(of: unit, in: loaded)
+                    baselines[group] = baseline
                 }
                 try saveTouched(&loaded, catalogs: touched)
                 done += batch.count
@@ -539,6 +545,8 @@ public final class TranslationEngine: @unchecked Sendable {
         let source: String
         private let sourceLanguage: String
         private var target: Data?
+        /// The fingerprint recorded for the translation.
+        private(set) var fingerprint: String?
         /// Whether this run already wrote a part of the translation.
         private(set) var written = false
 
@@ -549,6 +557,7 @@ public final class TranslationEngine: @unchecked Sendable {
             self.source = source
             sourceLanguage = catalog.sourceLanguage
             target = Self.content(entry.localization(unit.locale))
+            fingerprint = loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: unit.locale)
         }
 
         static func sourceFingerprint(of unit: TranslationUnit, in loaded: Loaded) -> String? {
@@ -558,6 +567,9 @@ public final class TranslationEngine: @unchecked Sendable {
 
         mutating func recordWrite(of unit: TranslationUnit, in loaded: Loaded) {
             target = Self.content(loaded.catalogs[unit.catalog]?.entry(unit.key)?.localization(unit.locale))
+            let recorded = loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: unit.locale)
+            // Someone else's fingerprint stays unknown, so later parts do not replace it either.
+            if recorded == source { fingerprint = recorded }
             written = true
         }
 
@@ -572,7 +584,7 @@ public final class TranslationEngine: @unchecked Sendable {
         /// no translation and for the empty plain placeholder Xcode may add.
         private static func content(_ node: LocalizationNode?) -> Data? {
             guard let node else { return nil }
-            if node.variations.isEmpty, node.substitutions.isEmpty, node.stringUnit?.isMissing ?? true { return nil }
+            if node.variations.isEmpty, node.substitutions.isEmpty, node.stringUnit?.value.isEmpty ?? true { return nil }
             return XcodeJSONWriter.data(.object(node.raw))
         }
     }
