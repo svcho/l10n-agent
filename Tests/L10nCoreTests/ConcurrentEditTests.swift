@@ -314,13 +314,11 @@ struct ConcurrentEditTests {
         #expect(try fingerprint(await splitKey(recorded: "old-source", fromGit: nil, translations: other), "a.hint") == "old-source")
     }
 
-    @Test func sourceRevertedToAnOlderFingerprintKeepsNewDraftsStale() async throws {
-        let reverted = try TestSupport.makeProject([Self.path: TestSupport.catalogJSON(["a.hint": Self.device()])])
-        try Self.changeSource(reverted, "a.hint", device: "iphone", to: "Touch")
-        let old = FingerprintStore.sourceFingerprint(try #require(try catalog(reverted).entry("a.hint")?.localization("en")))
-        // The recorded fingerprint needs an existing translation, or it is pruned.
-        let root = try await splitKey(recorded: old, fromGit: nil, translations: ["other": TestSupport.unit("Alt", state: "needs_review")])
-        #expect(try fingerprint(root, "a.hint") != old)
+    @Test func emptyApprovedValueIsAnEdit() async throws {
+        let (root, report) = try await translate(["a.title": TestSupport.manual("Open")]) { try Self.set($0, "a.title", "de", "") }
+        #expect(try unit(root, "a.title") == StringUnit(state: "translated", value: ""))
+        #expect(report.translated == 0 && report.warnings.count == 1)
+        #expect(try fingerprint(root, "a.title") == nil)
     }
 
     @Test(arguments: [true, false]) func editsAreReportedWhenTheModelFails(source: Bool) async throws {

@@ -465,14 +465,6 @@ public final class TranslationEngine: @unchecked Sendable {
                 for unit in batch {
                     let group = GroupKey(unit.catalog, unit.key, unit.locale)
                     guard let baseline = baselines[group] else { continue }
-                    // Parts of the key written earlier in this run belong to its old source. If the
-                    // source went back to the text of an older fingerprint, that one would call them
-                    // current: record theirs. Any other fingerprint already shows them as stale.
-                    if baseline.written, let current = Baseline.sourceFingerprint(of: unit, in: loaded), current != baseline.source,
-                        baseline.fingerprint == current, loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: locale) == current
-                    {
-                        loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: locale, fingerprint: baseline.source)
-                    }
                     guard let edit = baseline.outsideEdit(of: unit, in: loaded) else { continue }
                     edited.insert(unit.id)
                     failedGroups.insert(group)
@@ -550,22 +542,13 @@ public final class TranslationEngine: @unchecked Sendable {
         private var target: Data?
         /// The fingerprint recorded for the translation.
         private(set) var fingerprint: String?
-        /// Whether this run already wrote a part of the translation.
-        private(set) var written = false
 
         init?(_ unit: TranslationUnit, in loaded: Loaded) {
-            guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key), entry.shouldTranslate, !entry.isStale,
-                let source = Self.sourceFingerprint(of: unit, in: loaded)
-            else { return nil }
-            self.source = source
+            guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key), entry.shouldTranslate, !entry.isStale else { return nil }
+            source = FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage))
             sourceLanguage = catalog.sourceLanguage
             target = Self.content(entry.localization(unit.locale))
             fingerprint = loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: unit.locale)
-        }
-
-        static func sourceFingerprint(of unit: TranslationUnit, in loaded: Loaded) -> String? {
-            guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key) else { return nil }
-            return FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage))
         }
 
         mutating func recordWrite(of unit: TranslationUnit, in loaded: Loaded) {
@@ -573,7 +556,6 @@ public final class TranslationEngine: @unchecked Sendable {
             let recorded = loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: unit.locale)
             // Someone else's fingerprint stays unknown, so later parts do not replace it either.
             if recorded == source { fingerprint = recorded }
-            written = true
         }
 
         /// What someone else changed about the unit's key and locale since this baseline.
@@ -587,7 +569,7 @@ public final class TranslationEngine: @unchecked Sendable {
         /// no translation and for the empty plain placeholder Xcode may add.
         private static func content(_ node: LocalizationNode?) -> Data? {
             guard let node else { return nil }
-            if node.variations.isEmpty, node.substitutions.isEmpty, node.stringUnit?.value.isEmpty ?? true { return nil }
+            if node.variations.isEmpty, node.substitutions.isEmpty, node.stringUnit.map({ $0.state == StringUnit.State.new && $0.value.isEmpty }) ?? true { return nil }
             return XcodeJSONWriter.data(.object(node.raw))
         }
     }
