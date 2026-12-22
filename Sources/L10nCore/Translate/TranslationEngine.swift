@@ -460,6 +460,15 @@ public final class TranslationEngine: @unchecked Sendable {
                 }
                 report.warnings += outcome.warnings
                 var touched: Set<String> = []
+                // Parts of a key written earlier in this run belong to its old source. When that
+                // changed, record the old one, so they become stale instead of being adopted for
+                // the new text (also when the rest of the key failed or is skipped below).
+                for unit in batch {
+                    guard let baseline = baselines[GroupKey(unit.catalog, unit.key, unit.locale)], baseline.written,
+                        let current = Baseline.sourceFingerprint(of: unit, in: loaded), current != baseline.source
+                    else { continue }
+                    loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: unit.locale, fingerprint: baseline.source)
+                }
                 for (unit, problem) in outcome.failures {
                     report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: problem))
                     failedGroups.insert(GroupKey(unit.catalog, unit.key, unit.locale))
@@ -473,16 +482,12 @@ public final class TranslationEngine: @unchecked Sendable {
                         case .notTranslatable:
                             report.warnings.append("\(unit.key) [\(locale)]: removed or no longer translatable since the run started; nothing was written")
                         case .target:
-                            report.warnings.append("\(unit.key) [\(locale)]: its translation was edited during the run; the edited version was kept")
+                            report.warnings.append("\(unit.key) [\(locale)]: its translation was edited or cleared during the run and was left as it is now")
                         case .source:
                             report.failed.append(
                                 TranslationIssue(
-                                    catalog: unit.catalog, key: unit.key, locale: locale, reason: "its source text changed during the run; run translate again"))
-                        }
-                        // Parts written earlier in this run belong to the old source: record it, so
-                        // they become stale instead of being adopted for the new one.
-                        if baseline.written, Baseline(unit, in: loaded)?.source != baseline.source {
-                            loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: locale, fingerprint: baseline.source)
+                                    catalog: unit.catalog, key: unit.key, locale: locale,
+                                    reason: "its source text changed during the run, so nothing was written; run translate again"))
                         }
                         continue
                     }
@@ -510,6 +515,8 @@ public final class TranslationEngine: @unchecked Sendable {
     func reload(_ loaded: inout Loaded) throws {
         var catalogs: [String: StringCatalog] = [:]
         for (path, catalog) in loaded.catalogs.sorted(by: { $0.key < $1.key }) {
+            // The path may have become a symlink since discovery.
+            _ = try PathUtil.resolveInside(path, root: project.root)
             guard FileManager.default.fileExists(atPath: catalog.url.path) else {
                 throw L10nError.notFound("\(path) was removed during the run")
             }
@@ -530,14 +537,23 @@ public final class TranslationEngine: @unchecked Sendable {
 
         /// Fingerprint of the source text the model was given.
         let source: String
+        private let sourceLanguage: String
         private var target: Data?
         /// Whether this run already wrote a part of the translation.
         private(set) var written = false
 
         init?(_ unit: TranslationUnit, in loaded: Loaded) {
-            guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key), entry.shouldTranslate, !entry.isStale else { return nil }
-            source = FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage))
+            guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key), entry.shouldTranslate, !entry.isStale,
+                let source = Self.sourceFingerprint(of: unit, in: loaded)
+            else { return nil }
+            self.source = source
+            sourceLanguage = catalog.sourceLanguage
             target = Self.content(entry.localization(unit.locale))
+        }
+
+        static func sourceFingerprint(of unit: TranslationUnit, in loaded: Loaded) -> String? {
+            guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key) else { return nil }
+            return FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage))
         }
 
         mutating func recordWrite(of unit: TranslationUnit, in loaded: Loaded) {
@@ -548,12 +564,12 @@ public final class TranslationEngine: @unchecked Sendable {
         /// What someone else changed about the unit's key and locale since this baseline.
         func outsideEdit(of unit: TranslationUnit, in loaded: Loaded) -> Edit? {
             guard let current = Baseline(unit, in: loaded) else { return .notTranslatable }
-            if current.target != nil, current.target != target { return .target }
-            return current.source == source ? nil : .source
+            guard current.source == source, current.sourceLanguage == sourceLanguage else { return .source }
+            return current.target == target ? nil : .target
         }
 
-        /// Xcode's serialization, which ignores member order and compares exact bytes; nil when
-        /// there is nothing to lose (no translation, or an empty plain placeholder).
+        /// Xcode's serialization, which ignores member order and compares exact bytes; nil for
+        /// no translation and for the empty plain placeholder Xcode may add.
         private static func content(_ node: LocalizationNode?) -> Data? {
             guard let node else { return nil }
             if node.variations.isEmpty, node.substitutions.isEmpty, node.stringUnit?.isMissing ?? true { return nil }

@@ -139,6 +139,104 @@ struct ConcurrentEditTests {
         #expect(next.units?.map(\.reason).sorted() == ["missing", "stale"])
     }
 
+    @Test(arguments: [true, false]) func clearedTranslationIsNotFilledAgain(removed: Bool) async throws {
+        // Broken specifiers make the machine draft planned for retranslation.
+        let strings = ["a.count": TestSupport.manual("%lld files", translations: ["de": TestSupport.unit("Dateien", state: "needs_review")])]
+        let (root, report) = try await translate(strings) { root in
+            if removed {
+                try Self.update(root) { catalog in
+                    var entry = catalog.entry("a.count")!
+                    entry.setLocalization("de", nil)
+                    catalog.setEntry("a.count", entry)
+                }
+            } else {
+                try Self.set(root, "a.count", "de", "", state: "new")
+            }
+        }
+        #expect(report.translated == 0 && report.warnings.count == 1)
+        #expect(try unit(root, "a.count")?.value ?? "" == "")
+    }
+
+    @Test func sourceAndTranslationEditedTogetherIsKeptAndReported() async throws {
+        let (root, report) = try await translate(["a.title": TestSupport.manual("Open")]) { root in
+            try Self.set(root, "a.title", "en", "Delete")
+            try Self.set(root, "a.title", "de", "Löschen")
+        }
+        #expect(try unit(root, "a.title") == StringUnit(state: "translated", value: "Löschen"))
+        #expect(report.failed.map(\.key) == ["a.title"])
+    }
+
+    @Test func changedSourceLanguageStopsTheWrite() async throws {
+        let (root, report) = try await translate(["Open": [String: Any]()]) { try Self.update($0) { $0.sourceLanguage = "de" } }
+        #expect(try unit(root, "Open") == nil)
+        #expect(report.failed.map(\.key) == ["Open"])
+    }
+
+    @Test func catalogReplacedByAnOutsideSymlinkStopsTheRun() async throws {
+        let outside = try TestSupport.makeProject(["Other.xcstrings": TestSupport.catalogJSON(["a.title": TestSupport.manual("Open")])]).appendingPathComponent("Other.xcstrings")
+        let before = try Data(contentsOf: outside)
+        let (root, report) = try await translate(["a.title": TestSupport.manual("Open")]) { root in
+            let url = root.appendingPathComponent(Self.path)
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createSymbolicLink(at: url, withDestinationURL: outside)
+        }
+        #expect(report.translated == 0 && report.aborted?.contains("outside the project") == true)
+        #expect(try Data(contentsOf: outside) == before)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: root.appendingPathComponent(Self.path).path) == outside.path)
+    }
+
+    /// Like above, but the model fails on the second device case.
+    @Test func halfTranslatedKeyBecomesStaleWhenTheOtherHalfFails() async throws {
+        let device: [String: Any] = [
+            "extractionState": "manual",
+            "localizations": ["en": ["variations": ["device": ["iphone": TestSupport.unit("Tap"), "mac": TestSupport.unit("Click")]]]],
+        ]
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.hint": device])])
+        let model = ScriptedChatModel { _, user in
+            if user.contains("Tap") { return #"{"translations":[{"id":"1","text":"Tippen"}]}"# }
+            try Self.update(root) { catalog in
+                var entry = catalog.entry("a.hint")!
+                var source = entry.localization("en")!
+                source.setUnit(StringUnit(state: "translated", value: "Touch"), at: ["variations", "device", "iphone"])
+                entry.setLocalization("en", source)
+                catalog.setEntry("a.hint", entry)
+            }
+            return #"{"translations":[]}"#
+        }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
+        #expect(report.translated == 1 && report.failed.count == 1)
+        let next = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
+        #expect(next.units?.map(\.reason).sorted() == ["missing", "stale"])
+    }
+
+    /// An approved device case stays stale when its key is only marked *Don't translate* mid-run.
+    @Test func staleApprovedPartIsNotRestampedByOtherEdits() async throws {
+        let device: [String: Any] = [
+            "extractionState": "manual",
+            "localizations": [
+                "en": ["variations": ["device": ["iphone": TestSupport.unit("Tap"), "mac": TestSupport.unit("Click"), "other": TestSupport.unit("Press")]]],
+                "de": ["variations": ["device": ["other": TestSupport.unit("Alt")]]],
+            ],
+        ]
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.hint": device])])
+        var store = try FingerprintStore.load(root: root)
+        store.set(catalog: Self.path, key: "a.hint", locale: "de", fingerprint: "old-source")
+        try store.save()
+        let model = ScriptedChatModel { _, user in
+            if !user.contains("Tap") {
+                try Self.update(root) { catalog in
+                    var entry = catalog.entry("a.hint")!
+                    entry.shouldTranslate = false
+                    catalog.setEntry("a.hint", entry)
+                }
+            }
+            return #"{"translations":[{"id":"1","text":"Neu"}]}"#
+        }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
+        #expect(report.translated == 1 && report.warnings.count == 1)
+        #expect(try fingerprint(root, "a.hint") == "old-source")
+    }
+
     /// Both device cases are written by the same run: its own first write is not an outside edit.
     @Test func ownWritesAreNotMistakenForEdits() async throws {
         let device: [String: Any] = [
