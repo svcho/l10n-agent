@@ -1,16 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Welcome back" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Willkommen zurück"
-          }
-        }
-      }
-    },
     "files.shared" : {
       "comment" : "Notification body. %1$@ is a person, %2$lld the number of files.",
       "extractionState" : "manual",
@@ -100,6 +90,18 @@
         }
       }
     },
+    "settings.dark_mode" : {
+      "comment" : "Toggle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dark mode"
+          }
+        }
+      }
+    },
     "settings.darkMode" : {
       "comment" : "Toggle",
       "extractionState" : "manual",
@@ -112,14 +114,12 @@
         }
       }
     },
-    "settings.dark_mode" : {
-      "comment" : "Toggle",
-      "extractionState" : "manual",
+    "Welcome back" : {
       "localizations" : {
-        "en" : {
+        "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dark mode"
+            "value" : "Willkommen zurück"
           }
         }
       }

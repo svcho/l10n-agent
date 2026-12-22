@@ -109,7 +109,7 @@ public enum Reporter {
                         ]))
                 ]),
             ]))
-        return XcodeJSONWriter.string(document)
+        return XcodeJSONWriter.string(document, keyOrder: .codePoint)
     }
 }
 

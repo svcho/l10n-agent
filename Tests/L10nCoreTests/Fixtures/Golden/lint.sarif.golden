@@ -319,7 +319,7 @@
             }
           ],
           "message" : {
-            "text" : "Key \"Welcome back\" is missing translations for ja, pl"
+            "text" : "Key \"files.shared\" is missing translations for pl"
           },
           "ruleId" : "L10N101"
         },
@@ -339,46 +339,6 @@
             }
           ],
           "message" : {
-            "text" : "Key \"Welcome back\" has no comment for translators"
-          },
-          "ruleId" : "L10N105"
-        },
-        {
-          "level" : "warning",
-          "locations" : [
-            {
-              "physicalLocation" : {
-                "artifactLocation" : {
-                  "uri" : "SampleApp/Localizable.xcstrings"
-                },
-                "region" : {
-                  "startColumn" : 5,
-                  "startLine" : 14
-                }
-              }
-            }
-          ],
-          "message" : {
-            "text" : "Key \"files.shared\" is missing translations for pl"
-          },
-          "ruleId" : "L10N101"
-        },
-        {
-          "level" : "note",
-          "locations" : [
-            {
-              "physicalLocation" : {
-                "artifactLocation" : {
-                  "uri" : "SampleApp/Localizable.xcstrings"
-                },
-                "region" : {
-                  "startColumn" : 5,
-                  "startLine" : 14
-                }
-              }
-            }
-          ],
-          "message" : {
             "text" : "Key \"files.shared\" needs review in ja"
           },
           "ruleId" : "L10N102"
@@ -393,7 +353,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 14
+                  "startLine" : 4
                 }
               }
             }
@@ -413,7 +373,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 14
+                  "startLine" : 4
                 }
               }
             }
@@ -433,7 +393,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 14
+                  "startLine" : 4
                 }
               }
             }
@@ -453,7 +413,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 38
+                  "startLine" : 28
                 }
               }
             }
@@ -473,7 +433,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 38
+                  "startLine" : 28
                 }
               }
             }
@@ -493,7 +453,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 62
+                  "startLine" : 52
                 }
               }
             }
@@ -513,67 +473,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 103
-                }
-              }
-            }
-          ],
-          "message" : {
-            "text" : "Key \"settings.darkMode\" is missing translations for de, ja, pl"
-          },
-          "ruleId" : "L10N101"
-        },
-        {
-          "level" : "note",
-          "locations" : [
-            {
-              "physicalLocation" : {
-                "artifactLocation" : {
-                  "uri" : "SampleApp/Localizable.xcstrings"
-                },
-                "region" : {
-                  "startColumn" : 5,
-                  "startLine" : 103
-                }
-              }
-            }
-          ],
-          "message" : {
-            "text" : "Key \"settings.darkMode\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime"
-          },
-          "ruleId" : "L10N106"
-        },
-        {
-          "level" : "error",
-          "locations" : [
-            {
-              "physicalLocation" : {
-                "artifactLocation" : {
-                  "uri" : "SampleApp/Localizable.xcstrings"
-                },
-                "region" : {
-                  "startColumn" : 5,
-                  "startLine" : 103
-                }
-              }
-            }
-          ],
-          "message" : {
-            "text" : "Keys \"settings.darkMode\", \"settings.dark_mode\" all generate the symbol .settingsDarkMode"
-          },
-          "ruleId" : "L10N110"
-        },
-        {
-          "level" : "warning",
-          "locations" : [
-            {
-              "physicalLocation" : {
-                "artifactLocation" : {
-                  "uri" : "SampleApp/Localizable.xcstrings"
-                },
-                "region" : {
-                  "startColumn" : 5,
-                  "startLine" : 115
+                  "startLine" : 93
                 }
               }
             }
@@ -593,7 +493,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 115
+                  "startLine" : 93
                 }
               }
             }
@@ -613,7 +513,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 115
+                  "startLine" : 93
                 }
               }
             }
@@ -633,7 +533,7 @@
                 },
                 "region" : {
                   "startColumn" : 5,
-                  "startLine" : 115
+                  "startLine" : 93
                 }
               }
             }
@@ -642,6 +542,106 @@
             "text" : "Keys \"settings.darkMode\", \"settings.dark_mode\" all generate the symbol .settingsDarkMode"
           },
           "ruleId" : "L10N110"
+        },
+        {
+          "level" : "warning",
+          "locations" : [
+            {
+              "physicalLocation" : {
+                "artifactLocation" : {
+                  "uri" : "SampleApp/Localizable.xcstrings"
+                },
+                "region" : {
+                  "startColumn" : 5,
+                  "startLine" : 105
+                }
+              }
+            }
+          ],
+          "message" : {
+            "text" : "Key \"settings.darkMode\" is missing translations for de, ja, pl"
+          },
+          "ruleId" : "L10N101"
+        },
+        {
+          "level" : "note",
+          "locations" : [
+            {
+              "physicalLocation" : {
+                "artifactLocation" : {
+                  "uri" : "SampleApp/Localizable.xcstrings"
+                },
+                "region" : {
+                  "startColumn" : 5,
+                  "startLine" : 105
+                }
+              }
+            }
+          ],
+          "message" : {
+            "text" : "Key \"settings.darkMode\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime"
+          },
+          "ruleId" : "L10N106"
+        },
+        {
+          "level" : "error",
+          "locations" : [
+            {
+              "physicalLocation" : {
+                "artifactLocation" : {
+                  "uri" : "SampleApp/Localizable.xcstrings"
+                },
+                "region" : {
+                  "startColumn" : 5,
+                  "startLine" : 105
+                }
+              }
+            }
+          ],
+          "message" : {
+            "text" : "Keys \"settings.darkMode\", \"settings.dark_mode\" all generate the symbol .settingsDarkMode"
+          },
+          "ruleId" : "L10N110"
+        },
+        {
+          "level" : "warning",
+          "locations" : [
+            {
+              "physicalLocation" : {
+                "artifactLocation" : {
+                  "uri" : "SampleApp/Localizable.xcstrings"
+                },
+                "region" : {
+                  "startColumn" : 5,
+                  "startLine" : 117
+                }
+              }
+            }
+          ],
+          "message" : {
+            "text" : "Key \"Welcome back\" is missing translations for ja, pl"
+          },
+          "ruleId" : "L10N101"
+        },
+        {
+          "level" : "note",
+          "locations" : [
+            {
+              "physicalLocation" : {
+                "artifactLocation" : {
+                  "uri" : "SampleApp/Localizable.xcstrings"
+                },
+                "region" : {
+                  "startColumn" : 5,
+                  "startLine" : 117
+                }
+              }
+            }
+          ],
+          "message" : {
+            "text" : "Key \"Welcome back\" has no comment for translators"
+          },
+          "ruleId" : "L10N105"
         },
         {
           "level" : "warning",

@@ -1,12 +1,36 @@
 import Foundation
 
 /// Serializes JSON exactly the way Xcode (and `xcstringstool`) writes String Catalogs:
-/// two-space indentation, `" : "` separators, object keys sorted by raw Unicode
-/// code point, empty containers written as `{\n\n<indent>}`, no trailing newline.
+/// two-space indentation, `" : "` separators, object keys in Xcode's order (`KeyOrder.xcode`),
+/// empty containers written as `{\n\n<indent>}`, no trailing newline.
 public enum XcodeJSONWriter {
-    public static func string(_ value: JSONValue) -> String {
+    public enum KeyOrder: Sendable {
+        /// Xcode 27.3 and later: numbers by value, case-insensitive first, independent of the
+        /// user's locale (what Foundation's `JSONSerialization` does for `.sortedKeys`).
+        case xcode
+        /// Raw Unicode code points, for files that are not String Catalogs.
+        case codePoint
+
+        public func sorted<Element>(_ elements: [Element], by key: (Element) -> String) -> [Element] {
+            // Sorting by code point first makes the result depend only on the keys: Foundation calls
+            // canonically equivalent keys equal and contradicts itself for a few exotic ones.
+            let byCodePoint = elements.map { (key: key($0), element: $0) }.sorted { codePointLess($0.key, $1.key) }
+            guard self == .xcode else { return byCodePoint.map(\.element) }
+            return byCodePoint.map { (key: $0.key as NSString, element: $0.element) }
+                .sorted {
+                    $0.key.compare(
+                        $1.key as String, options: [.numeric, .caseInsensitive, .forcedOrdering],
+                        range: NSRange(location: 0, length: $0.key.length), locale: Self.rootLocale) == .orderedAscending
+                }
+                .map(\.element)
+        }
+
+        private static let rootLocale = Locale(identifier: "")
+    }
+
+    public static func string(_ value: JSONValue, keyOrder: KeyOrder = .xcode) -> String {
         var output = ""
-        write(value, indent: 0, into: &output)
+        write(value, indent: 0, keyOrder: keyOrder, into: &output)
         return output
     }
 
@@ -19,7 +43,7 @@ public enum XcodeJSONWriter {
         lhs.utf8.lexicographicallyPrecedes(rhs.utf8)
     }
 
-    private static func write(_ value: JSONValue, indent: Int, into output: inout String) {
+    private static func write(_ value: JSONValue, indent: Int, keyOrder: KeyOrder, into output: inout String) {
         switch value {
         case .object(let object):
             let pad = String(repeating: " ", count: indent)
@@ -29,12 +53,12 @@ public enum XcodeJSONWriter {
             }
             let inner = String(repeating: " ", count: indent + 2)
             output += "{\n"
-            let sorted = object.members.sorted { codePointLess($0.key, $1.key) }
+            let sorted = keyOrder.sorted(object.members, by: \.key)
             for (offset, member) in sorted.enumerated() {
                 output += inner
                 writeString(member.key, into: &output)
                 output += " : "
-                write(member.value, indent: indent + 2, into: &output)
+                write(member.value, indent: indent + 2, keyOrder: keyOrder, into: &output)
                 output += offset == sorted.count - 1 ? "\n" : ",\n"
             }
             output += "\(pad)}"
@@ -48,7 +72,7 @@ public enum XcodeJSONWriter {
             output += "[\n"
             for (offset, element) in array.enumerated() {
                 output += inner
-                write(element, indent: indent + 2, into: &output)
+                write(element, indent: indent + 2, keyOrder: keyOrder, into: &output)
                 output += offset == array.count - 1 ? "\n" : ",\n"
             }
             output += "\(pad)]"

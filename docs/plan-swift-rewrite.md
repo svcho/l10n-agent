@@ -14,7 +14,7 @@ Implementation complete (2026-10-13).
 
 - **S1 serialization.** `xcstringstool sync` rewrites catalogs in Xcode's format:
   - 2-space indent, `" : "` separator.
-  - Object keys sorted by raw Unicode code point; no normalization (`é` sorts before `z`, `é` after it).
+  - Object keys sorted by raw Unicode code point; no normalization (`é` sorts before `z`, `é` after it). Superseded: Xcode 27.3 sorts like `JSONSerialization`'s `.sortedKeys`, see `AGENTS.md`.
   - Empty object is written as `{\n\n<indent>}`.
   - No trailing newline.
   - Escapes are only `\\ \" \n \r \t` and `\u00XX` (lowercase hex) for the other control characters. `/`, DEL, U+2028 and non-ASCII are written raw.

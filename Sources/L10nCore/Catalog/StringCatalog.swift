@@ -63,7 +63,7 @@ public struct StringCatalog: Sendable {
 
     /// Keys in Xcode's on-disk order.
     public var keys: [String] {
-        strings.keys.sorted(by: XcodeJSONWriter.codePointLess)
+        XcodeJSONWriter.KeyOrder.xcode.sorted(Array(strings.keys), by: \.self)
     }
 
     public func contains(_ key: String) -> Bool {

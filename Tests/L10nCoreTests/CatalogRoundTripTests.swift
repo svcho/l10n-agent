@@ -36,7 +36,7 @@ struct CatalogRoundTripTests {
             let foundation = try #require(
                 try? JSONSerialization.jsonObject(with: first, options: [.fragmentsAllowed]),
                 "iteration \(iteration): Foundation must parse our output")
-            #expect(JSONValue(foundation: foundation) == parsed, "iteration \(iteration): Foundation disagrees with JSONParser")
+            #expect(XcodeJSONWriter.data(JSONValue(foundation: foundation)) == first, "iteration \(iteration): Foundation disagrees with JSONParser")
         }
     }
 
@@ -48,7 +48,7 @@ struct CatalogRoundTripTests {
     private static let states = ["translated", "needs_review", "new"]
     private static let extractionStates = ["manual", "stale", "extracted"]
 
-    /// A random catalog JSON object with members in canonical (code-point) order, matching what
+    /// A random catalog JSON object with members in canonical (Xcode) order, matching what
     /// XcodeJSONWriter emits, so equality after a round trip is byte-level.
     private static func randomCatalog(_ rng: inout SplitMix64) -> JSONObject {
         var strings: [JSONObject.Member] = []
@@ -61,10 +61,10 @@ struct CatalogRoundTripTests {
         }
         let members = [
             JSONObject.Member(key: "sourceLanguage", value: .string(rng.pick(Self.locales) ?? "en")),
-            JSONObject.Member(key: "strings", value: .object(JSONObject(strings.sorted { XcodeJSONWriter.codePointLess($0.key, $1.key) }))),
+            JSONObject.Member(key: "strings", value: .object(JSONObject(XcodeJSONWriter.KeyOrder.xcode.sorted(strings, by: \.key)))),
             JSONObject.Member(key: "version", value: .string(rng.pick(["1.0", "1.1"]) ?? "1.1")),
         ]
-        return JSONObject(members.sorted { XcodeJSONWriter.codePointLess($0.key, $1.key) })
+        return JSONObject(XcodeJSONWriter.KeyOrder.xcode.sorted(members, by: \.key))
     }
 
     private static func randomEntry(_ rng: inout SplitMix64) -> JSONObject {
@@ -78,8 +78,8 @@ struct CatalogRoundTripTests {
         for locale in Self.locales where rng.nextInt(0...1) == 0 {
             localizations.append(.init(key: locale, value: .object(Self.randomLocalization(&rng))))
         }
-        members.append(.init(key: "localizations", value: .object(JSONObject(localizations.sorted { XcodeJSONWriter.codePointLess($0.key, $1.key) }))))
-        return JSONObject(members.sorted { XcodeJSONWriter.codePointLess($0.key, $1.key) })
+        members.append(.init(key: "localizations", value: .object(JSONObject(XcodeJSONWriter.KeyOrder.xcode.sorted(localizations, by: \.key)))))
+        return JSONObject(XcodeJSONWriter.KeyOrder.xcode.sorted(members, by: \.key))
     }
 
     private static func randomLocalization(_ rng: inout SplitMix64) -> JSONObject {
@@ -91,9 +91,9 @@ struct CatalogRoundTripTests {
                 for name in (kind == "plural" ? ["zero", "one", "two", "few", "many", "other"] : ["iphone", "ipad", "mac", "watch"]) where rng.nextInt(0...1) == 0 {
                     cases.append(.init(key: name, value: .object(Self.randomUnitContainer(&rng))))
                 }
-                variationMembers.append(.init(key: kind, value: .object(JSONObject(cases.sorted { XcodeJSONWriter.codePointLess($0.key, $1.key) }))))
+                variationMembers.append(.init(key: kind, value: .object(JSONObject(XcodeJSONWriter.KeyOrder.xcode.sorted(cases, by: \.key)))))
             }
-            return JSONObject([.init(key: "variations", value: .object(JSONObject(variationMembers.sorted { XcodeJSONWriter.codePointLess($0.key, $1.key) })))])
+            return JSONObject([.init(key: "variations", value: .object(JSONObject(XcodeJSONWriter.KeyOrder.xcode.sorted(variationMembers, by: \.key))))])
         }
         return randomUnitContainer(&rng)
     }
@@ -107,7 +107,7 @@ struct CatalogRoundTripTests {
                         [
                             .init(key: "state", value: .string(rng.pick(Self.states) ?? "translated")),
                             .init(key: "value", value: .string(Self.randomText(&rng))),
-                        ].sorted { XcodeJSONWriter.codePointLess($0.key, $1.key) })))
+                        ])))
         ])
     }
 

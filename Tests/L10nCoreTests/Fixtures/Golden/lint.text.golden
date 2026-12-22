@@ -16,23 +16,23 @@ SampleApp/ContentView.swift
   31:24    warning L10N002 "Cancel" is localized with its English text as key (Button); use a semantic key (fixable)
 
 SampleApp/Localizable.xcstrings
-  4:5      warning L10N101 Key "Welcome back" is missing translations for ja, pl (fixable)
-  4:5      info    L10N105 Key "Welcome back" has no comment for translators
-  14:5     warning L10N101 Key "files.shared" is missing translations for pl (fixable)
-  14:5     info    L10N102 Key "files.shared" needs review in ja
-  14:5     error   L10N104 Translation ja of "files.shared": argument 2 is object but the source uses integer
-  14:5     info    L10N106 Key "files.shared" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
-  14:5     info    L10N112 Key "files.shared" counts something ("%2$lld files"); add a plural variation (Vary by Plural) instead of one text for every count
-  38:5     warning L10N101 Key "inbox.unread" is missing translations for de, ja, pl (fixable)
-  38:5     info    L10N106 Key "inbox.unread" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
-  62:5     info    L10N106 Key "old.unused" is no longer referenced in code (extractionState: stale)
-  103:5    warning L10N101 Key "settings.darkMode" is missing translations for de, ja, pl (fixable)
-  103:5    info    L10N106 Key "settings.darkMode" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
-  103:5    error   L10N110 Keys "settings.darkMode", "settings.dark_mode" all generate the symbol .settingsDarkMode
-  115:5    warning L10N101 Key "settings.dark_mode" is missing translations for de, ja, pl (fixable)
-  115:5    info    L10N106 Key "settings.dark_mode" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
-  115:5    warning L10N107 Key "settings.dark_mode" segments must match dotted.camel (first [a-z][a-zA-Z0-9]*, then [a-z0-9][a-zA-Z0-9]*)
-  115:5    error   L10N110 Keys "settings.darkMode", "settings.dark_mode" all generate the symbol .settingsDarkMode
+  4:5      warning L10N101 Key "files.shared" is missing translations for pl (fixable)
+  4:5      info    L10N102 Key "files.shared" needs review in ja
+  4:5      error   L10N104 Translation ja of "files.shared": argument 2 is object but the source uses integer
+  4:5      info    L10N106 Key "files.shared" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
+  4:5      info    L10N112 Key "files.shared" counts something ("%2$lld files"); add a plural variation (Vary by Plural) instead of one text for every count
+  28:5     warning L10N101 Key "inbox.unread" is missing translations for de, ja, pl (fixable)
+  28:5     info    L10N106 Key "inbox.unread" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
+  52:5     info    L10N106 Key "old.unused" is no longer referenced in code (extractionState: stale)
+  93:5     warning L10N101 Key "settings.dark_mode" is missing translations for de, ja, pl (fixable)
+  93:5     info    L10N106 Key "settings.dark_mode" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
+  93:5     warning L10N107 Key "settings.dark_mode" segments must match dotted.camel (first [a-z][a-zA-Z0-9]*, then [a-z0-9][a-zA-Z0-9]*)
+  93:5     error   L10N110 Keys "settings.darkMode", "settings.dark_mode" all generate the symbol .settingsDarkMode
+  105:5    warning L10N101 Key "settings.darkMode" is missing translations for de, ja, pl (fixable)
+  105:5    info    L10N106 Key "settings.darkMode" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime
+  105:5    error   L10N110 Keys "settings.darkMode", "settings.dark_mode" all generate the symbol .settingsDarkMode
+  117:5    warning L10N101 Key "Welcome back" is missing translations for ja, pl (fixable)
+  117:5    info    L10N105 Key "Welcome back" has no comment for translators
 
 SampleApp/SettingsViewController.swift
   9:17     warning L10N001 "Settings" is shown to users via title but is not localized (fixable)

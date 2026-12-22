@@ -35,14 +35,34 @@ struct CatalogTests {
             ]))
         let expected = """
             {
-              "Z" : false,
               "a" : "tab\\t quote\\" slash/ ctrl\\u0001 ünï 😀",
               "z" : {
 
-              }
+              },
+              "Z" : false
             }
             """
         #expect(XcodeJSONWriter.string(value) == expected)
+    }
+
+    @Test func keyOrderFollowsXcode() {
+        let xcode = XcodeJSONWriter.KeyOrder.xcode
+        let expected = ["_under", "1.9", "1.10", "2 things", "10 things", "apple", "Banana", "file9", "file10", "zh-Hans", "zh-HK"]
+        #expect(xcode.sorted(expected.sorted(), by: \.self) == expected)
+        #expect(XcodeJSONWriter.KeyOrder.codePoint.sorted(["a", "é", "Z", "10", "9"], by: \.self) == ["10", "9", "Z", "a", "é"])
+        // Keys that Foundation calls equal, or orders both ways, still have one stable order.
+        for keys in [["caf\u{e9}", "cafe\u{301}"], ["i\u{2163}", "\u{130}\u{bd}\u{b2}"]] {
+            #expect(xcode.sorted(keys, by: \.self).map(ByteKey.init) == xcode.sorted(keys.reversed(), by: \.self).map(ByteKey.init))
+        }
+    }
+
+    /// Our own sidecar keeps its order, so existing files do not change.
+    @Test func fingerprintFileKeepsCodePointOrder() throws {
+        var store = try FingerprintStore.load(root: try TestSupport.makeProject([:]))
+        for key in ["b", "A", "a10", "a9"] { store.set(catalog: "L.xcstrings", key: key, locale: "de", fingerprint: "1") }
+        let text = String(decoding: store.serialized(), as: UTF8.self)
+        let positions = try ["\"A\"", "\"a10\"", "\"a9\"", "\"b\""].map { try #require(text.range(of: $0)).lowerBound }
+        #expect(positions == positions.sorted())
     }
 
     @Test func parserRejectsDuplicateKeysAndAcceptsBOM() throws {
@@ -52,16 +72,43 @@ struct CatalogTests {
         #expect(try JSONParser.parse(data)["a"]?.stringValue == "b")
     }
 
-    @Test(.enabled(if: TestSupport.hasXcstringstool))
-    func serializationMatchesXcstringstool() throws {
-        // A minified catalog with tricky content. xcstringstool rewrites it in Xcode's
-        // canonical format when syncing a new extracted string into it.
+    /// A minified catalog with tricky content.
+    private static let messy =
+        #"{"version":"1.0","strings":{"zeta":{"shouldTranslate":false,"localizations":{"en":{"stringUnit":{"value":"Zeta \"q\" \\ / \n\r\t\u0001\b\f\u007f  😀","state":"translated"}}}},"Ápple":{},"apple":{},"Banana":{},"_under":{},"10 things":{},"éx":{},"p":{},"ｚ":{},"😀k":{},"items":{"extractionState":"manual","comment":"c","localizations":{"en":{"variations":{"plural":{"other":{"stringUnit":{"state":"translated","value":"%lld items"}},"one":{"stringUnit":{"state":"translated","value":"%lld item"}}}}},"de":{"substitutions":{"n":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"one":{"stringUnit":{"state":"new","value":""}}}}}},"stringUnit":{"state":"needs_review","value":"%#@n@"}}}}},"sourceLanguage":"en"}"#
+
+    /// Numbers, case, punctuation, accents and scripts in keys, and nested keys whose order
+    /// differs from code points (`zh-Hans`/`zh-HK`, `n9`/`n10`/`N1`).
+    private static func tricky() -> String {
+        let keys = [
+            "file10", "file9", "File9", "file09", "1.10", "1.9", "a b", "a.b", "a_b", "a-b", "aB", "AB", "ab", "Größe", "größe", "Grosse", "Über", "Привет", "日本語", "안녕",
+            "%@ of %lld", "%lld", "…", "!",
+            "Don't", "Don’t", "",
+        ]
+        let substitution: (Int) -> [String: Any] = {
+            ["argNum": $0, "formatSpecifier": "lld", "variations": ["plural": ["other": TestSupport.unit("%arg"), "one": TestSupport.unit("%arg")]]]
+        }
+        var strings: [String: Any] = Dictionary(uniqueKeysWithValues: keys.map { ($0, [String: Any]()) })
+        var localizations: [String: Any] = Dictionary(
+            uniqueKeysWithValues: ["zh-HK", "zh-Hans", "zh-Hant", "en-GB", "en", "es-419", "es-ES", "sr-Latn", "sr"].map { ($0, TestSupport.unit("x")) })
+        localizations["de"] = [
+            "stringUnit": ["state": "translated", "value": "%#@n10@ %#@n9@ %#@N1@"], "substitutions": ["n10": substitution(1), "n9": substitution(2), "N1": substitution(3)],
+        ]
+        strings["nested"] = ["extractionState": "manual", "localizations": localizations]
+        return TestSupport.catalogJSON(strings)
+    }
+
+    private static func sampleApp() throws -> String {
+        try String(contentsOf: TestSupport.fixturesURL.appendingPathComponent("SampleApp/SampleApp/Localizable.xcstrings"), encoding: .utf8)
+    }
+
+    @Test(.enabled(if: TestSupport.hasXcstringstool), arguments: [messy, tricky(), try! sampleApp()])
+    func serializationMatchesXcstringstool(_ content: String) throws {
+        // xcstringstool rewrites a catalog in Xcode's canonical format when syncing a new
+        // extracted string into it.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("xcstrings-parity-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let messy =
-            #"{"version":"1.0","strings":{"zeta":{"shouldTranslate":false,"localizations":{"en":{"stringUnit":{"value":"Zeta \"q\" \\ / \n\r\t\u0001\b\f\u007f  😀","state":"translated"}}}},"Ápple":{},"apple":{},"Banana":{},"_under":{},"10 things":{},"éx":{},"p":{},"ｚ":{},"😀k":{},"items":{"extractionState":"manual","comment":"c","localizations":{"en":{"variations":{"plural":{"other":{"stringUnit":{"state":"translated","value":"%lld items"}},"one":{"stringUnit":{"state":"translated","value":"%lld item"}}}}},"de":{"substitutions":{"n":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"one":{"stringUnit":{"state":"new","value":""}}}}}},"stringUnit":{"state":"needs_review","value":"%#@n@"}}}}},"sourceLanguage":"en"}"#
         let catalogURL = directory.appendingPathComponent("Localizable.xcstrings")
-        try messy.write(to: catalogURL, atomically: true, encoding: .utf8)
+        try content.write(to: catalogURL, atomically: true, encoding: .utf8)
 
         let swiftURL = directory.appendingPathComponent("Probe.swift")
         try #"import SwiftUI; struct P: View { var body: some View { Text("zz probe") } }"#.write(to: swiftURL, atomically: true, encoding: .utf8)

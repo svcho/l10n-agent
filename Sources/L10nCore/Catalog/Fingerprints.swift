@@ -89,7 +89,7 @@ public struct FingerprintStore: Sendable {
             catalogs[catalog] = .object(keyObject)
         }
         let root = JSONValue.object(JSONObject(["catalogs": .object(catalogs), "version": .number("1")]))
-        return Data((XcodeJSONWriter.string(root) + "\n").utf8)
+        return Data((XcodeJSONWriter.string(root, keyOrder: .codePoint) + "\n").utf8)
     }
 
     /// Fingerprint of a key's source-language content (all variation values, not the comment).

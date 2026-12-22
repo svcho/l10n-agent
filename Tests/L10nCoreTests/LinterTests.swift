@@ -32,12 +32,12 @@ struct LinterTests {
         #expect(findings(Rules.missingTranslation).first { $0.key == "inbox.unread" }?.locales == ["de", "ja", "pl"])
         #expect(findings(Rules.needsReview).map(\.key) == ["files.shared"])
         #expect(
-            findings(Rules.unusedKey).map(\.key) == ["files.shared", "inbox.unread", "old.unused", "settings.darkMode", "settings.dark_mode"],
+            findings(Rules.unusedKey).map(\.key) == ["files.shared", "inbox.unread", "old.unused", "settings.dark_mode", "settings.darkMode"],
             "stale, plus manual keys no Swift file references")
         #expect(Set(findings(Rules.symbolCollision).compactMap(\.key)) == ["settings.darkMode", "settings.dark_mode"])
         #expect(findings(Rules.keyStyle).map(\.key) == ["settings.dark_mode"])
         #expect(report.summary.errors == 3)
-        #expect(findings(Rules.formatMismatch).first?.line == 14)
+        #expect(findings(Rules.formatMismatch).first?.line == 4)
     }
 
     @Test func ruleConfigurationAndSuppression() throws {
@@ -102,7 +102,7 @@ struct LinterTests {
         let project = try Project.discover(root: try TestSupport.copyFixture("SampleApp"))
         let report = try Linter(project: project).run(LintOptions(rules: ["L10N104"]))
         let xcode = Reporter.render(report, format: .xcode, root: project.root)
-        #expect(xcode.contains("Localizable.xcstrings:14:5: error: Translation ja of \"files.shared\""))
+        #expect(xcode.contains("Localizable.xcstrings:4:5: error: Translation ja of \"files.shared\""))
         #expect(xcode.hasSuffix("[L10N104]"))
         let sarif = try JSONParser.parse(Reporter.render(report, format: .sarif, root: project.root))
         #expect(sarif["version"]?.stringValue == "2.1.0")
