@@ -1,0 +1,182 @@
+import Foundation
+import Testing
+
+@testable import L10nCore
+
+/// Xcode does not take the project lock: catalogs can change while `translate` waits for the model.
+@Suite("Catalog edits during translate")
+struct ConcurrentEditTests {
+    static let path = "App/Localizable.xcstrings"
+
+    /// Translates with `edit` running on disk during the given request (1-based).
+    func translate(
+        _ strings: [String: Any], locales: String = "de", batchSize: Int = 1, during request: Int = 1, edit: @escaping @Sendable (URL) throws -> Void
+    ) async throws -> (root: URL, report: TranslateReport) {
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [\(locales)]\n", Self.path: TestSupport.catalogJSON(strings)])
+        let echo = EchoTranslator(
+            transform: { _, text in "T " + text }, formsTransform: { _, categories, _ in Dictionary(uniqueKeysWithValues: categories.map { ($0, "⟦1⟧ \($0)") }) }
+        ).model()
+        let calls = CallLog()
+        let model = ScriptedChatModel { system, user in
+            await calls.append(user)
+            if await calls.prompts.count == request { try edit(root) }
+            return try await echo.complete(system: system, user: user)
+        }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: batchSize), model: model)
+        return (root, report)
+    }
+
+    static func update(_ root: URL, _ body: (inout StringCatalog) -> Void) throws {
+        var catalog = try StringCatalog.load(root.appendingPathComponent(path))
+        body(&catalog)
+        try catalog.write()
+    }
+
+    static func set(_ root: URL, _ key: String, _ locale: String, _ value: String, state: String = "translated") throws {
+        try update(root) { catalog in
+            var entry = catalog.entry(key) ?? CatalogEntry()
+            entry.setLocalization(locale, LocalizationNode(unit: StringUnit(state: state, value: value)))
+            catalog.setEntry(key, entry)
+        }
+    }
+
+    func catalog(_ root: URL) throws -> StringCatalog { try StringCatalog.load(root.appendingPathComponent(Self.path)) }
+
+    func unit(_ root: URL, _ key: String, _ locale: String = "de") throws -> StringUnit? {
+        try catalog(root).entry(key)?.localization(locale)?.stringUnit
+    }
+
+    func fingerprint(_ root: URL, _ key: String) throws -> String? {
+        try FingerprintStore.load(root: root).fingerprint(catalog: Self.path, key: key, locale: "de")
+    }
+
+    @Test(arguments: ["translated", "needs_review"]) func translationsWrittenDuringTheRunAreKept(state: String) async throws {
+        // Request 1 translates a.title; b.title is still planned when the human fills it in.
+        let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close")]
+        let (root, report) = try await translate(strings) { try Self.set($0, "b.title", "de", "Mensch", state: state) }
+        #expect(try unit(root, "a.title") == StringUnit(state: "needs_review", value: "T Open"))
+        #expect(try unit(root, "b.title") == StringUnit(state: state, value: "Mensch"))
+        #expect(report.translated == 1)
+        #expect(report.failed.isEmpty)
+        #expect(report.warnings.count == 1 && report.warnings[0].contains("b.title [de]"))
+        #expect(try fingerprint(root, "b.title") == nil)
+    }
+
+    @Test func approvalOfTheStringInFlightIsKept() async throws {
+        let (root, report) = try await translate(["a.title": TestSupport.manual("Open")]) { try Self.set($0, "a.title", "de", "Öffnen") }
+        #expect(try unit(root, "a.title") == StringUnit(state: "translated", value: "Öffnen"))
+        #expect(report.translated == 0)
+    }
+
+    @Test func unrelatedEditsSurviveAndTheRunContinues() async throws {
+        let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close")]
+        let (root, report) = try await translate(strings) { root in
+            try Self.set(root, "c.new", "en", "Added in Xcode")
+            try Self.set(root, "a.title", "fr", "Ouvrir")
+            try Self.update(root) { catalog in
+                var entry = catalog.entry("b.title")!
+                entry.comment = "Edited comment"
+                catalog.setEntry("b.title", entry)
+            }
+        }
+        #expect(report.translated == 2)
+        #expect(report.warnings.isEmpty && report.failed.isEmpty)
+        #expect(try unit(root, "c.new", "en")?.value == "Added in Xcode")
+        #expect(try unit(root, "a.title", "fr")?.value == "Ouvrir")
+        #expect(try catalog(root).entry("b.title")?.comment == "Edited comment")
+        #expect(try unit(root, "b.title")?.value == "T Close")
+    }
+
+    @Test func changedSourceTextIsNotGivenTheOldTranslation() async throws {
+        let (root, report) = try await translate(["a.title": TestSupport.manual("Open")]) { try Self.set($0, "a.title", "en", "Delete") }
+        #expect(try unit(root, "a.title") == nil)
+        #expect(report.translated == 0)
+        #expect(report.failed.map(\.key) == ["a.title"])
+        #expect(report.failed.first?.reason.contains("source text changed") == true)
+        #expect(try fingerprint(root, "a.title") == nil)
+    }
+
+    @Test func removedAndUntranslatableKeysAreNotBroughtBack() async throws {
+        let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close")]
+        let (root, report) = try await translate(strings, batchSize: 10) { root in
+            try Self.update(root) { catalog in
+                catalog.setEntry("a.title", nil)
+                var entry = catalog.entry("b.title")!
+                entry.shouldTranslate = false
+                catalog.setEntry("b.title", entry)
+            }
+        }
+        #expect(try catalog(root).keys == ["b.title"])
+        #expect(try unit(root, "b.title") == nil)
+        #expect(report.translated == 0 && report.failed.isEmpty)
+        #expect(report.warnings.count == 2)
+    }
+
+    @Test func emptyPlaceholdersAddedByXcodeAreStillFilled() async throws {
+        let (root, report) = try await translate(["a.title": TestSupport.manual("Open")]) { try Self.set($0, "a.title", "de", "", state: "new") }
+        #expect(try unit(root, "a.title") == StringUnit(state: "needs_review", value: "T Open"))
+        #expect(report.warnings.isEmpty)
+    }
+
+    /// A key split over two batches (device cases): the second case is skipped after the source
+    /// changed, so the first case must be stale on the next run instead of being adopted.
+    @Test func halfTranslatedKeyBecomesStaleWhenItsSourceChanges() async throws {
+        let device: [String: Any] = [
+            "extractionState": "manual",
+            "localizations": ["en": ["variations": ["device": ["iphone": TestSupport.unit("Tap"), "mac": TestSupport.unit("Click")]]]],
+        ]
+        let (root, report) = try await translate(["a.hint": device], during: 2) { root in
+            try Self.update(root) { catalog in
+                var entry = catalog.entry("a.hint")!
+                var source = entry.localization("en")!
+                source.setUnit(StringUnit(state: "translated", value: "Touch"), at: ["variations", "device", "iphone"])
+                entry.setLocalization("en", source)
+                catalog.setEntry("a.hint", entry)
+            }
+        }
+        #expect(report.translated == 1 && report.failed.count == 1)
+        let next = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
+        #expect(next.units?.map(\.reason).sorted() == ["missing", "stale"])
+    }
+
+    /// Both device cases are written by the same run: its own first write is not an outside edit.
+    @Test func ownWritesAreNotMistakenForEdits() async throws {
+        let device: [String: Any] = [
+            "extractionState": "manual",
+            "localizations": ["en": ["variations": ["device": ["mac": TestSupport.unit("Click"), "iphone": TestSupport.unit("Tap")]]]],
+        ]
+        let (root, report) = try await translate(["a.hint": device], during: 2) { try Self.set($0, "z.other", "en", "Other") }
+        #expect(report.translated == 2 && report.warnings.isEmpty && report.failed.isEmpty)
+        #expect(try unit(root, "z.other", "en")?.value == "Other")
+        #expect(try fingerprint(root, "a.hint") != nil)
+    }
+
+    @Test(arguments: [true, false]) func unreadableCatalogStopsTheRunAndIsLeftAlone(deleted: Bool) async throws {
+        let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close")]
+        let (root, report) = try await translate(strings, during: 2) { root in
+            let url = root.appendingPathComponent(Self.path)
+            if deleted { try FileManager.default.removeItem(at: url) } else { try Data("<<<<<<< HEAD".utf8).write(to: url) }
+        }
+        #expect(report.translated == 1)
+        #expect(report.aborted?.contains("Localizable.xcstrings") == true)
+        #expect(report.failed.map(\.key) == ["b.title"])
+        let url = root.appendingPathComponent(Self.path)
+        if deleted {
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        } else {
+            #expect(try String(contentsOf: url, encoding: .utf8) == "<<<<<<< HEAD")
+        }
+    }
+
+    @Test func fingerprintsRecordedDuringTheRunAreKept() async throws {
+        let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close", translations: ["de": TestSupport.unit("Zu")])]
+        let (root, report) = try await translate(strings) { root in
+            var store = try FingerprintStore.load(root: root)
+            store.set(catalog: Self.path, key: "b.title", locale: "de", fingerprint: "from-git")
+            try store.save()
+        }
+        #expect(report.translated == 1)
+        #expect(try fingerprint(root, "b.title") == "from-git")
+        #expect(try fingerprint(root, "a.title") != nil)
+    }
+}

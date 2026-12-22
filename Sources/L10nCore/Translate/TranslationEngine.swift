@@ -436,6 +436,12 @@ public final class TranslationEngine: @unchecked Sendable {
         var outstanding = Dictionary(grouping: translatable, by: { GroupKey($0.catalog, $0.key, $0.locale) }).mapValues { Set($0.map(\.id)) }
         // Keys with approved translations that still need a human keep their old fingerprint.
         var failedGroups: Set<GroupKey> = Set((planned.staleApproved + planned.unsupported).map { GroupKey($0.catalog, $0.key, $0.locale) })
+        // What each planned key and locale looked like, to notice edits made while the model works.
+        var baselines: [GroupKey: Baseline] = [:]
+        for unit in translatable {
+            let group = GroupKey(unit.catalog, unit.key, unit.locale)
+            if baselines[group] == nil { baselines[group] = Baseline(unit, in: loaded) }
+        }
         var done = 0
 
         outer: for locale in byLocale.keys.sorted() {
@@ -444,6 +450,9 @@ public final class TranslationEngine: @unchecked Sendable {
                 let outcome: BatchOutcome
                 do {
                     outcome = try await translate(batch, locale: locale, model: model)
+                    // Xcode does not take the project lock: continue from what is on disk now, so
+                    // edits saved while the model was working are never written over.
+                    try reload(&loaded)
                 } catch {
                     report.aborted = "\(error)"
                     for unit in batch { report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "not attempted: \(error)")) }
@@ -456,18 +465,36 @@ public final class TranslationEngine: @unchecked Sendable {
                     failedGroups.insert(GroupKey(unit.catalog, unit.key, unit.locale))
                 }
                 for (unit, result) in outcome.results {
+                    let group = GroupKey(unit.catalog, unit.key, unit.locale)
+                    guard var baseline = baselines[group] else { continue }
+                    if let edit = baseline.outsideEdit(of: unit, in: loaded) {
+                        failedGroups.insert(group)
+                        switch edit {
+                        case .notTranslatable:
+                            report.warnings.append("\(unit.key) [\(locale)]: removed or no longer translatable since the run started; nothing was written")
+                        case .target:
+                            report.warnings.append("\(unit.key) [\(locale)]: its translation was edited during the run; the edited version was kept")
+                        case .source:
+                            report.failed.append(
+                                TranslationIssue(
+                                    catalog: unit.catalog, key: unit.key, locale: locale, reason: "its source text changed during the run; run translate again"))
+                        }
+                        // Parts written earlier in this run belong to the old source: record it, so
+                        // they become stale instead of being adopted for the new one.
+                        if baseline.written, Baseline(unit, in: loaded)?.source != baseline.source {
+                            loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: locale, fingerprint: baseline.source)
+                        }
+                        continue
+                    }
                     write(result, for: unit, into: &loaded)
+                    baseline.recordWrite(of: unit, in: loaded)
+                    baselines[group] = baseline
                     touched.insert(unit.catalog)
                     report.translated += 1
                     report.perLocale[locale, default: 0] += 1
-                    let group = GroupKey(unit.catalog, unit.key, unit.locale)
                     outstanding[group]?.remove(unit.id)
-                    if outstanding[group]?.isEmpty == true, !failedGroups.contains(group), !loaded.untouchedLocales.contains(unit.locale),
-                        let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key)
-                    {
-                        loaded.fingerprints.set(
-                            catalog: unit.catalog, key: unit.key, locale: unit.locale,
-                            fingerprint: FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage)))
+                    if outstanding[group]?.isEmpty == true, !failedGroups.contains(group), !loaded.untouchedLocales.contains(unit.locale) {
+                        loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: unit.locale, fingerprint: baseline.source)
                     }
                 }
                 try saveTouched(&loaded, catalogs: touched)
@@ -475,6 +502,63 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         return report
+    }
+
+    /// Replaces the loaded catalogs and fingerprints with what is on disk. Everything is read
+    /// before anything is replaced; a file that is gone or malformed (for example a merge
+    /// conflict) throws, so the run stops instead of writing over it.
+    func reload(_ loaded: inout Loaded) throws {
+        var catalogs: [String: StringCatalog] = [:]
+        for (path, catalog) in loaded.catalogs.sorted(by: { $0.key < $1.key }) {
+            guard FileManager.default.fileExists(atPath: catalog.url.path) else {
+                throw L10nError.notFound("\(path) was removed during the run")
+            }
+            catalogs[path] = try StringCatalog.load(catalog.url)
+        }
+        let fingerprints = try FingerprintStore.load(root: project.root)
+        loaded.catalogs = catalogs
+        loaded.fingerprints = fingerprints
+    }
+
+    /// The source and translation of a key in one locale as this run last saw or wrote them.
+    struct Baseline {
+        enum Edit {
+            case notTranslatable
+            case target
+            case source
+        }
+
+        /// Fingerprint of the source text the model was given.
+        let source: String
+        private var target: Data?
+        /// Whether this run already wrote a part of the translation.
+        private(set) var written = false
+
+        init?(_ unit: TranslationUnit, in loaded: Loaded) {
+            guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key), entry.shouldTranslate, !entry.isStale else { return nil }
+            source = FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage))
+            target = Self.content(entry.localization(unit.locale))
+        }
+
+        mutating func recordWrite(of unit: TranslationUnit, in loaded: Loaded) {
+            target = Self.content(loaded.catalogs[unit.catalog]?.entry(unit.key)?.localization(unit.locale))
+            written = true
+        }
+
+        /// What someone else changed about the unit's key and locale since this baseline.
+        func outsideEdit(of unit: TranslationUnit, in loaded: Loaded) -> Edit? {
+            guard let current = Baseline(unit, in: loaded) else { return .notTranslatable }
+            if current.target != nil, current.target != target { return .target }
+            return current.source == source ? nil : .source
+        }
+
+        /// Xcode's serialization, which ignores member order and compares exact bytes; nil when
+        /// there is nothing to lose (no translation, or an empty plain placeholder).
+        private static func content(_ node: LocalizationNode?) -> Data? {
+            guard let node else { return nil }
+            if node.variations.isEmpty, node.substitutions.isEmpty, node.stringUnit?.isMissing ?? true { return nil }
+            return XcodeJSONWriter.data(.object(node.raw))
+        }
     }
 
     /// Writes touched catalogs and the fingerprint store as one unit: if any write fails,
