@@ -191,6 +191,17 @@ struct ReviewRegressionTests {
 
     // MARK: PR review (Codex)
 
+    /// Which of two keys with the same text is reused did not change with Xcode 27.3's key order.
+    @Test func reusedKeyDoesNotDependOnCatalogKeyOrder() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\nlocales: [de]\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title2": TestSupport.manual("Welcome back"), "home.title10": TestSupport.manual("Welcome back")]),
+            "App/HomeView.swift": "import SwiftUI\nstruct HomeView: View { var body: some View { Text(\"Welcome back\") } }\n",
+        ])
+        let plan = try Fixer(project: try Project.discover(root: root)).plan()
+        #expect(plan.items.map(\.key) == ["home.title10"])
+    }
+
     @Test func reusingAnExistingKeyKeepsTheTextKeysTranslations() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\nlocales: [de, ja]\n",

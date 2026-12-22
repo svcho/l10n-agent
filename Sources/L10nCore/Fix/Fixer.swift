@@ -97,9 +97,11 @@ public struct Fixer {
                 }
                 // Existing keys are reused only within the same screen scope or from `common.`.
                 let scopeMatches: (String) -> Bool = { key in key.hasPrefix(scope + ".") || key.hasPrefix("common.") }
-                if let existing = catalog.entries.first(where: {
+                // Of several keys with the same text, the choice must not depend on the catalog's key order.
+                let candidates = catalog.entries.filter {
                     $0.entry.isManual && scopeMatches($0.key) && $0.entry.localization(catalog.sourceLanguage)?.stringUnit?.value == sourceValue && symbolIsClean($0.key)
-                }) {
+                }
+                if let existing = candidates.min(by: { XcodeJSONWriter.codePointLess($0.key, $1.key) }) {
                     key = existing.key
                     reuses = true
                 } else if let planned = plannedGroups[group] {
