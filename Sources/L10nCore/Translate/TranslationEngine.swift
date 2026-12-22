@@ -428,6 +428,8 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         try saveTouched(&loaded, catalogs: [])
+        // The save above created the file; `reload` checks that it is still there.
+        let fingerprintLocation = loaded.fingerprints.url.resolvingSymlinksInPath().path
 
         let batchSize = max(1, options.batchSize ?? project.config.translator.batchSize)
         let translatable = planned.units.filter { unsupportedLocales[$0.locale] == nil }
@@ -452,7 +454,7 @@ public final class TranslationEngine: @unchecked Sendable {
                     outcome = try await translate(batch, locale: locale, model: model)
                     // Xcode does not take the project lock: continue from what is on disk now, so
                     // edits saved while the model was working are never written over.
-                    try reload(&loaded)
+                    try reload(&loaded, fingerprintLocation: fingerprintLocation)
                 } catch {
                     report.aborted = "\(error)"
                     for unit in batch { report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "not attempted: \(error)")) }
@@ -512,8 +514,9 @@ public final class TranslationEngine: @unchecked Sendable {
 
     /// Replaces the loaded catalogs and fingerprints with what is on disk. Everything is read
     /// before anything is replaced; a file that is gone or malformed (for example a merge
-    /// conflict) throws, so the run stops instead of writing over it.
-    func reload(_ loaded: inout Loaded) throws {
+    /// conflict) throws, so the run stops instead of writing over it. That includes the
+    /// fingerprints: starting over with an empty file would forget which translations are stale.
+    func reload(_ loaded: inout Loaded, fingerprintLocation: String) throws {
         var catalogs: [String: StringCatalog] = [:]
         for (path, catalog) in loaded.catalogs.sorted(by: { $0.key < $1.key }) {
             // The path may have become a symlink since discovery.
@@ -522,6 +525,13 @@ public final class TranslationEngine: @unchecked Sendable {
                 throw L10nError.notFound("\(path) was removed during the run")
             }
             catalogs[path] = try StringCatalog.load(catalog.url)
+        }
+        let store = loaded.fingerprints.url
+        guard FileManager.default.fileExists(atPath: store.path) else {
+            throw L10nError.notFound("\(store.path) was removed during the run; restore it from git, or run translate again to start over")
+        }
+        guard store.resolvingSymlinksInPath().path == fingerprintLocation else {
+            throw L10nError.config("\(store.path) points to another place than when the run started")
         }
         let fingerprints = try FingerprintStore.load(root: project.root)
         loaded.catalogs = catalogs

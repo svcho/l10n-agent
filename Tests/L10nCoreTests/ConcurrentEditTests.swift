@@ -185,7 +185,56 @@ struct ConcurrentEditTests {
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: root.appendingPathComponent(Self.path).path) == outside.path)
     }
 
-    /// Like above, but the model fails on the second device case.
+    /// `edit` runs during a request while b.title has an approved translation of an older source.
+    func translateNextToStaleKey(_ edit: @escaping @Sendable (URL) throws -> Void) async throws -> (root: URL, report: TranslateReport) {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de]\n",
+            Self.path: TestSupport.catalogJSON(["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close")]),
+        ])
+        try Self.set(root, "b.title", "de", "Alt")
+        var store = try FingerprintStore.load(root: root)
+        store.set(catalog: Self.path, key: "b.title", locale: "de", fingerprint: "older-source")
+        try store.save()
+        let model = ScriptedChatModel { _, _ in
+            try edit(root)
+            return #"{"translations":[{"id":"1","text":"Neu"}]}"#
+        }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(), model: model)
+        return (root, report)
+    }
+
+    @Test func deletedFingerprintsStopTheRun() async throws {
+        let (root, report) = try await translateNextToStaleKey { try FileManager.default.removeItem(at: FingerprintStore.path(root: $0)) }
+        #expect(report.translated == 0 && report.aborted?.contains("fingerprints.json was removed") == true)
+        #expect(try unit(root, "a.title") == nil)
+        // Not recreated without the history that marks b.title as stale.
+        #expect(!FileManager.default.fileExists(atPath: FingerprintStore.path(root: root).path))
+    }
+
+    @Test func stateFolderReplacedByASymlinkStopsTheRun() async throws {
+        let outside = try TestSupport.makeProject(["fingerprints.json": #"{"catalogs":{},"version":1}"#])
+        let (root, report) = try await translateNextToStaleKey { root in
+            let folder = root.appendingPathComponent(".l10n-agent")
+            try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("moved"))
+            try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: outside)
+        }
+        #expect(report.translated == 0 && report.aborted?.contains("another place") == true)
+        #expect(try unit(root, "a.title") == nil)
+        #expect(try String(contentsOf: outside.appendingPathComponent("fingerprints.json"), encoding: .utf8) == #"{"catalogs":{},"version":1}"#)
+    }
+
+    /// A state folder that was a symlink all along keeps working.
+    @Test func symlinkedStateFolderStillWorks() async throws {
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.title": TestSupport.manual("Open")])])
+        let state = try TestSupport.makeProject([".keep": ""])
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent(".l10n-agent"), withDestinationURL: state)
+        let model = ScriptedChatModel { _, _ in #"{"translations":[{"id":"1","text":"Neu"}]}"# }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(), model: model)
+        #expect(report.translated == 1 && report.aborted == nil)
+        #expect(FileManager.default.fileExists(atPath: state.appendingPathComponent("fingerprints.json").path))
+    }
+
+    /// The model fails on the second device case.
     @Test func halfTranslatedKeyBecomesStaleWhenTheOtherHalfFails() async throws {
         let device: [String: Any] = [
             "extractionState": "manual",
