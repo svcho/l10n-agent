@@ -12,17 +12,31 @@ public enum XcodeJSONWriter {
         case codePoint
 
         public func sorted<Element>(_ elements: [Element], by key: (Element) -> String) -> [Element] {
-            // Sorting by code point first makes the result depend only on the keys: Foundation calls
-            // canonically equivalent keys equal and contradicts itself for a few exotic ones.
+            // Sorting by code point first makes the result depend only on the keys: Foundation
+            // contradicts itself for a few exotic ones.
             let byCodePoint = elements.map { (key: key($0), element: $0) }.sorted { codePointLess($0.key, $1.key) }
             guard self == .xcode else { return byCodePoint.map(\.element) }
-            return byCodePoint.map { (key: $0.key as NSString, element: $0.element) }
+            var sorted = byCodePoint.map { (key: $0.key as NSString, element: $0) }
                 .sorted {
                     $0.key.compare(
                         $1.key as String, options: [.numeric, .caseInsensitive, .forcedOrdering],
                         range: NSRange(location: 0, length: $0.key.length), locale: Self.rootLocale) == .orderedAscending
                 }
                 .map(\.element)
+            // Keys that differ only in Unicode composition stay in code-point order among
+            // themselves. Xcode never writes such keys, and for nested ones readers that use
+            // Swift dictionaries take the last, so it must stay the same one.
+            if Set(byCodePoint.map(\.key)).count < byCodePoint.count {
+                let groups = Dictionary(grouping: byCodePoint, by: \.key).filter { $0.value.count > 1 }
+                var next: [String: Int] = [:]
+                for index in sorted.indices {
+                    let key = sorted[index].key
+                    guard let group = groups[key] else { continue }
+                    sorted[index] = group[next[key, default: 0]]
+                    next[key, default: 0] += 1
+                }
+            }
+            return sorted.map(\.element)
         }
 
         private static let rootLocale = Locale(identifier: "")

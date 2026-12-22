@@ -228,9 +228,7 @@ public struct LocalizationNode: Equatable, Sendable {
     public var substitutions: [String: Substitution] {
         guard let substitutions = raw["substitutions"]?.objectValue else { return [:] }
         var result: [String: Substitution] = [:]
-        // Of names that differ only in Unicode composition the last one wins; which one that is
-        // (and so the source fingerprint) must not depend on the order in the file.
-        for member in XcodeJSONWriter.KeyOrder.codePoint.sorted(substitutions.members, by: \.key) {
+        for member in substitutions.members {
             if let object = member.value.objectValue {
                 result[member.key] = Substitution(raw: object)
             }

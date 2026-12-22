@@ -56,22 +56,25 @@ struct CatalogTests {
         }
     }
 
-    /// Rewriting a catalog in another key order must not make its translations stale.
-    @Test(arguments: [["n10", "n9", "N1"], ["\u{FA6C}", "\u{242EE}"], ["\u{e9}", "e\u{301}"]])
-    func sourceFingerprintIgnoresKeyOrder(_ names: [String]) throws {
-        func node(_ names: [String]) -> LocalizationNode {
-            let members = names.map { name in
-                let unit = JSONValue.object(JSONObject(["state": .string("translated"), "value": .string("%arg \(name.unicodeScalars.map(\.value))")]))
-                let other = JSONValue.object(JSONObject(["other": .object(JSONObject(["stringUnit": unit]))]))
-                return JSONObject.Member(key: name, value: .object(JSONObject(["variations": .object(JSONObject(["plural": other]))])))
-            }
-            return LocalizationNode(raw: JSONObject(["substitutions": .object(JSONObject(members))]))
+    /// Rewriting a catalog that was in code-point order must change neither the source
+    /// fingerprints nor which leaves are seen (and so protected as approved), even for names
+    /// that Swift dictionaries treat as equal.
+    @Test(arguments: [["n10", "n9", "N1"], ["\u{FA6C}", "\u{242EE}"], ["\u{e9}", "e\u{301}"], ["\u{212B}", "\u{c5}", "A\u{30a}", "a", "B"]])
+    func reorderingKeepsFingerprintsAndLeaves(_ names: [String]) throws {
+        func object(_ key: String, _ value: JSONValue) -> JSONValue { .object(JSONObject([JSONObject.Member(key: key, value: value)])) }
+        let members = XcodeJSONWriter.KeyOrder.codePoint.sorted(names, by: \.self).enumerated().map { index, name in
+            let state = index == names.count - 1 ? "translated" : "new"
+            return JSONObject.Member(key: name, value: object("stringUnit", .object(JSONObject(["state": .string(state), "value": .string("%arg \(index)")]))))
         }
-        let legacy = node(XcodeJSONWriter.KeyOrder.codePoint.sorted(names, by: \.self))
-        let expected = FingerprintStore.sourceFingerprint(legacy)
-        let rewritten = try #require(try JSONParser.parse(XcodeJSONWriter.data(.object(legacy.raw))).objectValue)
-        #expect(FingerprintStore.sourceFingerprint(LocalizationNode(raw: rewritten)) == expected)
-        #expect(FingerprintStore.sourceFingerprint(node(names.reversed())) == expected)
+        let cases = JSONValue.object(JSONObject(members))
+        let kinds = JSONValue.object(JSONObject(members.map { .init(key: $0.key, value: object("other", $0.value)) }))
+        let substitutions = JSONValue.object(JSONObject(members.map { .init(key: $0.key, value: object("variations", object("plural", object("other", $0.value)))) }))
+        for node in [object("variations", object("device", cases)), object("variations", kinds), object("substitutions", substitutions)] {
+            let before = LocalizationNode(raw: try #require(node.objectValue))
+            let after = LocalizationNode(raw: try #require(try JSONParser.parse(XcodeJSONWriter.data(node)).objectValue))
+            #expect(FingerprintStore.sourceFingerprint(after) == FingerprintStore.sourceFingerprint(before))
+            #expect(after.leaves == before.leaves)
+        }
     }
 
     /// Our own sidecar keeps its order, so existing files do not change.
