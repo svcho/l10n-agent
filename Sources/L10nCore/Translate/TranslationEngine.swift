@@ -133,6 +133,29 @@ public final class TranslationEngine: @unchecked Sendable {
         /// Locales the translator cannot handle: their catalog values and fingerprints are
         /// never changed (no baseline adoption, no pruning, no writes).
         var untouchedLocales: Set<String> = []
+        /// Where each file really was after the last save, by path. A file or folder that became
+        /// a symlink since then would send the next save into another catalog or project.
+        private var locations: [String: String] = [:]
+
+        init(catalogs: [String: StringCatalog], order: [String], fingerprints: FingerprintStore, locales: [String]) {
+            self.catalogs = catalogs
+            self.order = order
+            self.fingerprints = fingerprints
+            self.locales = locales
+        }
+
+        private var currentLocations: [String: String] {
+            let urls = catalogs.values.map(\.url) + [fingerprints.url]
+            return Dictionary(urls.map { ($0.path, $0.resolvingSymlinksInPath().path) }, uniquingKeysWith: { first, _ in first })
+        }
+
+        mutating func recordLocations() { locations = currentLocations }
+
+        func checkLocations() throws {
+            for (path, location) in currentLocations.sorted(by: { $0.key < $1.key }) where locations[path] != location {
+                throw L10nError.config("\(path) points to another place than before the request")
+            }
+        }
     }
 
     func load(_ options: TranslateOptions) throws -> Loaded {
@@ -428,8 +451,6 @@ public final class TranslationEngine: @unchecked Sendable {
             }
         }
         try saveTouched(&loaded, catalogs: [])
-        // The save above created the file; `reload` checks that it is still there.
-        let fingerprintLocation = loaded.fingerprints.url.resolvingSymlinksInPath().path
 
         let batchSize = max(1, options.batchSize ?? project.config.translator.batchSize)
         let translatable = planned.units.filter { unsupportedLocales[$0.locale] == nil }
@@ -454,7 +475,7 @@ public final class TranslationEngine: @unchecked Sendable {
                     outcome = try await translate(batch, locale: locale, model: model)
                     // Xcode does not take the project lock: continue from what is on disk now, so
                     // edits saved while the model was working are never written over.
-                    try reload(&loaded, fingerprintLocation: fingerprintLocation)
+                    try reload(&loaded)
                 } catch {
                     report.aborted = "\(error)"
                     for unit in batch { report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "not attempted: \(error)")) }
@@ -516,7 +537,7 @@ public final class TranslationEngine: @unchecked Sendable {
     /// before anything is replaced; a file that is gone or malformed (for example a merge
     /// conflict) throws, so the run stops instead of writing over it. That includes the
     /// fingerprints: starting over with an empty file would forget which translations are stale.
-    func reload(_ loaded: inout Loaded, fingerprintLocation: String) throws {
+    func reload(_ loaded: inout Loaded) throws {
         var catalogs: [String: StringCatalog] = [:]
         for (path, catalog) in loaded.catalogs.sorted(by: { $0.key < $1.key }) {
             // The path may have become a symlink since discovery.
@@ -530,9 +551,7 @@ public final class TranslationEngine: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: store.path) else {
             throw L10nError.notFound("\(store.path) was removed during the run; restore it from git, or run translate again to start over")
         }
-        guard store.resolvingSymlinksInPath().path == fingerprintLocation else {
-            throw L10nError.config("\(store.path) points to another place than when the run started")
-        }
+        try loaded.checkLocations()
         let fingerprints = try FingerprintStore.load(root: project.root)
         loaded.catalogs = catalogs
         loaded.fingerprints = fingerprints
@@ -557,12 +576,12 @@ public final class TranslationEngine: @unchecked Sendable {
             guard let catalog = loaded.catalogs[unit.catalog], let entry = catalog.entry(unit.key), entry.shouldTranslate, !entry.isStale else { return nil }
             source = FingerprintStore.sourceFingerprint(entry.sourceNode(key: unit.key, sourceLanguage: catalog.sourceLanguage))
             sourceLanguage = catalog.sourceLanguage
-            target = Self.content(entry.localization(unit.locale))
+            target = Self.content(of: entry, locale: unit.locale)
             fingerprint = loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: unit.locale)
         }
 
         mutating func recordWrite(of unit: TranslationUnit, in loaded: Loaded) {
-            target = Self.content(loaded.catalogs[unit.catalog]?.entry(unit.key)?.localization(unit.locale))
+            target = loaded.catalogs[unit.catalog]?.entry(unit.key).flatMap { Self.content(of: $0, locale: unit.locale) }
             let recorded = loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: unit.locale)
             // Someone else's fingerprint stays unknown, so later parts do not replace it either.
             if recorded == source { fingerprint = recorded }
@@ -576,11 +595,16 @@ public final class TranslationEngine: @unchecked Sendable {
         }
 
         /// Xcode's serialization, which ignores member order and compares exact bytes; nil for
-        /// no translation and for the empty plain placeholder Xcode may add.
-        private static func content(_ node: LocalizationNode?) -> Data? {
-            guard let node else { return nil }
-            if node.variations.isEmpty, node.substitutions.isEmpty, node.stringUnit.map({ $0.state == StringUnit.State.new && $0.value.isEmpty }) ?? true { return nil }
-            return XcodeJSONWriter.data(.object(node.raw))
+        /// no translation and for the empty plain placeholder Xcode may add. Reads the raw JSON:
+        /// the typed accessors show a malformed value (`"de" : "Text"`) as no translation.
+        private static func content(of entry: CatalogEntry, locale: String) -> Data? {
+            guard let localizations = entry.raw["localizations"] else { return nil }
+            guard localizations.objectValue != nil else { return XcodeJSONWriter.data(localizations) }
+            guard let node = localizations[locale] else { return nil }
+            let placeholder = JSONValue.object(JSONObject(["state": .string(StringUnit.State.new), "value": .string("")]))
+            let blanks = [JSONValue.object(JSONObject()), .object(JSONObject(["stringUnit": placeholder]))].map { XcodeJSONWriter.data($0) }
+            let data = XcodeJSONWriter.data(node)
+            return blanks.contains(data) ? nil : data
         }
     }
 
@@ -605,6 +629,7 @@ public final class TranslationEngine: @unchecked Sendable {
             transaction.rollBack()
             throw error
         }
+        loaded.recordLocations()
     }
 
     static func batches(_ units: [TranslationUnit], size: Int) -> [[TranslationUnit]] {

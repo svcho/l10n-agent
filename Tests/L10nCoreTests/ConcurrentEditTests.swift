@@ -223,6 +223,42 @@ struct ConcurrentEditTests {
         #expect(try String(contentsOf: outside.appendingPathComponent("fingerprints.json"), encoding: .utf8) == #"{"catalogs":{},"version":1}"#)
     }
 
+    @Test func catalogFolderRedirectedInsideTheProjectStopsTheRun() async throws {
+        let (root, report) = try await translate(["a.title": TestSupport.manual("Open")]) { root in
+            // Another catalog with the same key, also without a translation.
+            try FileManager.default.copyItem(at: root.appendingPathComponent("App"), to: root.appendingPathComponent("Other"))
+            try FileManager.default.moveItem(at: root.appendingPathComponent("App"), to: root.appendingPathComponent("Moved"))
+            try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("App"), withDestinationURL: root.appendingPathComponent("Other"))
+        }
+        #expect(report.translated == 0 && report.aborted?.contains("another place") == true)
+        for folder in ["Other", "Moved"] {
+            #expect(try StringCatalog.load(root.appendingPathComponent("\(folder)/Localizable.xcstrings")).entry("a.title")?.localization("de") == nil)
+        }
+    }
+
+    /// A catalog folder that was a symlink all along keeps working, batch after batch.
+    @Test func symlinkedCatalogFolderTranslatesAllBatches() async throws {
+        let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close"), "c.title": TestSupport.manual("Save")]
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\ncatalog: \(Self.path)\n", "Real/Localizable.xcstrings": TestSupport.catalogJSON(strings)])
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("App"), withDestinationURL: root.appendingPathComponent("Real"))
+        let model = ScriptedChatModel { _, _ in #"{"translations":[{"id":"1","text":"Neu"}]}"# }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
+        #expect(report.aborted == nil && report.failed.isEmpty && report.translated == report.planned && report.planned >= 3)
+    }
+
+    /// Malformed values are someone's edit too, even if they do not read as a translation.
+    @Test(arguments: [
+        #"{"localizations":{"de":{"stringUnit":"Mensch"}}}"#, #"{"localizations":{"de":"Mensch"}}"#, #"{"localizations":"Mensch"}"#,
+        #"{"localizations":{"de":{"stringUnit":{"state":"new","value":5}}}}"#,
+    ])
+    func malformedTranslationIsKept(_ json: String) async throws {
+        let edited = try #require(try JSONParser.parse(json).objectValue)
+        let (root, report) = try await translate(["Open": [String: Any]()]) { root in try Self.update(root) { $0.setEntry("Open", CatalogEntry(raw: edited)) } }
+        #expect(try catalog(root).entry("Open")?.raw == edited)
+        #expect(report.translated == 0 && report.warnings.count == 1)
+        #expect(try fingerprint(root, "Open") == nil)
+    }
+
     /// A state folder that was a symlink all along keeps working.
     @Test func symlinkedStateFolderStillWorks() async throws {
         let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.title": TestSupport.manual("Open")])])
