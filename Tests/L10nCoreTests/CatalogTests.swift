@@ -56,6 +56,24 @@ struct CatalogTests {
         }
     }
 
+    /// Rewriting a catalog in another key order must not make its translations stale.
+    @Test(arguments: [["n10", "n9", "N1"], ["\u{FA6C}", "\u{242EE}"], ["\u{e9}", "e\u{301}"]])
+    func sourceFingerprintIgnoresKeyOrder(_ names: [String]) throws {
+        func node(_ names: [String]) -> LocalizationNode {
+            let members = names.map { name in
+                let unit = JSONValue.object(JSONObject(["state": .string("translated"), "value": .string("%arg \(name.unicodeScalars.map(\.value))")]))
+                let other = JSONValue.object(JSONObject(["other": .object(JSONObject(["stringUnit": unit]))]))
+                return JSONObject.Member(key: name, value: .object(JSONObject(["variations": .object(JSONObject(["plural": other]))])))
+            }
+            return LocalizationNode(raw: JSONObject(["substitutions": .object(JSONObject(members))]))
+        }
+        let legacy = node(XcodeJSONWriter.KeyOrder.codePoint.sorted(names, by: \.self))
+        let expected = FingerprintStore.sourceFingerprint(legacy)
+        let rewritten = try #require(try JSONParser.parse(XcodeJSONWriter.data(.object(legacy.raw))).objectValue)
+        #expect(FingerprintStore.sourceFingerprint(LocalizationNode(raw: rewritten)) == expected)
+        #expect(FingerprintStore.sourceFingerprint(node(names.reversed())) == expected)
+    }
+
     /// Our own sidecar keeps its order, so existing files do not change.
     @Test func fingerprintFileKeepsCodePointOrder() throws {
         var store = try FingerprintStore.load(root: try TestSupport.makeProject([:]))
@@ -118,13 +136,14 @@ struct CatalogTests {
         // Our expectation: same content plus the probe key, in our serialization.
         var catalog = try StringCatalog.load(catalogURL)
         catalog.setEntry("zz probe", CatalogEntry())
-        let ours = String(decoding: catalog.serialized(), as: UTF8.self)
+        let ours = catalog.serialized()
 
         #expect(TestSupport.shell(["xcrun", "xcstringstool", "extract", swiftURL.path, "--SwiftUI", "-o", out.path]).0 == 0)
         let stringsdata = try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasSuffix(".stringsdata") }.map { out.appendingPathComponent($0).path }
         #expect(TestSupport.shell(["xcrun", "xcstringstool", "sync", catalogURL.path, "--skip-marking-strings-stale", "--stringsdata"] + stringsdata).0 == 0)
-        let xcode = try String(contentsOf: catalogURL, encoding: .utf8)
-        #expect(ours == xcode)
+        // Bytes, not Strings: canonically equivalent Unicode must not compare equal.
+        let xcode = try Data(contentsOf: catalogURL)
+        #expect(ours == xcode, "\(String(decoding: ours, as: UTF8.self))\n!=\n\(String(decoding: xcode, as: UTF8.self))")
     }
 
     @Test func entryAccessorsAndLeaves() throws {

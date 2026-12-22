@@ -4,8 +4,8 @@ import Foundation
 /// number literals verbatim, and compares keys by exact UTF-8 bytes.
 ///
 /// String Catalogs must round-trip losslessly: unknown fields survive and
-/// keys are never Unicode-normalized (Xcode treats `é` and `e\u{301}` as
-/// different keys).
+/// keys are never Unicode-normalized: `é` and `e\u{301}` stay different keys, although
+/// Xcode 27.3 merges them.
 public indirect enum JSONValue: Equatable, Sendable {
     case object(JSONObject)
     case array([JSONValue])
