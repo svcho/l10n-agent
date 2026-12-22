@@ -42,7 +42,11 @@ public enum XcodeJSONWriter {
         private static let rootLocale = Locale(identifier: "")
     }
 
-    public static func string(_ value: JSONValue, keyOrder: KeyOrder = .xcode) -> String {
+    public static func string(_ value: JSONValue) -> String {
+        string(value, keyOrder: .xcode)
+    }
+
+    public static func string(_ value: JSONValue, keyOrder: KeyOrder) -> String {
         var output = ""
         write(value, indent: 0, keyOrder: keyOrder, into: &output)
         return output

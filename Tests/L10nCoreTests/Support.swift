@@ -68,6 +68,15 @@ enum TestSupport {
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
+    /// Whether the selected Xcode writes catalogs in the key order this tool follows (27.3 and
+    /// later). An unknown version counts as current, so the parity test is never skipped silently.
+    static let xcodeWritesCurrentKeyOrder: Bool = {
+        let developer = shell(["xcode-select", "-p"]).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plist = URL(fileURLWithPath: developer).deletingLastPathComponent().appendingPathComponent("version.plist")
+        guard let version = NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String else { return true }
+        return version.compare("27.3", options: .numeric) != .orderedAscending
+    }()
+
     static var hasXcstringstool: Bool {
         shell(["xcrun", "--find", "xcstringstool"]).0 == 0
     }

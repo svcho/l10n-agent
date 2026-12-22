@@ -122,7 +122,9 @@ struct CatalogTests {
         try String(contentsOf: TestSupport.fixturesURL.appendingPathComponent("SampleApp/SampleApp/Localizable.xcstrings"), encoding: .utf8)
     }
 
-    @Test(.enabled(if: TestSupport.hasXcstringstool), arguments: [messy, tricky(), try! sampleApp()])
+    @Test(
+        .enabled(if: TestSupport.hasXcstringstool && TestSupport.xcodeWritesCurrentKeyOrder, "needs xcstringstool from Xcode 27.3 or later"),
+        arguments: [messy, tricky(), try! sampleApp()])
     func serializationMatchesXcstringstool(_ content: String) throws {
         // xcstringstool rewrites a catalog in Xcode's canonical format when syncing a new
         // extracted string into it.
