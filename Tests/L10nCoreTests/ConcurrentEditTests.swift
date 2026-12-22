@@ -242,8 +242,38 @@ struct ConcurrentEditTests {
         let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\ncatalog: \(Self.path)\n", "Real/Localizable.xcstrings": TestSupport.catalogJSON(strings)])
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("App"), withDestinationURL: root.appendingPathComponent("Real"))
         let model = ScriptedChatModel { _, _ in #"{"translations":[{"id":"1","text":"Neu"}]}"# }
+        // Discovery finds only `Real`; name the catalog by its path through the symlink.
+        let found = try Project.discover(root: root)
+        let project = Project(root: found.root, config: found.config, catalogURLs: [found.root.appendingPathComponent(Self.path)], swiftFiles: [], xcode: found.xcode)
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(batchSize: 1), model: model)
+        #expect(report.aborted == nil && report.failed.isEmpty && report.translated == 3)
+        #expect(try fingerprint(root, "c.title") != nil, "recorded for the path through the symlink")
+    }
+
+    /// b.title is approved but stale. It is gone or malformed during one batch and back in the next.
+    @Test(arguments: [nil, #"{"extractionState":"manual"}"#, #"{"localizations":{"de":"x"}}"#, #"{"localizations":"x"}"#])
+    func staleTranslationThatDisappearsForAMomentStaysStale(_ interim: String?) async throws {
+        let strings = ["a.title": TestSupport.manual("Open"), "b.title": TestSupport.manual("Close"), "c.title": TestSupport.manual("Save")]
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(strings)])
+        try Self.set(root, "b.title", "de", "Alt")
+        var store = try FingerprintStore.load(root: root)
+        store.set(catalog: Self.path, key: "b.title", locale: "de", fingerprint: "older-source")
+        try store.save()
+        let original = try #require(try catalog(root).entry("b.title"))
+        let replacement = try interim.map { CatalogEntry(raw: try #require(try JSONParser.parse($0).objectValue)) }
+        let calls = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await calls.append(user)
+            let first = await calls.prompts.count == 1
+            try Self.update(root) { $0.setEntry("b.title", first ? replacement : original) }
+            return #"{"translations":[{"id":"1","text":"Neu"}]}"#
+        }
         let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
-        #expect(report.aborted == nil && report.failed.isEmpty && report.translated == report.planned && report.planned >= 3)
+        #expect(report.translated == 2 && report.aborted == nil)
+        #expect(try unit(root, "b.title") == StringUnit(state: "translated", value: "Alt"))
+        #expect(try fingerprint(root, "b.title") == "older-source")
+        let lint = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N103"]))
+        #expect(lint.diagnostics.map(\.key) == ["b.title"])
     }
 
     /// Malformed values are someone's edit too, even if they do not read as a translation.

@@ -526,7 +526,9 @@ public final class TranslationEngine: @unchecked Sendable {
                     baseline.recordWrite(of: unit, in: loaded)
                     baselines[group] = baseline
                 }
-                try saveTouched(&loaded, catalogs: touched)
+                // What is missing on disk right now may be back in a moment (an undo, a branch
+                // switch); its fingerprint is what marks it as stale then. The next run prunes.
+                try saveTouched(&loaded, catalogs: touched, prune: false)
                 done += batch.count
             }
         }
@@ -610,10 +612,11 @@ public final class TranslationEngine: @unchecked Sendable {
 
     /// Writes touched catalogs and the fingerprint store as one unit: if any write fails,
     /// everything written in this call is restored, so translations never land without
-    /// their fingerprints (which would make the next run retranslate them).
-    func saveTouched(_ loaded: inout Loaded, catalogs: Set<String>) throws {
+    /// their fingerprints (which would make the next run retranslate them). `prune` drops the
+    /// fingerprints of translations that no longer exist.
+    func saveTouched(_ loaded: inout Loaded, catalogs: Set<String>, prune: Bool = true) throws {
         let untouched = loaded.untouchedLocales
-        for (path, catalog) in loaded.catalogs {
+        for (path, catalog) in loaded.catalogs where prune {
             loaded.fingerprints.prune(catalog: path) { key, locale in
                 untouched.contains(locale) || catalog.entry(key)?.localization(locale) != nil
             }
