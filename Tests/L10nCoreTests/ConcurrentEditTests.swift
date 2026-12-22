@@ -279,6 +279,50 @@ struct ConcurrentEditTests {
         #expect(try fingerprint(root, "a.hint") == "from-git")
     }
 
+    /// The second device case is in flight when the source changes. `recorded` is the fingerprint
+    /// before the run; `fromGit` arrives together with the new source.
+    func splitKey(recorded: String?, fromGit: String?, translations: [String: [String: Any]] = [:]) async throws -> URL {
+        let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.hint": Self.device(translations)])])
+        func record(_ value: String) throws {
+            var store = try FingerprintStore.load(root: root)
+            store.set(catalog: Self.path, key: "a.hint", locale: "de", fingerprint: value)
+            try store.save()
+        }
+        if let recorded { try record(recorded) }
+        let calls = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await calls.append(user)
+            if await calls.prompts.count == 2 {
+                try Self.changeSource(root, "a.hint", device: "iphone", to: "Touch")
+                if let fromGit {
+                    var store = try FingerprintStore.load(root: root)
+                    store.set(catalog: Self.path, key: "a.hint", locale: "de", fingerprint: fromGit)
+                    try store.save()
+                }
+            }
+            return #"{"translations":[{"id":"1","text":"Neu"}]}"#
+        }
+        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(batchSize: 1), model: model)
+        #expect(report.translated == 1 && report.failed.count == 1)
+        return root
+    }
+
+    @Test func sourceChangeKeepsFingerprintsFromElsewhere() async throws {
+        #expect(try fingerprint(await splitKey(recorded: nil, fromGit: "from-git"), "a.hint") == "from-git")
+        // An older fingerprint still marks other parts of the key as stale.
+        let other = ["other": TestSupport.unit("Alt")]
+        #expect(try fingerprint(await splitKey(recorded: "old-source", fromGit: nil, translations: other), "a.hint") == "old-source")
+    }
+
+    @Test func sourceRevertedToAnOlderFingerprintKeepsNewDraftsStale() async throws {
+        let reverted = try TestSupport.makeProject([Self.path: TestSupport.catalogJSON(["a.hint": Self.device()])])
+        try Self.changeSource(reverted, "a.hint", device: "iphone", to: "Touch")
+        let old = FingerprintStore.sourceFingerprint(try #require(try catalog(reverted).entry("a.hint")?.localization("en")))
+        // The recorded fingerprint needs an existing translation, or it is pruned.
+        let root = try await splitKey(recorded: old, fromGit: nil, translations: ["other": TestSupport.unit("Alt", state: "needs_review")])
+        #expect(try fingerprint(root, "a.hint") != old)
+    }
+
     @Test(arguments: [true, false]) func editsAreReportedWhenTheModelFails(source: Bool) async throws {
         let root = try TestSupport.makeProject([".l10n-agent.yml": "locales: [de]\n", Self.path: TestSupport.catalogJSON(["a.title": TestSupport.manual("Open")])])
         let model = ScriptedChatModel { _, _ in

@@ -465,9 +465,12 @@ public final class TranslationEngine: @unchecked Sendable {
                 for unit in batch {
                     let group = GroupKey(unit.catalog, unit.key, unit.locale)
                     guard let baseline = baselines[group] else { continue }
-                    // Parts of the key written earlier in this run belong to its old source. When that
-                    // changed, record the old one, so they become stale instead of being adopted.
-                    if baseline.written, let current = Baseline.sourceFingerprint(of: unit, in: loaded), current != baseline.source {
+                    // Parts of the key written earlier in this run belong to its old source. If the
+                    // source went back to the text of an older fingerprint, that one would call them
+                    // current: record theirs. Any other fingerprint already shows them as stale.
+                    if baseline.written, let current = Baseline.sourceFingerprint(of: unit, in: loaded), current != baseline.source,
+                        baseline.fingerprint == current, loaded.fingerprints.fingerprint(catalog: unit.catalog, key: unit.key, locale: locale) == current
+                    {
                         loaded.fingerprints.set(catalog: unit.catalog, key: unit.key, locale: locale, fingerprint: baseline.source)
                     }
                     guard let edit = baseline.outsideEdit(of: unit, in: loaded) else { continue }
