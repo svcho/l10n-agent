@@ -12,7 +12,9 @@ import Testing
     }
 
     static func node(_ format: String, _ variables: [String: [String: Any]]) throws -> LocalizationNode {
-        try StringsDictFile.convert(format: format, rule: variables, key: "k").node
+        let rule = try StringsDictFile.parse(format: format, rule: variables, key: "k")
+        let substitutions = StringsDictFile.substitutions([(locale: "en", rules: [rule])], sourceLocale: "en")
+        return try #require(StringsDictFile.entries([rule], substitutions: substitutions).first?.node)
     }
 
     private func other(_ node: LocalizationNode, _ name: String) -> String? {
@@ -50,6 +52,9 @@ import Testing
         #expect(second.variations["plural"]?["other"]?.stringUnit?.value == "%2$d files")
         let long = try Self.node("%#@n@", ["n": Self.plural("%ld files", one: "One file", type: "li")])
         #expect(long.substitutions.isEmpty)
+        // Xcode overlooks `% d`, but the other form names the number.
+        let flagged = try Self.node("%#@n@", ["n": Self.plural("%d files", one: "% d file")])
+        #expect(flagged.substitutions.isEmpty && flagged.variations["plural"]?["one"]?.stringUnit?.value == "% d file")
         for texts in [Self.plural("Many files", one: "One file"), Self.plural("%ld files", one: "%d file")] {
             let node = try Self.node("%#@n@", ["n": texts])
             #expect(node.stringUnit?.value == "%#@n@" && node.substitutions["n"]?.argNum == 1)
@@ -93,58 +98,64 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("App/Localizable.xcstrings").path))
     }
 
-    @Test func languagesOfOneKeyUseOneShape() throws {
+    @Test func aBaseDuplicateHasNoSayInTheShape() throws {
         let format = "NSStringLocalizedFormatKey"
         let root = try TestSupport.makeProject([:])
-        let numbered = Self.plural("%d files", one: "One file")
-        try write(["mixed": [format: "%#@a@", "a": numbered], "same": [format: "%#@a@", "a": numbered]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
-        try write(
-            ["mixed": [format: "%#@a@", "a": Self.plural("Viele Dateien", one: "Eine Datei")], "same": [format: "%#@a@", "a": Self.plural("%d Dateien", one: "Eine Datei")]],
-            to: root.appendingPathComponent("App/de.lproj/Localizable.stringsdict"))
+        try write(["k": [format: "%#@n@", "n": Self.plural("%d files", one: "One file")]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
+        try write(["k": [format: "%#@n@", "n": Self.plural("%d of %d", type: "lld")]], to: root.appendingPathComponent("App/Base.lproj/Localizable.stringsdict"))
         let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
         #expect(result.failed.isEmpty)
         let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
-        for locale in ["en", "de"] {
-            #expect(catalog.entry("mixed")?.localization(locale)?.stringUnit?.value == "%#@a@")
-            #expect(catalog.entry("same")?.localization(locale)?.substitutions.isEmpty == true)
-        }
-        // The shapes agree; what is left is true of the legacy text: its "other" form omits the number.
-        let diagnostics = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N101", "L10N104"])).diagnostics
-        #expect(diagnostics.count == 1 && diagnostics.first?.message.contains("missing %arg") == true)
-    }
-
-    @Test func sharedShapesUseTheSourceVariableAndIgnoreBaseDuplicates() throws {
-        let format = "NSStringLocalizedFormatKey"
-        let root = try TestSupport.makeProject([:])
-        let english = Self.plural("%d files", one: "One file")
-        try write(
-            ["k": [format: "%#@files@", "files": english], "base": [format: "%#@n@", "n": english]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
-        try write(
-            ["k": [format: "%#@dateien@", "dateien": Self.plural("% d Dateien", one: "Eine Datei")]], to: root.appendingPathComponent("App/de.lproj/Localizable.stringsdict"))
-        try write(["base": [format: "%#@n@", "n": Self.plural("Many", one: "One")]], to: root.appendingPathComponent("App/Base.lproj/Localizable.stringsdict"))
-        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
-        #expect(result.failed.isEmpty)
-        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
-        for locale in ["en", "de"] {
-            let node = try #require(catalog.entry("k")?.localization(locale))
-            #expect(node.stringUnit?.value == "%#@files@" && node.substitutions["files"]?.argNum == 1 && node.substitutions.count == 1)
-        }
-        #expect(catalog.entry("base")?.localization("en")?.substitutions.isEmpty == true)
+        #expect(catalog.entry("k")?.localization("en")?.variations["plural"]?["other"]?.stringUnit?.value == "%d files")
     }
 
     @Test func aRuleThatCannotTakeTheSharedShapeFailsOnlyItsTable() throws {
         let format = "NSStringLocalizedFormatKey"
         let root = try TestSupport.makeProject(["App/en.lproj/Other.strings": "\"a.title\" = \"A\";\n"])
-        let legacy = root.appendingPathComponent("App/en.lproj/Localizable.stringsdict")
+        let legacy = root.appendingPathComponent("App/de.lproj/Localizable.stringsdict")
+        try write(["k": [format: "%#@a@", "a": Self.plural("Many")]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
         try write(["k": [format: "%#@a@", "a": Self.plural("%d %*c")]], to: legacy)
-        try write(["k": [format: "%#@a@", "a": Self.plural("Viele")]], to: root.appendingPathComponent("App/de.lproj/Localizable.stringsdict"))
         let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true, removeLegacy: true)
-        #expect(result.failed["App/en.lproj/Localizable.stringsdict"]?.contains("%*c next to a plural variable") == true)
+        #expect(result.failed["App/de.lproj/Localizable.stringsdict"]?.contains("%*c next to a plural variable") == true)
         #expect(result.tables.map(\.catalog) == ["App/Other.xcstrings"])
         #expect(FileManager.default.fileExists(atPath: legacy.path))
     }
 
-    /// Formats the legacy file and the compiled catalog with the same arguments.
+    /// Xcode takes the counted number from the source language when a translation does not settle it.
+    @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
+    func languagesOfOneKeyUseOneShape() throws {
+        func rule(_ rule: [String: Any], _ name: String = "a", format: String = "%#@a@") -> [String: Any] { ["format": format, name: rule] }
+        let numbered = Self.plural("%d files", one: "%d file")
+        let plain: [String: (en: [String: Any], de: [String: Any])] = [
+            "same": (rule(numbered), rule(Self.plural("%d Dateien", one: "Eine Datei"))),
+            "words": (rule(numbered), rule(Self.plural("Viele Dateien", one: "Eine Datei"))),
+            "flag": (rule(numbered), rule(Self.plural("%d Dateien", one: "% d Datei"))),
+            "flags": (rule(numbered), rule(Self.plural("% d Dateien", one: "% d Datei"))),
+            "second.of.two": (rule(numbered, format: "%2$#@a@"), rule(Self.plural("%1$d Dateien, %2$d"), format: "%2$#@a@")),
+            "padded": (rule(numbered), rule(Self.plural("%05d Dateien", one: "%d Datei"))),
+        ]
+        let substituted: [String: (en: [String: Any], de: [String: Any])] = [
+            "source.words": (rule(Self.plural("Many files", one: "One file")), rule(Self.plural("Viele Dateien", one: "Eine Datei"), "dateien", format: "%#@dateien@")),
+            "declared": (rule(numbered), rule(Self.plural("%d Dateien", one: "Eine Datei", type: "lld"))),
+            "declared.words": (rule(numbered), rule(Self.plural("Viele Dateien", one: "Eine Datei", type: "lld"))),
+            "position": (rule(Self.plural("%d of %d")), rule(Self.plural("%2$d Dateien", one: "%2$d Datei"))),
+            "source.position": (rule(numbered, format: "%2$#@a@"), rule(Self.plural("%d Dateien, %d"))),
+            "text": (rule(numbered, format: "Found %#@a@"), rule(Self.plural("%d Dateien gefunden"))),
+        ]
+        let all = plain.merging(substituted) { first, _ in first }
+        let root = try expectSameFormatting(["en": all.mapValues(\.en), "de": all.mapValues(\.de)])
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+        for key in all.keys {
+            for locale in ["en", "de"] {
+                let node = try #require(catalog.entry(key)?.localization(locale))
+                #expect(node.substitutions.keys.map { $0 } == (plain[key] == nil ? ["a"] : []), "\(key) [\(locale)]")
+            }
+        }
+        // Flags and names that differ between the languages are not format mismatches.
+        let flagged = Set(try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N104"])).diagnostics.compactMap(\.key))
+        #expect(flagged.isDisjoint(with: ["same", "flag", "flags", "padded", "source.words"]))
+    }
+
     @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
     func migratedRulesFormatLikeTheLegacyFile() throws {
         let b = Self.plural("%d folders", one: "%d folder")
@@ -156,6 +167,7 @@ import Testing
             "words": ["format": "%#@a@", "a": Self.plural("Many", one: "Just one")],
             "conversions": ["format": "%#@a@", "a": Self.plural("%ld files", one: "%d file")],
             "flag": ["format": "%#@a@", "a": Self.plural("% d files", one: "% d file")],
+            "flag.once": ["format": "%#@a@", "a": Self.plural("%d files", one: "% d file")],
             "padded": ["format": "%#@a@", "a": Self.plural("%05d files", one: "%05d file")],
             "grouped": ["format": "%#@a@", "a": Self.plural("%'d files", one: "%'d file")],
             "quotes": ["format": "%d%% 'off' for %#@a@ (5% ) 5%!", "a": Self.plural("%d%%'d files")],
@@ -174,15 +186,23 @@ import Testing
             "nested.same": ["format": "%1$#@a@", "a": Self.plural("%1$d files, %1$#@b@"), "b": Self.plural("%1$d folders")],
             "nested.deep": ["format": "%#@a@ %d", "a": Self.plural("%d files in %#@b@"), "b": Self.plural("%d folders on %#@c@"), "c": Self.plural("%d disks", one: "%d disk")],
         ]
-        let root = try TestSupport.makeProject([:])
-        let plist = rules.mapValues { rule in
-            Dictionary(uniqueKeysWithValues: rule.map { ($0.key == "format" ? "NSStringLocalizedFormatKey" : $0.key, $0.value) })
-        }
-        try write(plist, to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
-        try write(plist, to: root.appendingPathComponent("Old.bundle/en.lproj/Localizable.stringsdict"))
-        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
-        #expect(result.failed.isEmpty && result.tables.first?.keys == rules.count)
+        let root = try expectSameFormatting(["en": rules])
         #expect(try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N100", "L10N101", "L10N104"])).diagnostics.isEmpty)
+    }
+
+    /// Migrates locale → key → rule, compiles the catalog with Xcode and formats it and the
+    /// legacy files with the same arguments. Returns the project.
+    private func expectSameFormatting(_ languages: [String: [String: [String: Any]]]) throws -> URL {
+        let root = try TestSupport.makeProject([:])
+        for (locale, rules) in languages {
+            let plist = rules.mapValues { rule in
+                Dictionary(uniqueKeysWithValues: rule.map { ($0.key == "format" ? "NSStringLocalizedFormatKey" : $0.key, $0.value) })
+            }
+            try write(plist, to: root.appendingPathComponent("App/\(locale).lproj/Localizable.stringsdict"))
+            try write(plist, to: root.appendingPathComponent("Old.bundle/\(locale).lproj/Localizable.stringsdict"))
+        }
+        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
+        #expect(result.failed.isEmpty && result.tables.first?.keys == languages["en"]?.count)
 
         let compiled = root.appendingPathComponent("New.bundle")
         try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
@@ -190,17 +210,19 @@ import Testing
             "xcrun", "xcstringstool", "compile", root.appendingPathComponent("App/Localizable.xcstrings").path, "--output-directory", compiled.path,
         ])
         #expect(status == 0, "\(output)")
-        let old = try #require(Bundle(url: root.appendingPathComponent("Old.bundle")))
-        let new = try #require(Bundle(url: compiled))
-        for key in rules.keys.sorted() {
-            for arguments in [[1, 1, 7], [1, 3, 1], [5, 1, 7], [5, 3, 1], [4_294_967_297, 4_294_967_297, 1]] {
-                let formatted = [old, new].map {
-                    String(format: $0.localizedString(forKey: key, value: nil, table: nil), locale: Locale(identifier: "en"), arguments: arguments)
+        for (locale, rules) in languages {
+            let bundles = try ["Old.bundle", "New.bundle"].map { try #require(Bundle(url: root.appendingPathComponent("\($0)/\(locale).lproj"))) }
+            for key in rules.keys.sorted() {
+                for arguments in [[1, 1, 7], [1, 3, 1], [5, 1, 7], [5, 3, 1], [4_294_967_297, 4_294_967_297, 1]] {
+                    let formatted = bundles.map {
+                        String(format: $0.localizedString(forKey: key, value: nil, table: nil), locale: Locale(identifier: locale), arguments: arguments)
+                    }
+                    #expect(formatted[0] == formatted[1], "\(key) [\(locale)] with \(arguments)")
+                    #expect(formatted[0] != key)
                 }
-                #expect(formatted[0] == formatted[1], "\(key) with \(arguments)")
-                #expect(formatted[0] != key)
             }
         }
+        return root
     }
 
     private func write(_ plist: [String: Any], to url: URL) throws {
