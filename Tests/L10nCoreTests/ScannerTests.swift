@@ -129,6 +129,8 @@ struct ScannerTests {
         for text in [#"Text("Total \(sum, format: .number)")"#, #"Text("Total \(sum, specifier: "%.2f")")"#] {
             #expect(scan("let a = \(text)").map(\.fixable) == [true], "\(text)")
         }
+        // `Text(_:format:)` formats data; it looks nothing up.
+        #expect(scan(#"let a = "\(Text("home.sub", format: style)) \(Text("home.top", tableName: "T", bundle: .main))""#).map(\.key) == ["home.top"])
         // The other value decides the type, so these may be plain Strings; two literals are lookups.
         #expect(scan(#"let a = "\(Text(name ?? "home.sub")) \(Text(flag ? name : ("Some guest")))""#).isEmpty)
         #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])

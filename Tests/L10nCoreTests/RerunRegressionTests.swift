@@ -74,7 +74,7 @@ struct RerunRegressionTests {
         for source in [
             #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
             #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#, #"let a = load("home." + name)"#, #"let a = load("ho" + "me." + "sub")"#,
-            #"let a = "\(Text(name ?? "home.sub"))""#, #"let a = load(("ho" as String) + "me.sub")"#,
+            #"let a = "\(Text(name ?? "home.sub"))""#, #"let a = "\(Text("home.sub", format: style))""#, #"let a = load(("ho" as String) + "me.sub")"#,
             #"let a = load(("ho") + ("me" + ".s") + name)"#, #"let a = load(("ho" + "me") + ".sub")"#,
             "let a = load(\"\"\"\n    ho\\\n    me.sub\n    \"\"\")",
         ] {
@@ -216,6 +216,21 @@ struct RerunRegressionTests {
         #expect(fixed.hasPrefix(#"let line = "\(String(localized: "common.cancel", defaultValue: "Cancel""#), "\(fixed)")
         #expect(fixed.hasSuffix("(\\(name))\"\n"), "\(fixed)")
         #expect(try StringCatalog.load(url).entry("Cancel")?.isStale == true)
+    }
+
+    @Test(arguments: [("symbols", 0), ("literal", 1)])
+    func symbolFixesSkipFormattedInterpolations(style: String, applied: Int) throws {
+        let source = #"let a = "\(String(localized: "Total \(sum, format: .number)"))""# + "\n"
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: \(style)\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/A.swift": source,
+        ])
+        let fixer = Fixer(project: try Project.discover(root: root))
+        var plan = try fixer.plan()
+        #expect(plan.items.map(\.status) == [applied == 0 ? .skipped : .needsReview])
+        plan.items[0].status = .ready  // an edited plan does not get around it
+        #expect(try fixer.apply(plan, includeReview: true).applied.count == applied)
+        let fixed = try String(contentsOf: root.appendingPathComponent("App/A.swift"), encoding: .utf8)
+        #expect(applied == 0 ? fixed == source : fixed.contains(#"defaultValue: "Total \(sum, format: .number)""#), "\(fixed)")
     }
 
     @Test func aFixInsideAnInterpolationGoesBeforeTheOuterFix() throws {

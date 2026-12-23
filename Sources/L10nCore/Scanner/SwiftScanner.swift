@@ -218,6 +218,12 @@ public struct SwiftScanner {
         return ByteKey(shape + key[end...])
     }
 
+    /// Whether an interpolation (`sum, format: .number`) has more than one plain value.
+    static func hasInterpolationOptions(_ expression: String) -> Bool {
+        let call = Parser.parse(source: "f(\(expression))").statements.first?.item.as(FunctionCallExprSyntax.self)
+        return call.map { $0.arguments.count != 1 || $0.arguments.first?.label != nil } ?? true
+    }
+
     /// Files the scanner reports nothing for: tests and generated sources.
     public static func isSkipped(path: String, source: String) -> Bool {
         isTestFile(path: path, source: source) || isGeneratedFile(source: source)
@@ -761,7 +767,8 @@ private final class ScanVisitor: SyntaxVisitor {
             return nil
         case "Text":
             if label == "verbatim" { return nil }
-            guard label == "_", isFirst else { return nil }
+            // `Text(name, format: style)` shows formatted data; only these arguments go with a key.
+            guard label == "_", isFirst, arguments.dropFirst().allSatisfy({ ["table", "tableName", "bundle", "comment"].contains($0.label?.text ?? "") }) else { return nil }
             return Classification(kind: .localizedText, replacement: .swiftUIText, api: "Text", role: roleForTextCall(call), table: table, replaceWholeCall: call)
         default:
             break

@@ -136,6 +136,9 @@ public struct Fixer {
                 } else if site.api == "LocalizedStringKey" {
                     status = .skipped
                     reasons.append("LocalizedStringKey(...) cannot take a generated symbol; rewrite manually")
+                } else if fileUsesSymbols, let reason = Self.symbolProblem(for: site) {
+                    status = .skipped
+                    reasons.append(reason)
                 } else if site.context == .swiftUIKey, site.api.hasPrefix("AttributedString") {
                     status = .skipped
                     reasons.append("AttributedString(localized:) needs a manual rewrite")
@@ -184,6 +187,14 @@ public struct Fixer {
 
         let style = project.codeStyleSummary(files: fileHashes.keys.sorted().map { project.root.appendingPathComponent($0) })
         return FixPlan(version: 1, codeStyle: style, files: fileHashes, items: items)
+    }
+
+    /// Generated symbols take plain values, so `\(sum, format: .number)` has no place in one.
+    static func symbolProblem(for site: StringSite) -> String? {
+        for case .expression(let expression) in site.segments where SwiftScanner.hasInterpolationOptions(expression) {
+            return "a generated symbol cannot format \\(\(expression)); rewrite manually"
+        }
+        return nil
     }
 
     static func placeholders(for site: StringSite) -> [FixPlaceholder] {
@@ -490,6 +501,10 @@ public struct Fixer {
                 continue
             }
             let fileURL = project.root.appendingPathComponent(file)
+            if site.kind != .nonText, project.usesSymbols(for: fileURL), let reason = Self.symbolProblem(for: site) {
+                skip(reason)
+                continue
+            }
             guard let expectedURL = catalogURL(for: site, fileURL: fileURL) else {
                 skip("several catalogs could own \(item.file); add a catalogRoutes entry")
                 continue
