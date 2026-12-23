@@ -41,7 +41,8 @@ enum APITables {
 
     /// Protocols of the system that types of localization functions conform to.
     static let localizationProtocols: Set<String> = [
-        "StringProtocol", "ExpressibleByStringLiteral", "ExpressibleByStringInterpolation", "View", "Equatable", "Hashable", "Sendable", "Codable", "Decodable", "Encodable",
+        "StringProtocol", "ExpressibleByStringLiteral", "ExpressibleByStringInterpolation", "ExpressibleByExtendedGraphemeClusterLiteral", "ExpressibleByUnicodeScalarLiteral",
+        "CustomLocalizedStringResourceConvertible", "View", "Equatable", "Hashable", "Sendable", "Codable", "Decodable", "Encodable",
     ]
 
     /// Types of the system whose parameters take no string literal.

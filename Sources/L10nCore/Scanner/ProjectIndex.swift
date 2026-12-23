@@ -33,8 +33,8 @@ public struct ProjectIndex: Sendable, Equatable {
     var aliases: [String: Set<String>] = [:]
     /// Structs, classes, enums and actors of the project, and its protocols.
     var concreteTypes: Set<String> = []
-    /// Types an extension adds conformances to, maybe `ExpressibleByStringLiteral`.
-    var conformingTypes: Set<String> = []
+    /// What extensions and protocol declarations add to a type (`ExpressibleByStringLiteral`, `Identifiable`).
+    var conformances: [String: Set<String>] = [:]
     var protocols: Set<String> = []
     /// Set when some file could not be read, which may declare anything.
     var hasUnreadDeclarations = false
@@ -156,7 +156,7 @@ public struct ProjectIndex: Sendable, Equatable {
         keyInitializers.formUnion(visitor.keyInitializers)
         aliases.merge(visitor.aliases) { $0.union($1) }
         concreteTypes.formUnion(visitor.concreteTypes)
-        conformingTypes.formUnion(visitor.conformingTypes)
+        conformances.merge(visitor.conformances) { $0.union($1) }
         protocols.formUnion(visitor.protocols)
     }
 
@@ -174,13 +174,18 @@ public struct ProjectIndex: Sendable, Equatable {
     private func extends(_ type: String, function: String) -> Bool {
         let names = resolved(type)
         if names.contains(function) || !names.isDisjoint(with: protocols.union(APITables.localizationProtocols)) { return true }
+        // Conformances the project adds: `extension Text: @retroactive Identifiable`.
+        let isAdopted = conformances.contains { adopter, adopted in
+            (protocols.contains(adopter) || resolved(adopter).contains(function)) && adopted.contains { !resolved($0).isDisjoint(with: names) }
+        }
+        if isAdopted { return true }
         // Few types of other modules have an `init(localized:)`, so one of an unknown type counts.
         return APITables.localizationFunctions[function]?.key == "localized" && names.isDisjoint(with: concreteTypes)
     }
 
     /// Unless `type` is one of the system that does not.
     private func takesLiteral(_ type: String) -> Bool {
-        !APITables.nonLiteralTypes.contains(type) || concreteTypes.contains(type) || aliases[type] != nil || conformingTypes.contains { resolved($0).contains(type) }
+        !APITables.nonLiteralTypes.contains(type) || concreteTypes.contains(type) || aliases[type] != nil || conformances.keys.contains { resolved($0).contains(type) }
     }
 
     /// Whether a call with the system's labels for `function` may go to an initializer of the project.
@@ -267,7 +272,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var keyInitializers: Set<ProjectIndex.KeyInitializer> = []
     var aliases: [String: Set<String>] = [:]
     var concreteTypes: Set<String> = []
-    var conformingTypes: Set<String> = []
+    var conformances: [String: Set<String>] = [:]
     var protocols: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
@@ -279,8 +284,18 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        if node.inheritanceClause != nil { conformingTypes.insert(Self.typeName(node.extendedType)) }
+        noteConformances(of: Self.typeName(node.extendedType), node.inheritanceClause)
         return .visitChildren
+    }
+
+    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteConformances(of: APITables.unescaped(node.name), node.inheritanceClause)
+        return .visitChildren
+    }
+
+    private func noteConformances(of type: String, _ clause: InheritanceClauseSyntax?) {
+        guard let clause else { return }
+        conformances[type, default: []].formUnion(clause.inheritedTypes.flatMap { Self.typeNames($0.type) })
     }
 
     /// `NSAttributedString` for `Foundation.NSAttributedString?`; empty for types without a name.
@@ -291,10 +306,15 @@ private final class IndexVisitor: SyntaxVisitor {
         return (type.as(IdentifierTypeSyntax.self)?.name ?? type.as(MemberTypeSyntax.self)?.name).map(APITables.unescaped) ?? ""
     }
 
+    /// The names of `View & Equatable`, or the only one.
+    private static func typeNames(_ type: TypeSyntax) -> [String] {
+        type.as(CompositionTypeSyntax.self)?.elements.map { typeName($0.type) } ?? [typeName(type)]
+    }
+
     /// The types an initializer of an extension of `type` adds to: `Text` for `where Self == SwiftUI.Text`,
     /// else `type` and the protocols of `where Self: View & Equatable`.
     private static func extendedTypes(_ type: TypeSyntax, clauses: [GenericWhereClauseSyntax?]) -> [String] {
-        var types = [typeName(type)]
+        var types = typeNames(type)
         for requirement in clauses.compactMap({ $0 }).flatMap({ Array($0.requirements) }) {
             switch requirement.requirement {
             case .sameTypeRequirement(let same):
@@ -303,7 +323,7 @@ private final class IndexVisitor: SyntaxVisitor {
                 return [sides[1 - index]]
             case .conformanceRequirement(let conformance):
                 guard typeName(conformance.leftType) == "Self" else { continue }
-                types += conformance.rightType.as(CompositionTypeSyntax.self)?.elements.map { typeName($0.type) } ?? [typeName(conformance.rightType)]
+                types += typeNames(conformance.rightType)
             default:
                 continue
             }
@@ -368,7 +388,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
-        aliases[APITables.unescaped(node.name), default: []].insert(Self.typeName(node.initializer.value))
+        aliases[APITables.unescaped(node.name), default: []].formUnion(Self.typeNames(node.initializer.value))
         return .visitChildren
     }
 

@@ -365,6 +365,8 @@ private final class ScanVisitor: SyntaxVisitor {
     private var interpolationDepth = 0
     /// How many debug-only, preview, test or generated regions do (`includeSkipped`).
     private var skippedDepth = 0
+    /// What the file gives each name, collected when first needed.
+    private var bindings: [String: [BindingCollector.Binding]]?
     /// Where `keys rename` would rewrite code only since such code is scanned, a call must
     /// surely be a lookup; other literals stay plain uses, which refuse the rename.
     private var isStrict: Bool { interpolationDepth > 0 || skippedDepth > 0 }
@@ -554,16 +556,39 @@ private final class ScanVisitor: SyntaxVisitor {
     }
 
     /// Whether `expression` is `nil` or declared as a localized type in the file, so a literal
-    /// next to it is no plain `String`.
+    /// next to it is no plain `String`. Scopes are not resolved in full (a local function also sees
+    /// locals declared after it), so everything the file gives that name must be of such a type.
     private func isLocalizedValue(_ expression: ExprSyntax) -> Bool {
         if expression.is(NilLiteralExprSyntax.self) { return true }
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isLocalizedValue(inner) }
-        guard var type = (expression.as(AsExprSyntax.self)?.type.trimmedDescription ?? declaredType(of: expression))?.filter({ !$0.isWhitespace }) else { return false }
+        if let cast = expression.as(AsExprSyntax.self) { return isLocalizedType(cast.type.trimmedDescription) }
+        guard let type = declaredType(of: expression), isLocalizedType(type) else { return false }
+        return expression.boundName.map { hasOnlyLocalizedBindings($0, root: expression.root) } ?? false
+    }
+
+    private func hasOnlyLocalizedBindings(_ name: String, root: Syntax, visited: Set<String> = []) -> Bool {
+        if bindings == nil {
+            let collector = BindingCollector(viewMode: .sourceAccurate)
+            collector.walk(root)
+            bindings = collector.bindings
+        }
+        return (bindings?[name] ?? []).allSatisfy { binding in
+            switch binding {
+            case .type(let type): return isLocalizedType(type)
+            case .name(let other): return visited.contains(other) || other == name || hasOnlyLocalizedBindings(other, root: root, visited: visited.union([name]))
+            case .unknown: return false
+            }
+        }
+    }
+
+    private func isLocalizedType(_ text: String) -> Bool {
+        var type = text.filter { !$0.isWhitespace }
+        let isOptionalKnown = index.aliases["Optional"] == nil && !index.concreteTypes.contains("Optional") && !index.declarations.contains("Swift")
         // `SwiftUI.LocalizedStringKey?`, `(LocalizedStringKey)?`, `Optional<LocalizedStringKey>`
         while true {
             if let last = type.last, "?!".contains(last) {
                 type.removeLast()
-            } else if let wrapper = ["(", "Optional<", "Swift.Optional<"].first(where: type.hasPrefix), type.last == ")" || type.last == ">" {
+            } else if let wrapper = (isOptionalKnown ? ["(", "Optional<", "Swift.Optional<"] : ["("]).first(where: type.hasPrefix), type.last == ")" || type.last == ">" {
                 type = String(type.dropFirst(wrapper.count).dropLast())
             } else {
                 break
@@ -867,7 +892,7 @@ private final class ScanVisitor: SyntaxVisitor {
     private func classifyArgument(_ argument: LabeledExprSyntax, in call: FunctionCallExprSyntax) -> Classification? {
         // Inside `\(…)` and in code scanned only for uses, just what surely is a lookup counts.
         let isAmbiguous = isAmbiguous(call)
-        guard !(isStrict && isAmbiguous), var classification = classifyArgumentKind(argument, in: call) else { return nil }
+        guard !(isStrict && (isAmbiguous || hasDynamicTable(call))), var classification = classifyArgumentKind(argument, in: call) else { return nil }
         classification.isAmbiguous = isAmbiguous
         guard classification.replaceWholeCall != nil else { return classification }
         // A whole-call rewrite keeps the table (via the catalog) and the comment (moved to the
@@ -897,7 +922,7 @@ private final class ScanVisitor: SyntaxVisitor {
         let arguments = Array(call.arguments)
         let isFirst = arguments.first?.id == argument.id
         let table = arguments.first { ["table", "tableName"].contains($0.label?.text ?? "") }?
-            .expression.as(StringLiteralExprSyntax.self)?.representedLiteralValue
+            .expression.asStaticText
 
         if APITables.ignoredCallees.contains(callee) { return nil }
 
@@ -986,6 +1011,11 @@ private final class ScanVisitor: SyntaxVisitor {
         let callee = calleeName(call.calledExpression)
         return !APITables.matchesSystem(call, function: callee) || isForeignType(call.calledExpression)
             || !isQualified(call.calledExpression) && index.declarations.contains(callee) || index.mayOverload(callee, call: call)
+    }
+
+    /// Whether the table is no literal, so the catalog of the key is unknown.
+    private func hasDynamicTable(_ call: FunctionCallExprSyntax) -> Bool {
+        call.arguments.contains { ["table", "tableName"].contains($0.label?.text ?? "") && !$0.expression.is(NilLiteralExprSyntax.self) && $0.expression.asStaticText == nil }
     }
 
     /// `SwiftUI.Text`, `SwiftUI.Text.init`; not `Text` or `Text.init`.
@@ -1096,16 +1126,8 @@ private final class ScanVisitor: SyntaxVisitor {
     /// type (`{ count in }`, `for name in`, `if let value`, `case let .x(n)`, `let n = f()`),
     /// the type is unknown rather than taken from an outer declaration.
     private func declaredType(of expression: ExprSyntax) -> String? {
-        let name: String
-        var membersOnly = false
-        if let reference = expression.as(DeclReferenceExprSyntax.self) {
-            name = APITables.unescaped(reference.baseName)
-        } else if let member = expression.as(MemberAccessExprSyntax.self), member.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "self" {
-            name = APITables.unescaped(member.declName.baseName)
-            membersOnly = true
-        } else {
-            return nil
-        }
+        guard let name = expression.boundName else { return nil }
+        let membersOnly = expression.is(MemberAccessExprSyntax.self)
         func clean(_ type: TypeSyntax) -> String {
             var text = type.trimmedDescription
             for prefix in ["inout ", "borrowing ", "consuming "] where text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
@@ -1285,6 +1307,73 @@ private final class ScanVisitor: SyntaxVisitor {
                 return PlaceholderGuess.guess(expression, declaredType: index < typeHints.count ? typeHints[index] : nil).specifier
             }
         }.joined()
+    }
+}
+
+/// Everything a file gives a name: variables, patterns, parameters and captures.
+private final class BindingCollector: SyntaxVisitor {
+    enum Binding {
+        case type(String)
+        /// `[key = title]`
+        case name(String)
+        case unknown
+    }
+    var bindings: [String: [Binding]] = [:]
+
+    private func note(_ token: TokenSyntax, _ type: TypeSyntax?) {
+        bindings[APITables.unescaped(token), default: []].append(type.map { .type($0.trimmedDescription) } ?? .unknown)
+    }
+
+    override func visit(_ node: IdentifierPatternSyntax) -> SyntaxVisitorContinueKind {
+        if let condition = node.parent?.as(OptionalBindingConditionSyntax.self) {
+            // `if let key` keeps the type.
+            if condition.typeAnnotation != nil || condition.initializer != nil { note(node.identifier, condition.typeAnnotation?.type) }
+        } else {
+            note(node.identifier, node.parent?.as(PatternBindingSyntax.self)?.typeAnnotation?.type ?? node.parent?.as(ForStmtSyntax.self)?.typeAnnotation?.type)
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
+        note(node.secondName ?? node.firstName, node.type)
+        return .visitChildren
+    }
+
+    override func visit(_ node: ClosureParameterSyntax) -> SyntaxVisitorContinueKind {
+        note(node.secondName ?? node.firstName, node.type)
+        return .visitChildren
+    }
+
+    override func visit(_ node: ClosureShorthandParameterSyntax) -> SyntaxVisitorContinueKind {
+        note(node.name, nil)
+        return .visitChildren
+    }
+
+    override func visit(_ node: AccessorParametersSyntax) -> SyntaxVisitorContinueKind {
+        note(node.name, nil)
+        return .visitChildren
+    }
+
+    override func visit(_ node: ClosureCaptureSyntax) -> SyntaxVisitorContinueKind {
+        if let value = node.initializer?.value {
+            bindings[APITables.unescaped(node.name), default: []].append(value.boundName.map { .name($0) } ?? .unknown)
+        }
+        return .visitChildren
+    }
+}
+
+extension ExprSyntax {
+    /// `name` for `name` and `self.name`.
+    fileprivate var boundName: String? {
+        if let reference = self.as(DeclReferenceExprSyntax.self) { return APITables.unescaped(reference.baseName) }
+        guard let member = self.as(MemberAccessExprSyntax.self), member.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "self" else { return nil }
+        return APITables.unescaped(member.declName.baseName)
+    }
+
+    /// The text of a literal without interpolation, in parentheses or not.
+    fileprivate var asStaticText: String? {
+        if let tuple = self.as(TupleExprSyntax.self), tuple.elements.count == 1 { return tuple.elements.first?.expression.asStaticText }
+        return self.as(StringLiteralExprSyntax.self)?.representedLiteralValue
     }
 }
 
