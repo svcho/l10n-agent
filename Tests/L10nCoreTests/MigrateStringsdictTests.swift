@@ -80,6 +80,12 @@ import Testing
             ("%#@a@ 5% %d", ["a": count], "\"% %d\" reads an argument"),
             ("%#@a@", ["a": Self.plural("%d files at %arg")], "\"%arg\" reads an argument"),
             ("Found %#@a@", ["a": Self.plural("%0$'d files")], "reads an argument"),
+            // Foundation reads the specifier before a joiner (Persian) or accent, Xcode does not.
+            ("%#@a@", ["a": Self.plural("%d\u{200C}امین از %#@b@"), "b": count], "reads an argument"),
+            ("%d\u{200C}امین: %#@a@ by %@", ["a": count], "reads an argument"),
+            ("%#@a@", ["a": Self.plural("%d\u{200C}امین از %d")], "reads an argument"),
+            ("%#@a@\u{200C}ها", ["a": count], "name is not supported"),
+            ("%#@a@", ["a": Self.plural("Many", type: "1$d")], "must not name a position"),
             ("%d", [:], "has no %#@variable@"),
         ]
         for (format, variables, message) in refused {
@@ -195,6 +201,8 @@ import Testing
             "flags.two": ["format": "%#@a@", "a": Self.plural("%0+5d files", one: "One file")],
             "padded": ["format": "%#@a@", "a": Self.plural("%05d files", one: "%05d file")],
             "grouped": ["format": "%#@a@", "a": Self.plural("%'d files", one: "%'d file")],
+            "joiner": ["format": "%#@a@", "a": Self.plural("%d\u{200C}امین", one: "%d")],
+            "joiner.only": ["format": "%2$#@a@ 5%%\u{200C}", "a": Self.plural("%d\u{200C}امین", one: "%ld\u{0301}")],
             "quotes": ["format": "%d%% 'off' for %#@a@ (5% ) 5%!", "a": Self.plural("%d%%'d files")],
             "declared.type": ["format": "%#@a@", "a": Self.plural("%d files", one: "One file", type: "lld")],
             "long": ["format": "%#@a@", "a": Self.plural("%ld files", one: "One file", type: "li")],

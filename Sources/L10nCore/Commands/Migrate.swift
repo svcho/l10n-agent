@@ -768,7 +768,12 @@ enum StringsDictFile {
         guard cases.contains(where: { $0.category == "other" }) else {
             throw StringsFile.ParseError(description: "\(key): rule \(name) has no \"other\" case")
         }
-        return Variable(name: name, argNum: argNum, valueType: spec["NSStringFormatValueTypeKey"] as? String ?? "d", cases: cases)
+        let valueType = spec["NSStringFormatValueTypeKey"] as? String ?? "d"
+        // Foundation accepts `1$d`; a catalog compiles it to `$d` and prints "(null)".
+        guard !valueType.contains("$") else {
+            throw StringsFile.ParseError(description: "\(key): rule \(name) declares the value type \(valueType), which must not name a position")
+        }
+        return Variable(name: name, argNum: argNum, valueType: valueType, cases: cases)
     }
 
     /// Argument positions a rule may name; anything else is a mistake in the file.
@@ -803,19 +808,21 @@ enum StringsDictFile {
 
     /// Refuses a `%` that Foundation reads as an argument but `FormatSpecifier` does not ("100%
     /// discount" prints an integer, `%arg` is `%a`): the tokens after it would be numbered
-    /// wrongly. A `%` that starts no conversion ("100%!") is text, and grouped numbers (`%'d`)
-    /// alone keep their numbering.
+    /// wrongly. So is a specifier before a joiner or accent, which merges with its last letter:
+    /// Foundation reads code points, Xcode and `FormatSpecifier` characters. A `%` that starts
+    /// no conversion ("100%!") is text, and grouped numbers (`%'d`) or merged ones alone keep
+    /// their numbering.
     private static func refuseUnreadArguments(_ text: String, tokens: [FormatToken], key: String) throws {
         func fail(_ found: Substring) -> StringsFile.ParseError {
             StringsFile.ParseError(description: "\(key): \"\(found.prefix(12))\" reads an argument in a way that is not supported; if it is meant as a percent sign, write %%")
         }
         if let token = tokens.first(where: { $0.kind == .substitutionArgument }) { throw fail(text[token.range.lowerBound...]) }
         let isPlain = tokens.allSatisfy { $0.kind == .percentLiteral }
-        for index in text.indices where text[index] == "%" && !tokens.contains(where: { $0.range.contains(index) }) {
+        let conversion = /%(?:[0-9]+\$)?[-+#0 ']*[0-9.*$]*[hlqLjzt]*[a-zA-Z@%]/.matchingSemantics(.unicodeScalar)
+        let number = /%'?(?:hh|h|ll|l|q|j|z|t)?[diuf]/.matchingSemantics(.unicodeScalar)
+        for index in text.unicodeScalars.indices where text.unicodeScalars[index] == "%" && !tokens.contains(where: { $0.range.contains(index) }) {
             let rest = text[index...]
-            if rest.prefixMatch(of: /%(?:[0-9]+\$)?[-+#0 ']*[0-9.*$]*[hlqLjzt]*[a-zA-Z@%]/) == nil || (isPlain && rest.prefixMatch(of: /%'(?:hh|h|ll|l|q|j|z|t)?[diuf]/) != nil) {
-                continue
-            }
+            if rest.prefixMatch(of: conversion) == nil || rest.unicodeScalars.starts(with: "%%".unicodeScalars) || (isPlain && rest.prefixMatch(of: number) != nil) { continue }
             throw fail(rest)
         }
     }
