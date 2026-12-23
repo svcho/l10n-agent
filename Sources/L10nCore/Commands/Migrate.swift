@@ -71,30 +71,32 @@ public enum MigrateCommand {
 
             // Parse every file of the table; a file that does not parse stops only its own table.
             var parsed: [(file: LegacyFile, entries: [LegacyEntry])] = []
+            var dictionaries: [(index: Int, data: Data)] = []
             var failure: String?
-            for file in group.files {
-                do {
-                    parsed.append(
-                        (
-                            file,
-                            try file.kind == .strings
-                                ? StringsFile.parse(Data(contentsOf: file.url), titleWords: titleWords + [LanguageNames.displayName(file.locale)])
-                                : StringsDictFile.parse(Data(contentsOf: file.url))
-                        ))
-                } catch {
-                    failure = "\(project.relativePath(file.url)): \(error)"
-                    break
-                }
-            }
-            if failure == nil {
-                // Languages of one key use one shape: when any needs a substitution, all do.
-                let rules = parsed.filter { $0.file.kind == .stringsdict }.flatMap(\.entries)
-                let substituted = Set(rules.filter { !$0.node.substitutions.isEmpty }.map { ByteKey($0.key) })
-                if rules.contains(where: { $0.node.substitutions.isEmpty && substituted.contains(ByteKey($0.key)) }) {
-                    for index in parsed.indices where parsed[index].file.kind == .stringsdict {
-                        parsed[index].entries = try StringsDictFile.parse(Data(contentsOf: parsed[index].file.url), substitutionKeys: substituted)
+            do {
+                for file in group.files {
+                    failure = project.relativePath(file.url)
+                    let data = try Data(contentsOf: file.url)
+                    switch file.kind {
+                    case .strings:
+                        parsed.append((file, try StringsFile.parse(data, titleWords: titleWords + [LanguageNames.displayName(file.locale)])))
+                    case .stringsdict:
+                        parsed.append((file, try StringsDictFile.parse(data)))
+                        // A Base duplicate is skipped below, so it has no say in the shapes.
+                        if file.locale != "Base" || sourceLocale == "Base" { dictionaries.append((parsed.count - 1, data)) }
                     }
                 }
+                // Languages of one key use one shape: when any needs a substitution, all do.
+                let shared = StringsDictFile.sharedSubstitutions(dictionaries.map { parsed[$0.index] }, sourceLocale: sourceLocale)
+                if !shared.isEmpty {
+                    for (index, data) in dictionaries {
+                        failure = project.relativePath(parsed[index].file.url)
+                        parsed[index].entries = try StringsDictFile.parse(data, substitutions: shared)
+                    }
+                }
+                failure = nil
+            } catch {
+                failure = "\(failure ?? group.table): \(error)"
             }
             if let failure {
                 for file in group.files { result.failed[project.relativePath(file.url)] = failure }
@@ -359,6 +361,8 @@ struct LegacyEntry: Equatable {
     var blockComment: String?
     /// The section comment (followed by a blank line) the entry is under.
     var sectionComment: String?
+    /// The variable of a `.stringsdict` rule that has only one.
+    var variable: String?
 }
 
 /// Parser for the old-style property list format of `.strings` files, keeping order and
@@ -583,8 +587,9 @@ enum StringsFile {
 
 /// `.stringsdict` plural rules → catalog plural variations or substitutions.
 enum StringsDictFile {
-    /// `substitutionKeys` become substitutions even where plain plural variations would do.
-    static func parse(_ data: Data, substitutionKeys: Set<ByteKey> = []) throws -> [LegacyEntry] {
+    /// `substitutions` lists keys that become substitutions even where plain plural variations
+    /// would do, with the name for the variable of a rule that varies the whole string.
+    static func parse(_ data: Data, substitutions: [ByteKey: String] = [:]) throws -> [LegacyEntry] {
         guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             throw StringsFile.ParseError(description: "not a dictionary")
         }
@@ -593,10 +598,22 @@ enum StringsDictFile {
             guard let rule = plist[key] as? [String: Any], let format = rule["NSStringLocalizedFormatKey"] as? String else {
                 throw StringsFile.ParseError(description: "\(key) has no NSStringLocalizedFormatKey")
             }
-            let node = try node(format: format, rule: rule, key: key, asSubstitution: substitutionKeys.contains(ByteKey(key)))
-            entries.append(LegacyEntry(key: key, node: node, comment: nil, blockComment: nil, sectionComment: nil))
+            let (node, variable) = try convert(format: format, rule: rule, key: key, substitution: substitutions[ByteKey(key)])
+            entries.append(LegacyEntry(key: key, node: node, comment: nil, blockComment: nil, sectionComment: nil, variable: variable))
         }
         return entries
+    }
+
+    /// Keys that some language can only write as a substitution → the source language's variable name.
+    static func sharedSubstitutions(_ files: [(file: MigrateCommand.LegacyFile, entries: [LegacyEntry])], sourceLocale: String) -> [ByteKey: String] {
+        var result: [ByteKey: String] = [:]
+        let needed = Set(files.flatMap(\.entries).filter { !$0.node.substitutions.isEmpty }.map { ByteKey($0.key) })
+        for (_, entries) in files.sorted(by: { ($0.file.locale == sourceLocale ? 0 : 1, $0.file.locale) < ($1.file.locale == sourceLocale ? 0 : 1, $1.file.locale) }) {
+            for entry in entries where needed.contains(ByteKey(entry.key)) && result[ByteKey(entry.key)] == nil {
+                result[ByteKey(entry.key)] = entry.variable
+            }
+        }
+        return result
     }
 
     static let categories = ["zero", "one", "two", "few", "many", "other"]
@@ -613,7 +630,7 @@ enum StringsDictFile {
     /// text consumes does not move the numbering of the text around it (`%#@photos@ by %@`
     /// reads arguments 1 and 2). In a catalog, `%#@name@` does not consume an argument, so
     /// the tokens after it need explicit positions.
-    static func node(format: String, rule: [String: Any], key: String, asSubstitution: Bool = false) throws -> LocalizationNode {
+    static func convert(format: String, rule: [String: Any], key: String, substitution: String? = nil) throws -> (node: LocalizationNode, variable: String?) {
         var argNums: [String: Int] = [:]
         var rules: [(name: String, argNum: Int, plural: PluralRule)] = []
         // A variable may appear only inside another variable's text ("%d files in %#@folders@").
@@ -643,14 +660,20 @@ enum StringsDictFile {
 
         let translated = StringUnit.State.translated
         var node = LocalizationNode(raw: JSONObject())
-        let isWhole = rules.count == 1 && FormatSpecifier.tokens(in: format).first?.text == format
-        if isWhole, !asSubstitution, try countsOwnNumber(first.plural, argNum: first.argNum, key: key) {
+        let variable = rules.count == 1 ? first.name : nil
+        let isWhole = variable != nil && FormatSpecifier.tokens(in: format).first?.text == format
+        if isWhole, substitution == nil, try countsOwnNumber(first.plural, argNum: first.argNum, key: key) {
             // The whole string varies: plural variations directly on the localization.
             for (category, text) in first.plural.cases {
                 let value = try catalogText(text, from: first.argNum, catalogBase: 1, key: key)
                 node.setUnit(StringUnit(state: translated, value: value), at: ["variations", "plural", category])
             }
-            return node
+            return (node, variable)
+        }
+        var format = format
+        if isWhole, let substitution {
+            format = "%#@\(substitution)@"
+            rules[0].name = substitution
         }
         node.stringUnit = StringUnit(state: translated, value: try catalogText(format, from: 1, catalogBase: 1, key: key))
         for (name, argNum, plural) in rules {
@@ -661,7 +684,7 @@ enum StringsDictFile {
                 node.setUnit(StringUnit(state: translated, value: value), at: ["substitutions", name, "variations", "plural", category])
             }
         }
-        return node
+        return (node, variable)
     }
 
     private static func pluralRule(_ name: String, in rule: [String: Any], key: String) throws -> PluralRule {
@@ -685,17 +708,12 @@ enum StringsDictFile {
     /// without an explicit position count up from `base`; explicit ones do not move the count.
     private static func numbered(_ text: String, from base: Int, key: String) throws -> [(token: FormatToken, index: Int)] {
         let tokens = FormatSpecifier.tokens(in: text)
-        // `%'d` is not a token here, so whatever it stands next to could be numbered wrongly.
-        let grouping = /%(?:[0-9]+\$)?[-+#0]*'[-+#0']*[0-9.]*(?:hh|h|ll|l|q|j|z|t|L)?[diuDUfFgG](?![A-Za-z0-9])/
-        let grouped = text.matches(of: grouping).first { match in !tokens.contains { $0.range.overlaps(match.range) } }
-        if let grouped, tokens.contains(where: { $0.kind != .percentLiteral }) {
-            throw StringsFile.ParseError(description: "\(key): \(grouped.output) next to other arguments is not supported; migrate it in Xcode")
-        }
+        try refuseUnreadArguments(text, tokens: tokens, key: key)
         var next = base
         return try tokens.compactMap { token in
             let explicit: Int?
             switch token.kind {
-            case .percentLiteral, .substitutionArgument: return nil
+            case .percentLiteral, .substitutionArgument: return nil  // `%arg` was refused above
             case .substitution(let name, let index):
                 guard name.allSatisfy(\.isASCII) else { throw StringsFile.ParseError(description: "\(key): the variable name \(name) is not supported") }
                 explicit = index
@@ -713,22 +731,42 @@ enum StringsDictFile {
         }
     }
 
+    /// Refuses a `%` that Foundation reads as an argument but `FormatSpecifier` does not ("100%
+    /// discount" prints an integer, `%arg` is `%a`): the tokens after it would be numbered
+    /// wrongly. A `%` that starts no conversion ("100%!") is text, and grouped numbers (`%'d`) alone keep their numbering.
+    private static func refuseUnreadArguments(_ text: String, tokens: [FormatToken], key: String) throws {
+        func fail(_ found: Substring) -> StringsFile.ParseError {
+            StringsFile.ParseError(description: "\(key): \"\(found.prefix(12))\" reads an argument in a way that is not supported; write %% for a percent sign")
+        }
+        if let token = tokens.first(where: { $0.kind == .substitutionArgument }) { throw fail(text[token.range.lowerBound...]) }
+        let isPlain = tokens.allSatisfy { $0.kind == .percentLiteral }
+        for index in text.indices where text[index] == "%" && !tokens.contains(where: { $0.range.contains(index) }) {
+            let rest = text[index...]
+            if rest.prefixMatch(of: /%(?:[0-9]+\$)?[-+#0 ']*[0-9.*$]*[hlqLjzt]*[a-zA-Z@%]/) == nil || (isPlain && rest.prefixMatch(of: /%'(?:hh|h|ll|l|q|j|z|t)?[diuf]/) != nil) {
+                continue
+            }
+            throw fail(rest)
+        }
+    }
+
     /// `*` widths and precisions that take the next argument (`%*d`, not `%1$*2$d`).
     private static func sequentialWidths(_ token: FormatToken) -> Int {
         token.text.matches(of: /\*(?![0-9]+\$)/).count
     }
 
     /// Whether plural variations directly on the localization count the rule's argument: Xcode
-    /// infers it from the numbers in the texts, which must share one conversion and include it
-    /// (it does not see `% d`, `%#x` or `%*d`).
-    /// Otherwise the rule becomes a substitution, which names its argument.
+    /// infers it and its type from the numbers in the texts, which must share one conversion
+    /// of the declared type and include it (it does not see `% d`, `%#x` or `%*d`).
+    /// Otherwise the rule becomes a substitution, which names its argument and type.
     private static func countsOwnNumber(_ plural: PluralRule, argNum: Int, key: String) throws -> Bool {
         var indices: Set<Int> = []
         var conversions: Set<String> = []
         for (_, text) in plural.cases {
             for (token, index) in try numbered(text, from: argNum, key: key) {
                 guard case .argument(_, let type) = token.kind, [.integer, .unsigned, .double].contains(type) else { continue }
-                guard token.widthArguments.isEmpty, !token.text.contains(where: { $0 == " " || $0 == "#" }) else { return false }
+                guard token.widthArguments.isEmpty, !token.text.contains(where: { $0 == " " || $0 == "#" }),
+                    FormatParity.conversion(of: token.text) == FormatParity.conversion(of: "%" + plural.valueType)
+                else { return false }
                 indices.insert(index)
                 conversions.insert(FormatSpecifier.stripPosition(token.text))
             }

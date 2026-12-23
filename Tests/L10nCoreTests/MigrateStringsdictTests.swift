@@ -12,7 +12,7 @@ import Testing
     }
 
     static func node(_ format: String, _ variables: [String: [String: Any]]) throws -> LocalizationNode {
-        try StringsDictFile.node(format: format, rule: variables, key: "k")
+        try StringsDictFile.convert(format: format, rule: variables, key: "k").node
     }
 
     private func other(_ node: LocalizationNode, _ name: String) -> String? {
@@ -48,6 +48,8 @@ import Testing
         #expect(plain.variations["plural"]?["other"]?.stringUnit?.value == "%d files")
         let second = try Self.node("%2$#@n@", ["n": Self.plural("%d files")])
         #expect(second.variations["plural"]?["other"]?.stringUnit?.value == "%2$d files")
+        let long = try Self.node("%#@n@", ["n": Self.plural("%ld files", one: "One file", type: "li")])
+        #expect(long.substitutions.isEmpty)
         for texts in [Self.plural("Many files", one: "One file"), Self.plural("%ld files", one: "%d file")] {
             let node = try Self.node("%#@n@", ["n": texts])
             #expect(node.stringUnit?.value == "%#@n@" && node.substitutions["n"]?.argNum == 1)
@@ -67,7 +69,11 @@ import Testing
             ("%9223372036854775807$#@a@", ["a": count], "invalid argument position"),
             ("%#@a@", ["a": Self.plural("%d of %0$d")], "invalid argument position"),
             ("%#@a@", ["a": Self.plural("%d of %99999999999999999999$d")], "invalid argument position"),
-            ("%#@a@ by %'d", ["a": count], "%'d next to other arguments is not supported"),
+            ("%#@a@ by %'d", ["a": count], "\"%'d\" reads an argument in a way that is not supported"),
+            ("%#@a@ 100% discount %d", ["a": count], "\"% discount %\" reads an argument"),
+            ("%#@a@ 5% %d", ["a": count], "\"% %d\" reads an argument"),
+            ("%#@a@", ["a": Self.plural("%d files at %arg")], "\"%arg\" reads an argument"),
+            ("Found %#@a@", ["a": Self.plural("%0$'d files")], "reads an argument"),
             ("%d", [:], "has no %#@variable@"),
         ]
         for (format, variables, message) in refused {
@@ -107,6 +113,37 @@ import Testing
         #expect(diagnostics.count == 1 && diagnostics.first?.message.contains("missing %arg") == true)
     }
 
+    @Test func sharedShapesUseTheSourceVariableAndIgnoreBaseDuplicates() throws {
+        let format = "NSStringLocalizedFormatKey"
+        let root = try TestSupport.makeProject([:])
+        let english = Self.plural("%d files", one: "One file")
+        try write(
+            ["k": [format: "%#@files@", "files": english], "base": [format: "%#@n@", "n": english]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
+        try write(
+            ["k": [format: "%#@dateien@", "dateien": Self.plural("% d Dateien", one: "Eine Datei")]], to: root.appendingPathComponent("App/de.lproj/Localizable.stringsdict"))
+        try write(["base": [format: "%#@n@", "n": Self.plural("Many", one: "One")]], to: root.appendingPathComponent("App/Base.lproj/Localizable.stringsdict"))
+        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
+        #expect(result.failed.isEmpty)
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+        for locale in ["en", "de"] {
+            let node = try #require(catalog.entry("k")?.localization(locale))
+            #expect(node.stringUnit?.value == "%#@files@" && node.substitutions["files"]?.argNum == 1 && node.substitutions.count == 1)
+        }
+        #expect(catalog.entry("base")?.localization("en")?.substitutions.isEmpty == true)
+    }
+
+    @Test func aRuleThatCannotTakeTheSharedShapeFailsOnlyItsTable() throws {
+        let format = "NSStringLocalizedFormatKey"
+        let root = try TestSupport.makeProject(["App/en.lproj/Other.strings": "\"a.title\" = \"A\";\n"])
+        let legacy = root.appendingPathComponent("App/en.lproj/Localizable.stringsdict")
+        try write(["k": [format: "%#@a@", "a": Self.plural("%d %*c")]], to: legacy)
+        try write(["k": [format: "%#@a@", "a": Self.plural("Viele")]], to: root.appendingPathComponent("App/de.lproj/Localizable.stringsdict"))
+        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true, removeLegacy: true)
+        #expect(result.failed["App/en.lproj/Localizable.stringsdict"]?.contains("%*c next to a plural variable") == true)
+        #expect(result.tables.map(\.catalog) == ["App/Other.xcstrings"])
+        #expect(FileManager.default.fileExists(atPath: legacy.path))
+    }
+
     /// Formats the legacy file and the compiled catalog with the same arguments.
     @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
     func migratedRulesFormatLikeTheLegacyFile() throws {
@@ -121,7 +158,9 @@ import Testing
             "flag": ["format": "%#@a@", "a": Self.plural("% d files", one: "% d file")],
             "padded": ["format": "%#@a@", "a": Self.plural("%05d files", one: "%05d file")],
             "grouped": ["format": "%#@a@", "a": Self.plural("%'d files", one: "%'d file")],
-            "quotes": ["format": "%d%% 'off', 5% 'd' for %#@a@", "a": Self.plural("%d%%'d files")],
+            "quotes": ["format": "%d%% 'off' for %#@a@ (5% ) 5%!", "a": Self.plural("%d%%'d files")],
+            "declared.type": ["format": "%#@a@", "a": Self.plural("%d files", one: "One file", type: "lld")],
+            "long": ["format": "%#@a@", "a": Self.plural("%ld files", one: "One file", type: "li")],
             "width": ["format": "%#@a@ %3$*2$d %d", "a": Self.plural("%d files")],
             "before": ["format": "%d has %#@a@", "a": Self.plural("%d files", one: "%d file")],
             "after": ["format": "%#@a@ by %d", "a": Self.plural("%d files", one: "%d file")],
@@ -154,7 +193,7 @@ import Testing
         let old = try #require(Bundle(url: root.appendingPathComponent("Old.bundle")))
         let new = try #require(Bundle(url: compiled))
         for key in rules.keys.sorted() {
-            for arguments in [[1, 1, 7], [1, 3, 1], [5, 1, 7], [5, 3, 1]] {
+            for arguments in [[1, 1, 7], [1, 3, 1], [5, 1, 7], [5, 3, 1], [4_294_967_297, 4_294_967_297, 1]] {
                 let formatted = [old, new].map {
                     String(format: $0.localizedString(forKey: key, value: nil, table: nil), locale: Locale(identifier: "en"), arguments: arguments)
                 }
