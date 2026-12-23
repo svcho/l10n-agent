@@ -84,6 +84,9 @@ struct RerunRegressionTests {
             #"extension String { init(localized id: String, flags: Int...) { self = id } }; let a = "\(Swift.String(localized: "home.sub"))""#,
             #"extension StringProtocol { init(localized id: String) { self.init(id)! } }; let a = "\(Swift.String(localized: "home.sub"))""#,
             #"extension String { init(localized id: Character) { self.init(id) } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"extension String { init(localized id: AttributedString) { self = "" } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"enum API { typealias URL = String }; extension String { init(localized id: API.URL) { self = id } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"typealias Caption = SwiftUI.Text; extension `Caption` { init(_ id: String) {} }; let a = "\(SwiftUI.Text("home.sub"))""#,
             #"let Text: (String) -> String = { $0 }; let a = "\(Text("home.sub"))""#,
             #"typealias LocalizedStringKey = String; func Text(_ id: LocalizedStringKey) -> String { id }; let a = "\(Text("home.sub"))""#,
             "#if DEBUG\n" + #"let a = Text(name ?? "home.sub")"# + "\n#endif", "#Preview { Badge().badge(\"home.sub\") }",
@@ -182,7 +185,7 @@ struct RerunRegressionTests {
                 "cafe\u{301}.menu": TestSupport.manual("Menu"),
             ]),
             "App/V.swift":
-                #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )"), load("other." + "late." + name), load("ver" + "sion"), String(localized: "Welcome \("Ada")")]"#,
+                #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )"), load("other." + "late." + name), load("ver" + "sion"), load("other." + "\("late.")\(name)"), String(localized: "Welcome \("Ada")")]"#,
         ])
         let project = try Project.discover(root: root)
         #expect(try lint(root, rules: ["L10N106"]).compactMap(\.key).sorted() == ["late.title", "version.title"])
@@ -244,6 +247,35 @@ struct RerunRegressionTests {
         try "import SwiftUI\nlet button = Text(\"Cancel\")\n".write(to: root.appendingPathComponent("App/A.swift"), atomically: true, encoding: .utf8)
         _ = try Fixer(project: project).apply(try Fixer(project: project).plan())
         #expect(try StringCatalog.load(url).entry("Cancel")?.isStale == true)
+    }
+
+    @Test func shortKeysOfAProjectOverloadAreNotRenamed() throws {
+        let overload = "extension String { init(localized id: String) { self = \"registry: \" + id } }\n"
+        for (key, text) in [("123", #"String(localized: "123")"#), ("v.1", #"String(localized: "v.1")"#), ("v.1", #"Text(name ?? "v.1")"#)] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON([key: TestSupport.manual("Text")]), "App/V.swift": overload + "let a = \(text)\n",
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: key, to: "home.new", updateCode: true)
+            #expect(result.rejected[key]?.contains("plain or built string") == true, "\(text)")
+        }
+    }
+
+    @Test func longConcatenationsStayFast() {
+        let source = "let a = " + (0..<3000).map { "\"part\($0)\"" }.joined(separator: " + ") + " + name"
+        let start = ContinuousClock.now
+        let index = ProjectIndex.build(sources: [source])
+        #expect(index.prefixKeys.count == 1)
+        #expect(ContinuousClock.now - start < .seconds(5), "one pass per chain, not per literal")
+    }
+
+    @Test func unreadableFilesMakeNestedCallsAmbiguous() throws {
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": #"let a = "\(String(localized: "home.sub"))""#, "App/Other.swift": "",
+        ])
+        #expect(try lint(root, rules: ["L10N004"]).count == 1)
+        try Data([0x2F, 0x2F, 0xFF]).write(to: root.appendingPathComponent("App/Other.swift"))
+        #expect(!ProjectIndex.build(files: [root.appendingPathComponent("App/V.swift")]).hasUnreadDeclarations)
+        #expect(ProjectIndex.build(files: [root.appendingPathComponent("App/Other.swift")]).hasUnreadDeclarations)
     }
 
     @Test func excludedFilesStillDeclareOverloads() throws {

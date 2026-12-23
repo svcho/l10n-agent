@@ -27,7 +27,7 @@ enum APITables {
     /// parameter, case, … Any place that is no reference to the name counts.
     static func redeclaredFunction(_ token: TokenSyntax) -> String? {
         guard case .identifier = token.tokenKind, let parent = token.parent else { return nil }
-        let name = token.text.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+        let name = unescaped(token)
         guard localizationFunctions[name] != nil, !parent.is(DeclReferenceExprSyntax.self), !parent.is(IdentifierTypeSyntax.self), !parent.is(MemberTypeSyntax.self)
         else { return nil }
         return name
@@ -38,10 +38,13 @@ enum APITables {
         "StringProtocol", "ExpressibleByStringLiteral", "ExpressibleByStringInterpolation", "View", "Equatable", "Hashable", "Sendable", "Codable", "Decodable", "Encodable",
     ]
 
-    /// Types whose parameters take no string literal.
+    /// Types of the system whose parameters take no string literal.
     static let nonLiteralTypes: Set<String> = [
-        "Date", "Int", "Double", "Float", "CGFloat", "Decimal", "Bool", "URL", "UUID", "Data", "Duration", "Image", "Text", "AttributedString", "NSAttributedString",
+        "Date", "Int", "Double", "Float", "CGFloat", "Decimal", "Bool", "URL", "UUID", "Data", "Duration", "Image", "Text", "NSAttributedString",
     ]
+
+    /// The name without backticks.
+    static func unescaped(_ token: TokenSyntax) -> String { token.text.trimmingCharacters(in: CharacterSet(charactersIn: "`")) }
 
     /// Whether the labels of `call` are those of the system's `function`.
     static func matchesSystem(_ call: FunctionCallExprSyntax, function: String) -> Bool {

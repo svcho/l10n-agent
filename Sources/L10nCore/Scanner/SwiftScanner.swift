@@ -115,34 +115,36 @@ public struct SwiftScanner {
     /// `nil` for a literal on its own or without leading text. Errors inside the interpolation
     /// (a file saved mid-edit) do not hide it. Expects a tree with unfolded operators.
     private static func builtText(of literal: StringLiteralExprSyntax) -> BuiltText? {
+        guard !followsOperand(ExprSyntax(literal)) else { return nil }
         var built = BuiltText(text: "", isComplete: false)
         guard appendLeadingText(of: ExprSyntax(literal), to: &built.text) else { return built.text.isEmpty ? nil : built }
         var isBuilt = literal.segments.contains { $0.is(ExpressionSegmentSyntax.self) }
         var node = ExprSyntax(literal)
-        while true {
+        chain: while true {
             if let wrapper = enclosingWrapper(of: node) {
                 node = wrapper
                 continue
             }
             // `("a." + "b").appending(name)` goes on.
             built.isComplete = node.parent?.is(MemberAccessExprSyntax.self) != true
-            guard let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node) else { break }
+            guard let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node), let sequence = operands.parent?.as(SequenceExprSyntax.self)
+            else { break }
             var rest = operands[operands.index(after: index)...]
-            // `"Ca" as String` is still the literal.
-            while rest.first?.is(UnresolvedAsExprSyntax.self) == true { rest = rest.dropFirst(2) }
-            if rest.isEmpty, let sequence = operands.parent?.as(SequenceExprSyntax.self) {
-                node = ExprSyntax(sequence)
-                continue
+            while let next = rest.first {
+                // `"Ca" as String` is still the literal.
+                if !next.is(UnresolvedAsExprSyntax.self) {
+                    guard next.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" else { break chain }
+                    isBuilt = true
+                    guard let operand = rest.dropFirst().first, appendLeadingText(of: operand, to: &built.text) else {
+                        built.isComplete = false
+                        break chain
+                    }
+                }
+                rest = rest.dropFirst(2)
             }
-            guard rest.first?.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" else { break }
-            isBuilt = true
-            guard let operand = rest.dropFirst().first, appendLeadingText(of: operand, to: &built.text) else {
-                built.isComplete = false
-                break
-            }
-            node = operand
+            node = ExprSyntax(sequence)
         }
-        return isBuilt && !built.text.isEmpty && !followsOperand(ExprSyntax(literal)) ? built : nil
+        return isBuilt && !built.text.isEmpty ? built : nil
     }
 
     /// Whether other text comes first: `"home."` in `"other." + "home." + name`.
@@ -151,8 +153,11 @@ public struct SwiftScanner {
         while true {
             if let wrapper = enclosingWrapper(of: node) {
                 node = wrapper
-            } else if let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node), let sequence = operands.parent?.as(SequenceExprSyntax.self) {
-                if let previous = operands[..<index].last { return previous.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" }
+            } else if let operands = node.parent?.as(ExprListSyntax.self), let sequence = operands.parent?.as(SequenceExprSyntax.self) {
+                // The token before, not a search in the list: chains can be long.
+                if node.position != operands.position {
+                    return node.previousToken(viewMode: .sourceAccurate)?.parent?.as(BinaryOperatorExprSyntax.self)?.operator.text == "+"
+                }
                 node = ExprSyntax(sequence)
             } else {
                 return false
@@ -471,7 +476,10 @@ private final class ScanVisitor: SyntaxVisitor {
             return count
         }
         let typeHints = self.typeHints(for: literal)
+        let isAmbiguous = context.isAmbiguous || hasOtherValue && context.takesPlainString
         if letters == 0 {
+            // `keys rename` rewrites these only where the call is surely a lookup.
+            if includeSkipped, isAmbiguous { return }
             // Xcode still extracts letterless literals passed to localizing APIs as keys.
             if context.kind == .localizedText, !segments.isEmpty, expression.id == ExprSyntax(literal).id {
                 sites.append(
@@ -486,7 +494,7 @@ private final class ScanVisitor: SyntaxVisitor {
             return
         }
         // One letter is no prose, but it can be a key (`x.1`).
-        guard letters >= 2 || context.kind == .localizedText && KeyPolicy.looksSemantic(Self.xcodeKey(for: segments)) else { return }
+        guard letters >= 2 || context.kind == .localizedText && !isAmbiguous && KeyPolicy.looksSemantic(Self.xcodeKey(for: segments)) else { return }
 
         var kind = context.kind
         var key: String?
@@ -718,6 +726,8 @@ private final class ScanVisitor: SyntaxVisitor {
         var unfixable: String?
         /// The API also shows a plain `String` as is (`Text(name)`).
         var takesPlainString = false
+        /// The call may be one of the project's (`isAmbiguous(_:)`).
+        var isAmbiguous = false
         /// Found by a label or name on an unknown API only.
         var heuristic = false
     }
@@ -838,7 +848,10 @@ private final class ScanVisitor: SyntaxVisitor {
     }
 
     private func classifyArgument(_ argument: LabeledExprSyntax, in call: FunctionCallExprSyntax) -> Classification? {
-        guard var classification = classifyArgumentKind(argument, in: call) else { return nil }
+        // Inside `\(…)` and in code scanned only for uses, just what surely is a lookup counts.
+        let isAmbiguous = isAmbiguous(call)
+        guard !(isStrict && isAmbiguous), var classification = classifyArgumentKind(argument, in: call) else { return nil }
+        classification.isAmbiguous = isAmbiguous
         guard classification.replaceWholeCall != nil else { return classification }
         // A whole-call rewrite keeps the table (via the catalog) and the comment (moved to the
         // catalog); anything else would be silently dropped.
@@ -872,11 +885,7 @@ private final class ScanVisitor: SyntaxVisitor {
         if APITables.ignoredCallees.contains(callee) { return nil }
 
         // Localization APIs. `PDF.Text("…")` is a type of its own, whatever its name.
-        // Inside `\(…)`, a `Text` or `NSLocalizedString` may be one the project declares somewhere.
-        if isStrict, !isQualified(call.calledExpression), index.declarations.contains(callee) { return nil }
         let isForeign = isForeignType(call.calledExpression)
-        // Nor may the call go to an initializer of the project (`String(localized: id, from: registry)`).
-        if isStrict, isForeign || !APITables.matchesSystem(call, function: callee) || index.mayOverload(callee, call: call) { return nil }
         switch callee {
         case _ where isForeign:
             break
@@ -949,6 +958,15 @@ private final class ScanVisitor: SyntaxVisitor {
             return classification
         }
         return nil
+    }
+
+    /// Whether `call` may be anything but a localization function of the system: another function,
+    /// a `Text` the project declares somewhere, or an initializer it adds
+    /// (`String(localized: id, from: registry)`).
+    private func isAmbiguous(_ call: FunctionCallExprSyntax) -> Bool {
+        let callee = calleeName(call.calledExpression)
+        return !APITables.matchesSystem(call, function: callee) || isForeignType(call.calledExpression)
+            || !isQualified(call.calledExpression) && index.declarations.contains(callee) || index.mayOverload(callee, call: call)
     }
 
     /// `SwiftUI.Text`, `SwiftUI.Text.init`; not `Text` or `Text.init`.

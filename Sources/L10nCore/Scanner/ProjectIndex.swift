@@ -42,6 +42,8 @@ public struct ProjectIndex: Sendable, Equatable {
     struct KeyInitializer: Sendable, Hashable {
         let extendedType: String
         let function: String
+        /// Type of the key's parameter, empty when it is no plain name.
+        let keyType: String
         /// Labels a call must have besides the key's.
         let required: Set<String>
     }
@@ -80,7 +82,10 @@ public struct ProjectIndex: Sendable, Equatable {
     }
 
     public static func build(files: [URL]) -> ProjectIndex {
-        build(named: files.compactMap { url in (try? String(contentsOf: url, encoding: .utf8)).map { (url.standardizedFileURL.path, $0) } })
+        let sources = files.compactMap { url in (try? String(contentsOf: url, encoding: .utf8)).map { (url.standardizedFileURL.path, $0) } }
+        var index = build(named: sources)
+        index.hasUnreadDeclarations = sources.count < files.count
+        return index
     }
 
     /// Builds an index from in-memory sources.
@@ -152,11 +157,18 @@ public struct ProjectIndex: Sendable, Equatable {
         return APITables.localizationFunctions[function]?.key == "localized" && names.isDisjoint(with: concreteTypes)
     }
 
+    /// Unless `type` is one of the system that does not.
+    private func takesLiteral(_ type: String) -> Bool {
+        !APITables.nonLiteralTypes.contains(type) || concreteTypes.contains(type) || aliases[type] != nil
+    }
+
     /// Whether a call with the system's labels for `function` may go to an initializer of the project.
     func mayOverload(_ function: String, call: FunctionCallExprSyntax) -> Bool {
         let labels = Set(call.arguments.compactMap { $0.label?.text })
         return hasUnreadDeclarations
-            || keyInitializers.contains { $0.function == function && $0.required.isSubset(of: labels) && extends($0.extendedType, function: function) }
+            || keyInitializers.contains {
+                $0.function == function && $0.required.isSubset(of: labels) && takesLiteral($0.keyType) && extends($0.extendedType, function: function)
+            }
     }
 
     /// Implicit member references (`.macSettingsHotkeyTitle`, `.Settings.title`) by enclosing
@@ -243,10 +255,11 @@ private final class IndexVisitor: SyntaxVisitor {
         return ["LocalizedStringKey", "LocalizedStringResource"].contains(base) ? base : nil
     }
 
-    /// `NSAttributedString` for `Foundation.NSAttributedString?`.
+    /// `NSAttributedString` for `Foundation.NSAttributedString?`; empty for types without a name.
     private static func typeName(_ type: TypeSyntax) -> String {
-        let name = type.trimmedDescription.split(separator: ".").last.map(String.init) ?? ""
-        return name.trimmingCharacters(in: CharacterSet(charactersIn: "?! "))
+        if let optional = type.as(OptionalTypeSyntax.self) { return typeName(optional.wrappedType) }
+        if let attributed = type.as(AttributedTypeSyntax.self) { return typeName(attributed.baseType) }
+        return (type.as(IdentifierTypeSyntax.self)?.name ?? type.as(MemberTypeSyntax.self)?.name).map(APITables.unescaped) ?? ""
     }
 
     private func record(parameters: FunctionParameterListSyntax, as name: String) {
@@ -268,13 +281,16 @@ private final class IndexVisitor: SyntaxVisitor {
         // Only an extension adds to a type of the system.
         var container = node.parent
         while let parent = container, !parent.isProtocol((any DeclGroupSyntax).self) { container = parent.parent }
-        if container?.is(ExtensionDeclSyntax.self) == true, let type = Self.enclosingTypeName(of: Syntax(node)) {
+        if let type = container?.as(ExtensionDeclSyntax.self).map({ Self.typeName($0.extendedType) }) {
             let parameters = node.signature.parameterClause.parameters
             for (function, signature) in APITables.localizationFunctions {
                 // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
-                guard let key = parameters.first(where: { $0.firstName.text == signature.key && !APITables.nonLiteralTypes.contains(Self.typeName($0.type)) }) else { continue }
+                guard let key = parameters.first(where: { $0.firstName.text == signature.key }) else { continue }
                 let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil && $0.ellipsis == nil }.map(\.firstName.text))
-                if required.isSubset(of: signature.others) { keyInitializers.insert(.init(extendedType: type, function: function, required: required)) }
+                guard required.isSubset(of: signature.others) else { continue }
+                // A generic parameter may have any name.
+                let keyType = node.genericParameterClause == nil ? Self.typeName(key.type) : ""
+                keyInitializers.insert(.init(extendedType: type, function: function, keyType: keyType, required: required))
             }
         }
         return .visitChildren
@@ -296,7 +312,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
-        aliases[node.name.text, default: []].insert(Self.typeName(node.initializer.value))
+        aliases[APITables.unescaped(node.name), default: []].insert(Self.typeName(node.initializer.value))
         return .visitChildren
     }
 
@@ -304,7 +320,7 @@ private final class IndexVisitor: SyntaxVisitor {
         if let name = APITables.redeclaredFunction(token) { declarations.insert(name) }
         // The only identifier a type declaration holds itself is its name.
         if case .identifier = token.tokenKind, let parent = token.parent, parent.isProtocol((any DeclGroupSyntax).self) {
-            if parent.is(ProtocolDeclSyntax.self) { protocols.insert(token.text) } else { concreteTypes.insert(token.text) }
+            if parent.is(ProtocolDeclSyntax.self) { protocols.insert(APITables.unescaped(token)) } else { concreteTypes.insert(APITables.unescaped(token)) }
         }
         return .visitChildren
     }
