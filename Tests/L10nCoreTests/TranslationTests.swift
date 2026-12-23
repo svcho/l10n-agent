@@ -455,6 +455,8 @@ struct TranslationTests {
             // JSON that parsed is never reread as a bare-text answer.
             #"Sure: {"id":"2"} Öffnen"#,
             // Fallback requires a single answer source.
+            #"{"text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#,
+            #"{"items":[{"id":"2","text":"Schließen","items":[{"id":"1","text":"Öffnen"}]}]}"#,
             #"{"translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"1","text":"Öffnen"}]}"#,
             #"{"items":[{"id":"1","text":"Öffnen"}],"translations":[{"id":"2","text":"Schließen"}]}"#,
             #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[]}"#,

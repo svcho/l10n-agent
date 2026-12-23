@@ -30,13 +30,14 @@ struct ConcurrentEditTests {
         let echo = EchoTranslator(transform: { _, text in "T " + text }).model()
         let calls = Counter()
         let model = ScriptedChatModel { system, user in
-            if await calls.next() == request {
-                try edit(root)
-                if dropsReply { return Self.noAnswer }
-            }
+            let attempt = await calls.next()
+            if attempt == request { try edit(root) }
+            if dropsReply && attempt >= request { return Self.noAnswer }
             return try await echo.complete(system: system, user: user)
         }
-        return (root, try await run(root, batchSize: batchSize, model: model))
+        let report = try await run(root, batchSize: batchSize, model: model)
+        if dropsReply { #expect(await calls.value == request + TranslatorConfig().maxRetries) }
+        return (root, report)
     }
 
     static func record(_ root: URL, _ key: String, _ value: String) throws {
