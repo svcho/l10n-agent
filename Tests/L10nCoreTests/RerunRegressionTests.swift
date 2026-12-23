@@ -104,14 +104,16 @@ struct RerunRegressionTests {
         #expect(try KeysCommand.remove(project: project, keys: ["Cancel"]).removed.isEmpty)
     }
 
-    @Test(arguments: ["exclude: [\"Legacy/**\"]", "include: [\"App/**\"]", "keys:\n  dynamicPrefixes: [\"Ca\"]"])
-    func staleMarkingCoversFilteredFilesAndDynamicPrefixes(config: String) throws {
+    @Test(arguments: [
+        ("exclude: [\"Legacy/**\"]", "Legacy"), ("include: [\"App/**\"]", "Legacy"), ("keys:\n  dynamicPrefixes: [\"Ca\"]", "Legacy"), ("", "build"), ("", ".generated"),
+    ])
+    func staleMarkingCoversFilteredFilesAndDynamicPrefixes(config: String, folder: String) throws {
         let use = config.hasPrefix("keys") ? "let a = load(name)\n" : "let a = String(localized: \"Cancel\")\n"
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\n\(config)\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON(["Cancel": TestSupport.entry(["de": TestSupport.unit("Abbrechen")], manual: false)]),
             "App/A.swift": "import SwiftUI\nlet button = Text(\"Cancel\")\n",
-            "Legacy/B.swift": use,
+            "\(folder)/B.swift": use,
         ])
         let project = try Project.discover(root: root)
         #expect(try Fixer(project: project).apply(try Fixer(project: project).plan()).filesChanged == ["App/A.swift"])
@@ -122,8 +124,9 @@ struct RerunRegressionTests {
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "a.sub": TestSupport.manual("Sub"), "menu.item1": TestSupport.manual("Item"), "version.title": TestSupport.manual("Version"),
+                "cafe\u{301}.menu": TestSupport.manual("Menu"),
             ]),
-            "App/V.swift": #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)"]"#,
+            "App/V.swift": #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")")]"#,
         ])
         let project = try Project.discover(root: root)
         #expect(try lint(root, rules: ["L10N106"]).map(\.key) == ["version.title"])

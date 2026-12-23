@@ -239,21 +239,28 @@ public struct Project: Sendable {
         )
     }
 
-    /// Every Swift file under the root, `include`/`exclude` globs ignored: excluded code is not
-    /// linted, but it still compiles and can use a key.
-    func unfilteredSwiftFiles() -> [URL] {
-        if config.include.isEmpty, config.exclude.isEmpty { return swiftFiles }
+    /// Every Swift file under the root that may compile into the project: `include`/`exclude`
+    /// are ignored and `build` and hidden folders are searched, since code there can use a key
+    /// even though it is not linted. Only package-manager and tool folders are left out.
+    /// `nil` when a folder cannot be read.
+    func allSwiftFiles() -> [URL]? {
+        let skipped = Self.skippedDirectories.subtracting(["build"])
         let resolvedRoot = root.resolvingSymlinksInPath().path
-        var files = Set(swiftFiles)
-        let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [])
-        while let url = enumerator?.nextObject() as? URL {
+        var files: [URL] = []
+        var complete = true
+        let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: []) { _, _ in
+            complete = false
+            return false
+        }
+        guard let enumerator else { return nil }
+        while let url = enumerator.nextObject() as? URL {
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                if Self.skippedDirectories.contains(url.lastPathComponent) || url.lastPathComponent.hasPrefix(".") { enumerator?.skipDescendants() }
+                if skipped.contains(url.lastPathComponent) { enumerator.skipDescendants() }
             } else if url.pathExtension == "swift", url.resolvingSymlinksInPath().path.hasPrefix(resolvedRoot + "/") {
-                files.insert(url.standardizedFileURL)
+                files.append(url.standardizedFileURL)
             }
         }
-        return Array(files)
+        return complete ? files : nil
     }
 
     /// Files of test-only folders from the pbxproj; scanned like test files (never).

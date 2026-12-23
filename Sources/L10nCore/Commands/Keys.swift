@@ -184,7 +184,7 @@ public enum KeysCommand {
                     "\"\(old)\" is also used as a plain or built string (\(plain.prefix(5).joined(separator: ", "))\(plain.count > 5 ? ", …" : "")); rename those by hand first, then run keys rename"
                 )
             }
-            if let prefix = project.config.keys.dynamicPrefixes.first(where: { old.hasPrefix($0) }) {
+            if let prefix = project.config.keys.dynamicPrefixes.first(where: { old.hasBytePrefix($0) }) {
                 return reject("\"\(old)\" is under keys.dynamicPrefixes (\(prefix)); code builds it at runtime, so rename it by hand")
             }
 

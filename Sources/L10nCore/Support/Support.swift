@@ -202,6 +202,11 @@ enum UTF8Text {
     }
 }
 
+extension String {
+    /// `hasPrefix` by exact bytes: a combining mark after `prefix` does not hide it.
+    func hasBytePrefix(_ prefix: String) -> Bool { utf8.starts(with: prefix.utf8) }
+}
+
 /// A string compared and hashed by its exact UTF-8 bytes. Swift's `String` treats
 /// canonically equivalent spellings (`é` vs `e\u{301}`) as equal; Xcode does not, so
 /// catalog key sets and maps use this wrapper.

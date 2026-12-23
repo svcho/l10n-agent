@@ -678,15 +678,14 @@ public struct Fixer {
         // 3. Catalog changes, only for code edits that were applied.
         // An English-text key stays live while any remaining literal could be a use of it, whatever
         // API, cast or skipped region it is in: `keys remove` deletes stale keys with their translations.
-        // `nil` when a file cannot be read: then nothing is known to be unused.
-        var remainingUses: SwiftScanner.LiteralUses? = SwiftScanner.LiteralUses()
-        if appliedItems.contains(where: { $0.migrateFrom != nil }) {
-            for url in project.unfilteredSwiftFiles() {
-                guard let source = pendingSources[project.relativePath(url)] ?? (try? SourceText.read(url)) else {
-                    remainingUses = nil
-                    break
-                }
-                remainingUses?.add(source: source.text)
+        // `nil` when a file or folder cannot be read: then nothing is known to be unused.
+        var remainingUses: SwiftScanner.LiteralUses?
+        if appliedItems.contains(where: { $0.migrateFrom != nil }), let files = project.allSwiftFiles() {
+            let sources = files.map { pendingSources[project.relativePath($0)] ?? (try? SourceText.read($0)) }
+            if !sources.contains(nil) {
+                var uses = SwiftScanner.LiteralUses()
+                for source in sources.compactMap(\.self) { uses.add(source: source.text) }
+                remainingUses = uses
             }
         }
         var added: Set<CatalogKey> = []
@@ -741,7 +740,7 @@ public struct Fixer {
                 }
                 // Mark the English-text key stale once no code references it anymore
                 // (Xcode recomputes extractionState on the next build either way).
-                if let remainingUses, !remainingUses.mayUse(migrateFrom), !project.config.keys.dynamicPrefixes.contains(where: { migrateFrom.hasPrefix($0) }) {
+                if let remainingUses, !remainingUses.mayUse(migrateFrom), !project.config.keys.dynamicPrefixes.contains(where: { migrateFrom.hasBytePrefix($0) }) {
                     old.extractionState = "stale"
                     target.setEntry(migrateFrom, old)
                 }

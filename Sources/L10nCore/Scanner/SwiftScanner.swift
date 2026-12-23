@@ -95,13 +95,13 @@ public struct SwiftScanner {
     /// Whether a literal with this static prefix may build `key` at runtime. Shorter prefixes
     /// count only as a whole key segment (`a.`), or `"v\(version)"` would match half the catalog.
     static func mayBuild(_ key: String, prefix: String) -> Bool {
-        (prefix.count >= 3 || prefix.hasSuffix(".")) && key.hasPrefix(prefix)
+        (prefix.count >= 3 || prefix.hasSuffix(".")) && key.hasBytePrefix(prefix)
     }
 
     /// What the string literals of some files could look up, whatever they are passed to.
     struct LiteralUses {
         private var shapes: Set<ByteKey> = []
-        private var prefixes: Set<String> = []
+        private var prefixes: Set<ByteKey> = []
 
         /// Adds every literal except the text and comment arguments of localization calls.
         mutating func add(source: String) {
@@ -110,7 +110,7 @@ public struct SwiftScanner {
                 override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
                     if !Self.isTextOrComment(node), let segments = SwiftScanner.segments(of: node) {
                         uses.shapes.insert(SwiftScanner.keyShape(ScanVisitor.xcodeKey(for: segments)))
-                        if let prefix = SwiftScanner.builtPrefix(of: node) { uses.prefixes.insert(prefix) }
+                        if let prefix = SwiftScanner.builtPrefix(of: node) { uses.prefixes.insert(ByteKey(prefix)) }
                     }
                     return .visitChildren
                 }
@@ -134,7 +134,7 @@ public struct SwiftScanner {
         }
 
         func mayUse(_ key: String) -> Bool {
-            shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0) }
+            shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
         }
     }
 

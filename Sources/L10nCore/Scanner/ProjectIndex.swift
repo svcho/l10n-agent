@@ -16,7 +16,7 @@ public struct ProjectIndex: Sendable, Equatable {
     /// Every complete string literal value (no interpolation), byte-exact.
     public var literals: Set<ByteKey> = []
     /// Text before the first interpolation of interpolated literals (`"settings.\(name)"` → `settings.`).
-    public var literalPrefixes: Set<String> = []
+    public var literalPrefixes: Set<ByteKey> = []
     /// Every identifier used in an expression (decl references and member names).
     public var identifiers: Set<String> = []
     /// The same literal, prefix and identifier sets per file (standardized path), so key
@@ -25,7 +25,7 @@ public struct ProjectIndex: Sendable, Equatable {
 
     public struct References: Sendable, Equatable {
         public var literals: Set<ByteKey> = []
-        public var literalPrefixes: Set<String> = []
+        public var literalPrefixes: Set<ByteKey> = []
         public var identifiers: Set<String> = []
     }
 
@@ -150,7 +150,7 @@ private final class IndexVisitor: SyntaxVisitor {
     /// Function or type name → label → `LocalizedStringKey`, `LocalizedStringResource`, `plain` or `conflict`.
     var parameters: [String: [String: String]] = [:]
     var literals: Set<ByteKey> = []
-    var literalPrefixes: Set<String> = []
+    var literalPrefixes: Set<ByteKey> = []
     var identifiers: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
@@ -196,7 +196,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        if let prefix = SwiftScanner.builtPrefix(of: node) { literalPrefixes.insert(prefix) }
+        if let prefix = SwiftScanner.builtPrefix(of: node) { literalPrefixes.insert(ByteKey(prefix)) }
         if let value = node.representedLiteralValue { literals.insert(ByteKey(value)) }
         return .visitChildren
     }

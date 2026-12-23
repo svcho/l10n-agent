@@ -447,8 +447,8 @@ public struct Linter {
     func isReferenced(_ key: String, in references: ProjectIndex.References) -> Bool {
         if references.literals.contains(ByteKey(key)) { return true }
         if let symbol = SymbolNaming.bareName(for: key), references.identifiers.contains(symbol) { return true }
-        if project.config.keys.dynamicPrefixes.contains(where: { key.hasPrefix($0) }) { return true }
-        return references.literalPrefixes.contains { SwiftScanner.mayBuild(key, prefix: $0) }
+        if project.config.keys.dynamicPrefixes.contains(where: { key.hasBytePrefix($0) }) { return true }
+        return references.literalPrefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
     }
 
     /// References from the Swift files that resolve this catalog for its table (its own
