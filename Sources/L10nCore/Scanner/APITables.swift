@@ -23,12 +23,13 @@ enum APITables {
         "Text": ("_", ["tableName", "bundle", "comment"]),
     ]
 
-    /// The localization function or system module whose name a token gives to something else: a
+    /// The localization function, system module or `Bundle` whose name a token gives to something else: a
     /// type, function, variable, parameter, case, … Any place that is no reference to it counts.
     static func redeclaredName(_ token: TokenSyntax) -> String? {
         guard case .identifier = token.tokenKind, let parent = token.parent else { return nil }
         let name = unescaped(token)
-        guard localizationFunctions[name] != nil || systemModules.contains(name), !parent.is(ImportPathComponentSyntax.self), !parent.is(DeclReferenceExprSyntax.self),
+        guard localizationFunctions[name] != nil || systemModules.contains(name) || name == "Bundle", !parent.is(ImportPathComponentSyntax.self),
+            !parent.is(DeclReferenceExprSyntax.self),
             !parent.is(IdentifierTypeSyntax.self), !parent.is(MemberTypeSyntax.self)
         else { return nil }
         // Labels name nothing: `echo(SwiftUI: "value")`, `func echo(SwiftUI value: String)`, `(SwiftUI: String, other: String)`.

@@ -16,7 +16,7 @@ public struct XcodeSettings: Equatable, Sendable {
     /// Folders that only unit or UI test targets compile (synchronized folders in the pbxproj).
     /// Their files are skipped like test files, even without `import XCTest`.
     public var testFolders: [URL] = []
-    /// The targets of projects with frameworks.
+    /// What the app, extension and framework targets compile or copy.
     var targets: [Target] = []
 
     struct Target: Equatable, Sendable {
@@ -117,10 +117,10 @@ public struct XcodeSettings: Equatable, Sendable {
         return resolve
     }
 
-    /// The app, extension and framework targets of a project that has a framework, whose code has a
-    /// bundle of its own.
+    /// The app, extension and framework targets of a project. Each has a bundle of its own, but
+    /// `Bundle.main` is the app's in framework code.
     static func targets(pbxproj text: String, projectDirectory: URL) -> [Target] {
-        guard text.contains("product-type.framework"), let objects = objects(pbxproj: text) else { return [] }
+        guard let objects = objects(pbxproj: text) else { return [] }
         let resolve = pathResolver(objects, projectDirectory: projectDirectory)
         let groups = objects.filter { $0.value["isa"] as? String == "PBXFileSystemSynchronizedRootGroup" }
         return objects.compactMap { id, object -> Target? in

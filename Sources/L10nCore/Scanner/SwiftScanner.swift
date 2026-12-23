@@ -11,8 +11,8 @@ import SwiftSyntax
 public struct SwiftScanner {
     public let userFacing: UserFacingAPIs
     public let index: ProjectIndex
-    /// The module of a file, by its path.
-    var module: (String) -> Module = { _ in .app }
+    /// The module of a file (by its path) for lookups in a table.
+    var module: (_ path: String, _ table: String) -> Module = { _, _ in .app }
 
     enum Module {
         case app
@@ -22,7 +22,7 @@ public struct SwiftScanner {
         /// Such code routed to the app's catalog.
         case withAppCatalog
         /// Code whose catalogs are not known: a package target in a folder of its own choice, or a
-        /// framework that does not bundle the catalogs next to it.
+        /// file whose targets do not all bundle the catalog next to it.
         case unresolved
     }
 
@@ -368,7 +368,7 @@ public struct SwiftScanner {
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
         let visitor = ScanVisitor(
-            path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile, module: module(path)
+            path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile, module: { module(path, $0) }
         )
         visitor.walk(tree)
         return visitor.sites.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
@@ -387,17 +387,20 @@ private final class ScanVisitor: SyntaxVisitor {
     private var interpolationDepth = 0
     /// How many debug-only, preview, test or generated regions do (`includeSkipped`).
     private var skippedDepth = 0
-    private let module: SwiftScanner.Module
+    private let findModule: (String) -> SwiftScanner.Module
+    private var modules: [String: SwiftScanner.Module] = [:]
     /// What the file gives each name, collected when first needed.
     private var bindings: [String: [BindingCollector.Binding]]?
     /// Where `keys rename` would rewrite code only since such code is scanned, a call must
     /// surely be a lookup; other literals stay plain uses, which refuse the rename.
     private var isStrict: Bool { interpolationDepth > 0 || skippedDepth > 0 }
 
-    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool, isSkippedFile: Bool, module: SwiftScanner.Module)
-    {
+    init(
+        path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool, isSkippedFile: Bool,
+        module: @escaping (String) -> SwiftScanner.Module
+    ) {
         self.path = path
-        self.module = module
+        findModule = module
         self.converter = converter
         self.userFacing = userFacing
         self.index = index
@@ -861,7 +864,7 @@ private final class ScanVisitor: SyntaxVisitor {
             if typeName == "LocalizedStringResource" {
                 return Classification(
                     kind: .localizedText, replacement: .resourceValue, api: name, role: roleForName(name),
-                    isAmbiguous: index.declarations.contains(typeName) || module != .app)
+                    isAmbiguous: index.declarations.contains(typeName) || module(forTable: "Localizable") != .app)
             }
             if typeName == "LocalizedStringKey" {
                 var classification = Classification(kind: .localizedText, replacement: .swiftUIKey, api: name, role: roleForName(name))
@@ -1051,24 +1054,35 @@ private final class ScanVisitor: SyntaxVisitor {
     /// reads its own catalogs only with `.module` or `#bundle`: the default is the app's bundle.
     private func mayReadOtherCatalog(_ call: FunctionCallExprSyntax) -> Bool {
         var bundle: String?
+        var table = "Localizable"
         for argument in call.arguments {
             let value = argument.expression.withoutParentheses
             if value.is(NilLiteralExprSyntax.self) { continue }
             switch argument.label?.text {
-            case "table", "tableName": if value.asStaticText == nil { return true }
+            case "table", "tableName":
+                guard let name = value.asStaticText else { return true }
+                if !name.isEmpty { table = name }
             case "bundle": bundle = value.trimmedDescription.filter { !$0.isWhitespace }
             default: continue
             }
         }
         // `Text(LocalizedStringKey("a.key"), tableName: "Settings")`: a key on its own may go anywhere.
         if calleeName(call.calledExpression) == "LocalizedStringKey", textShowing(call) == nil { return true }
-        switch module {
+        if bundle?.contains("Bundle.") == true, index.declarations.contains("Bundle") { return true }
+        switch module(forTable: table) {
         case .app: return bundle.map { $0 != "#bundle" && !APITables.mainBundles.contains($0) } ?? false
         case .package: return bundle.map { !APITables.packageBundles.contains($0) } ?? true
         case .framework: return bundle != "#bundle"
         case .withAppCatalog: return bundle.map { !APITables.mainBundles.contains($0) } ?? false
         case .unresolved: return true
         }
+    }
+
+    private func module(forTable table: String) -> SwiftScanner.Module {
+        if let known = modules[table] { return known }
+        let module = findModule(table)
+        modules[table] = module
+        return module
     }
 
     /// The `Text` of the system a value is the only argument of, besides a comment.

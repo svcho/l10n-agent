@@ -79,7 +79,7 @@ public struct Linter {
 
     var scanner: SwiftScanner {
         var scanner = SwiftScanner(userFacing: project.config.userFacing, index: index)
-        scanner.module = { [project, modules] in modules.module(of: project.root.appendingPathComponent($0), project: project) }
+        scanner.module = { [project, modules] in modules.module(of: project.root.appendingPathComponent($0), table: $1, project: project) }
         return scanner
     }
 

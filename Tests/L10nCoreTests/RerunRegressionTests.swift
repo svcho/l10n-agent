@@ -110,6 +110,7 @@ struct RerunRegressionTests {
             #"let a = "\(NSLocalizedString("home.sub", bundle: featureBundle, comment: ""))""#,
             #"func ?? (a: LocalizedStringResource?, b: String) -> String { b }; func f(key: LocalizedStringResource?) { show("\(Text(key ?? "home.sub"))") }"#,
             #"let a = Text("Open \(Text(LocalizedStringKey("home.sub"), tableName: "Settings"))")"#, #"let a = "\(show(LocalizedStringKey("home.sub")))""#,
+            #"enum Bundle { static let main = Picker.bundle }; let a = "\(String(localized: "home.sub", bundle: Bundle.main))""#,
             #"struct A { let key: LocalizedStringKey?; subscript(key: String?) -> String { "\(Text(key ?? "home.sub"))" } }"#,
             #"func f(key: LocalizedStringKey?) { if let key = load(), "\(Text(key ?? "home.sub"))" == id {} }"#,
             #"extension Text: @retroactive CustomStringConvertible {}; extension CustomStringConvertible where (Self) == (SwiftUI.Text) { init(_ id: String) { self.init(verbatim: id) } }; let a = "\(SwiftUI.Text("home.sub"))""#,
@@ -400,6 +401,34 @@ struct RerunRegressionTests {
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(file) \(bundle)")
         }
+        // A file the widget compiles too.
+        let shared = """
+            // !$*UTF8*$!
+            { objects = {
+              T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; fileSystemSynchronizedGroups = (G1); };
+              T2 = { isa = PBXNativeTarget; productType = "com.apple.product-type.app-extension"; fileSystemSynchronizedGroups = (G2); };
+              G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; exceptions = (E1); };
+              G2 = { isa = PBXFileSystemSynchronizedRootGroup; path = Widget; sourceTree = "<group>"; };
+              E1 = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = T2; membershipExceptions = (Shared.swift); };
+            }; }
+            """
+        for (file, widgetTable, isRenamed) in [("Shared.swift", "Localizable", false), ("Shared.swift", "Widget", true), ("Own.swift", "Localizable", true)] {
+            let root = try TestSupport.makeProject([
+                "App.xcodeproj/project.pbxproj": shared, "App/\(file)": #"let a = "\(String(localized: "x.1", bundle: .main))""#,
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["x.1": TestSupport.manual("Text")]),
+                "Widget/\(widgetTable).xcstrings": TestSupport.catalogJSON(["x.1": TestSupport.manual("Text")]),
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "x.1", to: "home.new", catalog: "App/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(file) \(widgetTable)")
+        }
+        // Another table of the framework next to an app file.
+        let tables = try TestSupport.makeProject([
+            "App.xcodeproj/project.pbxproj": framework.replacingOccurrences(of: "UIResources/Localizable", with: "UI/Settings"),
+            "UI/App.swift": #"let a = "\(String(localized: "home.sub"))""#, "UI/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            "UI/Settings.xcstrings": TestSupport.catalogJSON([:]),
+        ])
+        #expect(try KeysCommand.rename(project: try Project.discover(root: tables), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty)
         // An app file next to a catalog only the framework bundles.
         let mixed = try TestSupport.makeProject([
             "App.xcodeproj/project.pbxproj": framework.replacingOccurrences(of: "path = App.swift", with: "path = ../UIResources/App.swift"),

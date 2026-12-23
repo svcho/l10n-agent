@@ -4,7 +4,7 @@ import Foundation
 final class ModuleResolver {
     private var targetFolders: [String: [String?]] = [:]  // manifest folder → folders of its targets
 
-    func module(of file: URL, project: Project) -> SwiftScanner.Module {
+    func module(of file: URL, table: String, project: Project) -> SwiftScanner.Module {
         let isPackage = isUnderPackage(file, project: project)
         let owners = isPackage ? [] : project.xcode.targets.filter { $0.contains(file) }
         let isFramework = owners.contains(where: \.isFramework)
@@ -19,14 +19,21 @@ final class ModuleResolver {
         if isPackage { return PackageTarget.directory(for: file, root: project.root) == nil ? .unresolved : .package }
         guard !project.xcode.targets.isEmpty else { return .app }
 
-        // The catalogs next to a file may be those of another target.
-        let catalogs = Set(project.catalogURLs.map { $0.deletingPathExtension().lastPathComponent }).flatMap { project.catalogURLs(forTable: $0, file: file) }
+        // The catalog next to a file may be that of another target.
+        let catalogs = project.catalogURLs(forTable: table, file: file)
         if isFramework {
             return owners.allSatisfy(\.isFramework) && catalogs.allSatisfy { catalog in owners.allSatisfy { $0.contains(catalog) } } ? .framework : .unresolved
         }
         let isForeign = catalogs.contains { catalog in
             let users = project.xcode.targets.filter { $0.contains(catalog) }
-            return !users.isEmpty && users.allSatisfy(\.isFramework)
+            guard !users.isEmpty else { return false }
+            if owners.isEmpty { return users.allSatisfy(\.isFramework) }
+            // A widget compiles `Shared.swift` too, but has a `Localizable` of its own.
+            let others = owners.filter { !$0.contains(catalog) }
+            return others.count == owners.count
+                || others.contains { other in
+                    project.catalogURLs.contains { $0.deletingPathExtension().lastPathComponent == table && other.contains($0) }
+                }
         }
         return isForeign ? .unresolved : .app
     }
