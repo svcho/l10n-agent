@@ -91,27 +91,58 @@ public struct SwiftScanner {
     /// (a file saved mid-edit) do not hide it. Expects a tree with unfolded operators.
     static func builtPrefix(of literal: StringLiteralExprSyntax) -> String? {
         var prefix = ""
+        guard appendLeadingText(of: ExprSyntax(literal), to: &prefix) else { return prefix.isEmpty ? nil : prefix }
         var isBuilt = false
-        var current: StringLiteralExprSyntax? = literal
-        while let literal = current {
-            for segment in literal.segments {
-                guard case .stringSegment(let text) = segment else { return prefix.isEmpty ? nil : prefix }
-                if let kind = literal.stringLiteralKind, !text.hasError {
-                    text.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &prefix)
-                } else {
-                    prefix += text.content.text
-                }
+        var node = ExprSyntax(literal)
+        while true {
+            if let tuple = enclosingParentheses(of: node) {
+                node = ExprSyntax(tuple)
+                continue
             }
-            current = nil
-            if let operands = literal.parent?.as(ExprListSyntax.self), let index = operands.index(of: ExprSyntax(literal)) {
-                let rest = operands[operands.index(after: index)...]
-                if rest.first?.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" {
-                    isBuilt = true
-                    current = rest.dropFirst().first?.as(StringLiteralExprSyntax.self)
-                }
+            guard let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node) else { break }
+            let rest = operands[operands.index(after: index)...]
+            if rest.isEmpty, let sequence = operands.parent?.as(SequenceExprSyntax.self) {
+                node = ExprSyntax(sequence)
+                continue
             }
+            guard rest.first?.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" else { break }
+            isBuilt = true
+            guard let operand = rest.dropFirst().first, appendLeadingText(of: operand, to: &prefix) else { break }
+            node = operand
         }
         return isBuilt && !prefix.isEmpty ? prefix : nil
+    }
+
+    /// Appends the static text `expression` starts with (literals, parentheses, `+`) and
+    /// returns whether that is all of it.
+    private static func appendLeadingText(of expression: ExprSyntax, to text: inout String) -> Bool {
+        if let literal = expression.as(StringLiteralExprSyntax.self) {
+            for segment in literal.segments {
+                guard case .stringSegment(let part) = segment else { return false }
+                if let kind = literal.stringLiteralKind, !part.hasError {
+                    part.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &text)
+                } else {
+                    text += part.content.text
+                }
+            }
+            return true
+        }
+        if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression {
+            return appendLeadingText(of: inner, to: &text)
+        }
+        if let sequence = expression.as(SequenceExprSyntax.self) {
+            return sequence.elements.allSatisfy { element in
+                element.as(BinaryOperatorExprSyntax.self).map { $0.operator.text == "+" } ?? appendLeadingText(of: element, to: &text)
+            }
+        }
+        return false
+    }
+
+    /// The `(…)` that holds just `expression`.
+    fileprivate static func enclosingParentheses(of expression: ExprSyntax) -> TupleExprSyntax? {
+        guard let element = expression.parent?.as(LabeledExprSyntax.self), element.label == nil, let list = element.parent?.as(LabeledExprListSyntax.self), list.count == 1
+        else { return nil }
+        return list.parent?.as(TupleExprSyntax.self)
     }
 
     /// Whether a literal with this static prefix may build `key` at runtime. Shorter prefixes
@@ -273,10 +304,8 @@ private final class ScanVisitor: SyntaxVisitor {
         var expression = ExprSyntax(literal)
         var concatenationRoot: ExprSyntax?
         while let parent = expression.parent {
-            if let tuple = parent.as(LabeledExprSyntax.self), let list = tuple.parent?.as(LabeledExprListSyntax.self),
-                let tupleExpr = list.parent?.as(TupleExprSyntax.self), list.count == 1, tuple.label == nil
-            {
-                expression = ExprSyntax(tupleExpr)
+            if let tuple = SwiftScanner.enclosingParentheses(of: expression) {
+                expression = ExprSyntax(tuple)
                 continue
             }
             if let ternary = parent.as(TernaryExprSyntax.self), ternary.condition.id != expression.id {
@@ -300,7 +329,7 @@ private final class ScanVisitor: SyntaxVisitor {
         guard let context = classify(expression) else { return }
         // Inside `\(…)` only lookups count (`"\(String(localized: "a.key")): \(name)"`); other
         // text there is part of the outer string.
-        guard interpolationDepth == 0 || context.kind == .localizedText else { return }
+        guard interpolationDepth == 0 || (context.kind == .localizedText && concatenationRoot == nil) else { return }
 
         if let root = concatenationRoot {
             reportConcatenation(root: root, context: context)

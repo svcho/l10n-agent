@@ -154,6 +154,7 @@ struct ScannerTests {
             """)
         #expect(texts.filter { $0.kind != .nonText }.isEmpty)
         #expect(scan(#"let a = "\(String(localized: "x.1"))""#).map(\.kind) == [.localizedKey], "one letter is enough for a key")
+        #expect(scan(#"let a = "\(Text("Welcome " + name))""#).isEmpty, "a runtime String is no lookup")
         // Letterless literals are still extracted by Xcode; they are reported as non-text keys.
         #expect(texts.filter { $0.kind == .nonText }.map(\.key) == ["•", "%lld", "—"])
     }
