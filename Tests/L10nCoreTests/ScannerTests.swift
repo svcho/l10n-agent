@@ -141,6 +141,13 @@ struct ScannerTests {
         }
         #expect(indexed(#"let a = "\(Text((nil as SwiftUI.LocalizedStringKey?) ?? "home.sub"))""#).count == 1)
         #expect(indexed(#"typealias LocalizedStringKey = String; func f(key: Optional<LocalizedStringKey>) { let a = "\(Text(key ?? "home.sub"))" }"#).isEmpty)
+        // Only initializers such a call could go to make it ambiguous.
+        for other in [
+            "extension Banner { init(localized id: String) {} }", "extension Text { init(_ date: Date) {} }", "extension String { init(localized id: String, from: Registry) {} }",
+        ] {
+            #expect(indexed(other + "\n" + #"let a = "\(String(localized: "home.sub")) \(Text("home.on"))""#).count == 2, "\(other)")
+        }
+        #expect(indexed(#"let a = PDF.Text(label: "drawing commands")"#).isEmpty)
         // Syntax cannot tell which `Text` a member or a private type hides, so any declaration counts.
         #expect(indexed(#"struct F { func Text(_ a: String) -> String { a }; func b() -> String { "\(Text("menu.cancel"))" } }"#).isEmpty)
         #expect(indexed(#"func f() { func NSLocalizedString(_ a: String, comment: String) {}; let a = "\(NSLocalizedString("a.key", comment: ""))" }"#).isEmpty)

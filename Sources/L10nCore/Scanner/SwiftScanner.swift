@@ -261,10 +261,17 @@ public struct SwiftScanner {
                     if Self.isTextOrComment(node) { arguments.add(node) } else { values.add(node) }
                     return .visitChildren
                 }
+                func note(_ signature: FunctionSignatureSyntax) {
+                    let labels = signature.parameterClause.parameters.map(\.firstName.text)
+                    if labels.contains("localized") || labels.contains("_"), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
+                }
                 /// Any type, since an extension may use another name for `String`.
                 override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-                    let labels = node.signature.parameterClause.parameters.map(\.firstName.text)
-                    if labels.contains("localized") || labels.contains("_"), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
+                    note(node.signature)
+                    return .visitChildren
+                }
+                override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+                    if APITables.localizationFunctions[node.name.text] != nil { note(node.signature) }
                     return .visitChildren
                 }
                 /// `defaultValue:` and `comment:` after the literal key of `String(localized:)` and
@@ -277,11 +284,7 @@ public struct SwiftScanner {
                     var callee = call.calledExpression.tokens(viewMode: .sourceAccurate).map(\.text).joined()
                     for module in ["Swift.", "Foundation."] where callee.hasPrefix(module) { callee.removeFirst(module.count) }
                     if callee.hasSuffix(".init") { callee.removeLast(5) }
-                    switch callee {
-                    case "String": return first.label?.text == "localized"
-                    case "LocalizedStringResource": return first.label == nil
-                    default: return false
-                    }
+                    return ["String", "LocalizedStringResource"].contains(callee) && APITables.matchesSystem(call, function: callee)
                 }
             }
             let tree = Parser.parse(source: source)
@@ -328,10 +331,11 @@ public struct SwiftScanner {
     /// `includeSkipped` also scans test and generated files, previews and debug-only code (to
     /// find every use of a key).
     public func scan(source: String, path: String, includeSkipped: Bool = false) -> [StringSite] {
-        if !includeSkipped, Self.isSkipped(path: path, source: source) { return [] }
+        let isSkippedFile = Self.isSkipped(path: path, source: source)
+        if !includeSkipped, isSkippedFile { return [] }
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
-        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped)
+        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile)
         visitor.walk(tree)
         return visitor.sites.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
     }
@@ -347,38 +351,48 @@ private final class ScanVisitor: SyntaxVisitor {
     private var reportedConcatenations: Set<Int> = []
     /// How many `\(…)` segments enclose the current node.
     private var interpolationDepth = 0
+    /// How many debug-only, preview, test or generated regions do (`includeSkipped`).
+    private var skippedDepth = 0
+    /// Where `keys rename` would rewrite code only since such code is scanned, a call must
+    /// surely be a lookup; other literals stay plain uses, which refuse the rename.
+    private var isStrict: Bool { interpolationDepth > 0 || skippedDepth > 0 }
 
-    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool) {
+    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool, isSkippedFile: Bool) {
         self.path = path
         self.converter = converter
         self.userFacing = userFacing
         self.index = index
         self.includeSkipped = includeSkipped
+        skippedDepth = isSkippedFile ? 1 : 0
         super.init(viewMode: .sourceAccurate)
     }
 
     // MARK: Skipped regions
 
-    override func visit(_ node: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
-        if !includeSkipped, let condition = node.condition, node.poundKeyword.tokenKind != .poundElse,
-            SwiftScanner.requires(condition, matching: { $0.as(DeclReferenceExprSyntax.self)?.baseName.text == "DEBUG" })
-        {
-            return .skipChildren
-        }
-        return .visitChildren
+    /// Leaves out a region, or with `includeSkipped` notes that the scan is inside one.
+    private func enter(skipped: Bool) -> SyntaxVisitorContinueKind {
+        guard skipped else { return .visitChildren }
+        if includeSkipped { skippedDepth += 1 }
+        return includeSkipped ? .visitChildren : .skipChildren
     }
 
-    override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
-        !includeSkipped && node.macroName.text == "Preview" ? .skipChildren : .visitChildren
+    private func leave(skipped: Bool) {
+        if skipped, includeSkipped { skippedDepth -= 1 }
     }
 
-    override func visit(_ node: MacroExpansionDeclSyntax) -> SyntaxVisitorContinueKind {
-        !includeSkipped && node.macroName.text == "Preview" ? .skipChildren : .visitChildren
+    private func isDebugOnly(_ node: IfConfigClauseSyntax) -> Bool {
+        guard let condition = node.condition, node.poundKeyword.tokenKind != .poundElse else { return false }
+        return SwiftScanner.requires(condition, matching: { $0.as(DeclReferenceExprSyntax.self)?.baseName.text == "DEBUG" })
     }
 
-    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        !includeSkipped && isPreviewProvider(node.inheritanceClause) ? .skipChildren : .visitChildren
-    }
+    override func visit(_ node: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind { enter(skipped: isDebugOnly(node)) }
+    override func visitPost(_ node: IfConfigClauseSyntax) { leave(skipped: isDebugOnly(node)) }
+    override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind { enter(skipped: node.macroName.text == "Preview") }
+    override func visitPost(_ node: MacroExpansionExprSyntax) { leave(skipped: node.macroName.text == "Preview") }
+    override func visit(_ node: MacroExpansionDeclSyntax) -> SyntaxVisitorContinueKind { enter(skipped: node.macroName.text == "Preview") }
+    override func visitPost(_ node: MacroExpansionDeclSyntax) { leave(skipped: node.macroName.text == "Preview") }
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { enter(skipped: isPreviewProvider(node.inheritanceClause)) }
+    override func visitPost(_ node: StructDeclSyntax) { leave(skipped: isPreviewProvider(node.inheritanceClause)) }
 
     override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
         .skipChildren
@@ -439,7 +453,7 @@ private final class ScanVisitor: SyntaxVisitor {
         guard let context = classify(expression) else { return }
         // Inside `\(…)` only lookups count (`"\(String(localized: "a.key")): \(name)"`); other
         // text there is part of the outer string, and so is a fallback that may be a plain String.
-        guard interpolationDepth == 0 || (context.kind == .localizedText && concatenationRoot == nil && !(hasOtherValue && context.takesPlainString)) else { return }
+        guard !isStrict || (context.kind == .localizedText && concatenationRoot == nil && !(hasOtherValue && context.takesPlainString)) else { return }
 
         if let root = concatenationRoot {
             reportConcatenation(root: root, context: context)
@@ -854,12 +868,10 @@ private final class ScanVisitor: SyntaxVisitor {
 
         // Localization APIs. `PDF.Text("…")` is a type of its own, whatever its name.
         // Inside `\(…)`, a `Text` or `NSLocalizedString` may be one the project declares somewhere.
-        let isNested = interpolationDepth > 0
-        let isShadowed = isNested && !isQualified(call.calledExpression) && index.declarations.contains(callee)
+        let isShadowed = isStrict && !isQualified(call.calledExpression) && index.declarations.contains(callee)
         let isForeign = isShadowed || isForeignType(call.calledExpression)
         // Nor may the call go to an initializer of the project (`String(localized: id, from: registry)`).
-        if isNested, arguments.contains(where: { $0.id != argument.id && !APITables.localizationLabels.contains($0.label?.text ?? "_") }) { return nil }
-        if isNested, label == "localized", index.declaresLocalizedInitializer { return nil }
+        if isStrict, !APITables.matchesSystem(call, function: callee) || index.mayOverload(callee) { return nil }
         switch callee {
         case _ where isForeign:
             break
@@ -897,8 +909,7 @@ private final class ScanVisitor: SyntaxVisitor {
             break
         }
 
-        // Views and modifiers mean little inside `\(…)`, where the name is often something else.
-        if !isForeign, !isNested, let entry = APITables.swiftUIKeyAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
+        if !isForeign, let entry = APITables.swiftUIKeyAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
             return Classification(kind: .localizedText, replacement: .swiftUIKey, api: displayName(callee, call: call), role: entry.role, table: table)
         }
         if !isForeign, let entry = APITables.stringAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
@@ -912,7 +923,7 @@ private final class ScanVisitor: SyntaxVisitor {
         }
         // Functions declared in this project with LocalizedStringKey/Resource parameters
         // localize the literal themselves: it is a lookup, by key or by English text.
-        if !isNested, let type = index.localizedParameters[callee]?[label] {
+        if let type = index.localizedParameters[callee]?[label] {
             let api = "\(displayName(callee, call: call))(\(label == "_" ? "" : label + ":"))"
             if type == "LocalizedStringResource" {
                 return Classification(kind: .localizedText, replacement: .resourceValue, api: api, role: roleForName(label == "_" ? callee : label), table: table)
@@ -925,6 +936,8 @@ private final class ScanVisitor: SyntaxVisitor {
         if let custom = userFacing.functions.first(where: { $0.name == callee }), custom.labels.contains(label) {
             return Classification(kind: .unlocalized, replacement: .string, api: "\(callee)(\(label == "_" ? "" : label + ":"))", role: roleForName(label == "_" ? callee : label))
         }
+        // `PDF.Text(label:)` has nothing to do with the system's.
+        if isForeign, APITables.localizationFunctions[callee] != nil { return nil }
         if label != "_", APITables.userFacingLabels.contains(label) {
             var classification = Classification(kind: .unlocalized, replacement: .string, api: "\(callee)(\(label):)", role: roleForName(label))
             classification.heuristic = true

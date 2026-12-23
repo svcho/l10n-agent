@@ -26,8 +26,10 @@ public struct ProjectIndex: Sendable, Equatable {
     public var identifiers: Set<String> = []
     /// Names of the types and functions declared anywhere.
     var declarations: Set<String> = []
-    /// Whether an extension adds an initializer like `String(localized:)`.
-    var declaresLocalizedInitializer = false
+    /// Extended types → functions of the system (`String(localized:)`) an added initializer may stand in for.
+    var keyInitializers: [String: Set<String>] = [:]
+    /// Names declared with `typealias`.
+    var aliases: Set<String> = []
     /// The same literal, prefix and identifier sets per file (standardized path), so key
     /// usage can be checked for the files of one target.
     public var files: [String: References] = [:]
@@ -84,7 +86,8 @@ public struct ProjectIndex: Sendable, Equatable {
         let visitor = IndexVisitor()
         visitor.walk(Parser.parse(source: source))
         declarations.formUnion(visitor.declarations)
-        if visitor.declaresLocalizedInitializer { declaresLocalizedInitializer = true }
+        keyInitializers.merge(visitor.keyInitializers) { $0.union($1) }
+        aliases.formUnion(visitor.aliases)
         for (name, labels) in visitor.parameters {
             for (label, type) in labels { Self.mergeParameter(type, name: name, label: label, into: &parameters) }
         }
@@ -96,6 +99,11 @@ public struct ProjectIndex: Sendable, Equatable {
             let existing = references[name] ?? (0, 0)
             references[name] = (existing.total + counts.total, existing.logging + counts.logging)
         }
+    }
+
+    /// Whether a call with the system's labels for `function` may go to an initializer of the project.
+    func mayOverload(_ function: String) -> Bool {
+        keyInitializers.contains { type, functions in functions.contains(function) && (type == function || aliases.contains(type)) }
     }
 
     /// Implicit member references (`.macSettingsHotkeyTitle`, `.Settings.title`) by enclosing
@@ -169,7 +177,8 @@ private final class IndexVisitor: SyntaxVisitor {
     var prefixKeys: Set<ByteKey> = []
     var identifiers: Set<String> = []
     var declarations: Set<String> = []
-    var declaresLocalizedInitializer = false
+    var keyInitializers: [String: Set<String>] = [:]
+    var aliases: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
@@ -196,10 +205,17 @@ private final class IndexVisitor: SyntaxVisitor {
         if let type = Self.enclosingTypeName(of: Syntax(node)) {
             record(parameters: node.signature.parameterClause.parameters, as: type)
         }
-        if node.parent?.parent?.parent?.parent?.is(ExtensionDeclSyntax.self) == true,
-            node.signature.parameterClause.parameters.contains(where: { $0.firstName.text == "localized" })
-        {
-            declaresLocalizedInitializer = true
+        // Only an extension adds to a type of the system.
+        var container = node.parent
+        while let parent = container, !parent.isProtocol((any DeclGroupSyntax).self) { container = parent.parent }
+        if container?.is(ExtensionDeclSyntax.self) == true, let type = Self.enclosingTypeName(of: Syntax(node)) {
+            let parameters = node.signature.parameterClause.parameters
+            for (function, signature) in APITables.localizationFunctions {
+                // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
+                let takesKey = parameters.contains { $0.firstName.text == signature.key && ($0.firstName.text != "_" || $0.type.trimmedDescription.contains("String")) }
+                let fits = parameters.allSatisfy { $0.firstName.text == signature.key || $0.defaultValue != nil || signature.others.contains($0.firstName.text) }
+                if takesKey, fits { keyInitializers[type, default: []].insert(function) }
+            }
         }
         return .visitChildren
     }
@@ -236,6 +252,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+        aliases.insert(node.name.text)
         declarations.insert(node.name.text)
         return .visitChildren
     }

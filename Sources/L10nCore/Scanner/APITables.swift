@@ -1,4 +1,5 @@
 import Foundation
+import SwiftSyntax
 
 /// Known APIs and the argument labels that carry user-facing text.
 enum APITables {
@@ -12,8 +13,21 @@ enum APITables {
         "Swift", "Foundation", "SwiftUI", "SwiftUICore", "UIKit", "AppKit", "UserNotifications", "AppIntents", "WidgetKit", "TipKit",
     ]
 
-    /// Labels of the arguments the system's localization functions and `Text` take after the key.
-    static let localizationLabels: Set<String> = ["defaultValue", "value", "options", "table", "tableName", "bundle", "locale", "comment", "including"]
+    /// The system's localization functions and `Text`: the label of the key and of the arguments after it.
+    static let localizationFunctions: [String: (key: String, others: Set<String>)] = [
+        "String": ("localized", ["defaultValue", "options", "table", "bundle", "locale", "comment"]),
+        "AttributedString": ("localized", ["defaultValue", "options", "table", "bundle", "locale", "comment", "including"]),
+        "LocalizedStringResource": ("_", ["defaultValue", "table", "bundle", "locale", "comment"]),
+        "LocalizedStringKey": ("_", []),
+        "NSLocalizedString": ("_", ["tableName", "bundle", "value", "comment"]),
+        "Text": ("_", ["tableName", "bundle", "comment"]),
+    ]
+
+    /// Whether the labels of `call` are those of the system's `function`.
+    static func matchesSystem(_ call: FunctionCallExprSyntax, function: String) -> Bool {
+        guard let signature = localizationFunctions[function], call.trailingClosure == nil else { return false }
+        return call.arguments.first?.label?.text ?? "_" == signature.key && call.arguments.dropFirst().allSatisfy { signature.others.contains($0.label?.text ?? "_") }
+    }
 
     /// SwiftUI APIs whose text parameter is a `LocalizedStringKey` when given a literal.
     static let swiftUIKeyAPIs: [String: Entry] = [
