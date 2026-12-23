@@ -281,7 +281,7 @@ translator: { provider: ollama, model: qwen3, instructions: { de: "Use informal 
 **App with legacy `Localizable.strings`.** Run `l10n-agent migrate` to preview, then `l10n-agent migrate --apply --remove-legacy`. Every `<locale>.lproj/<Table>.strings` group becomes `<Table>.xcstrings` next to the `.lproj` folders:
 
 - values are kept and other languages become `translated`; comments come from the comment directly above an entry, else the `comment:` of the `NSLocalizedString`/`String(localized:)` call in the target's code, else the comment heading its group of entries, else the section comment it is under (file titles and copyright headers are ignored)
-- `.stringsdict` plural rules become plural variations, or substitutions with the right `argNum`
+- `.stringsdict` plural rules become plural variations, or substitutions with the right `argNum`, including variables used only inside another variable's text (`%d files in %#@folders@`). Every specifier keeps reading the argument Foundation gives it: `%#@photos@ by %@` becomes `%#@photos@ by %2$@`, because a catalog's `%#@photos@` does not consume an argument. A table with a rule a catalog cannot express (a variable that counts different arguments in different places, refers to itself or has no rule, or a `*` width after a variable) is reported as failed and left alone
 - semantic keys become manual keys (Xcode never marks them stale), and fingerprints are recorded
 - each file's parse is cross-checked against Foundation's own reader, and every value is verified in the catalog before anything is written
 - an existing catalog keeps its own values; conflicts are listed

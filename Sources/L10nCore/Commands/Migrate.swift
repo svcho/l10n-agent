@@ -589,76 +589,161 @@ enum StringsDictFile {
 
     static let categories = ["zero", "one", "two", "few", "many", "other"]
 
+    /// One `NSStringPluralRuleType` rule.
+    struct PluralRule {
+        var valueType: String
+        /// In `categories` order.
+        var cases: [(category: String, text: String)]
+    }
+
+    /// Converts one rule so that every token keeps reading the argument Foundation gives it.
+    /// Foundation numbers a rule's text from the argument its variable counts, and what the
+    /// text consumes does not move the numbering of the text around it (`%#@photos@ by %@`
+    /// reads arguments 1 and 2). In a catalog, `%#@name@` does not consume an argument, so
+    /// the tokens after it need explicit positions.
     static func node(format: String, rule: [String: Any], key: String) throws -> LocalizationNode {
-        let translated = StringUnit.State.translated
-        // Variables in order of their %#@name@ (or %n$#@name@) tokens, with the argument each consumes.
-        let pattern = /%(?:([0-9]+)\$)?#@([A-Za-z0-9_]+)@/
-        var variables: [(name: String, argNum: Int)] = []
-        var normalized = format
-        var sequential = 0
-        var cursor = format.startIndex
-        // Count plain arguments between variables so argNum matches the call's argument order.
-        for match in format.matches(of: pattern) {
-            let between = String(format[cursor..<match.range.lowerBound])
-            sequential += FormatSpecifier.tokens(in: between).filter { if case .argument = $0.kind { return true } else { return false } }.count
-            let argNum: Int
-            if let explicit = match.1.flatMap({ Int($0) }) {
-                argNum = explicit
-            } else {
-                sequential += 1
-                argNum = sequential
+        var argNums: [String: Int] = [:]
+        var rules: [(name: String, argNum: Int, plural: PluralRule)] = []
+        // A variable may appear only inside another variable's text ("%d files in %#@folders@").
+        func collect(_ text: String, from base: Int, path: [String]) throws {
+            for (token, index) in try numbered(text, from: base, key: key) {
+                guard case .substitution(let name, _) = token.kind else { continue }
+                guard !path.contains(name) else { throw StringsFile.ParseError(description: "\(key): %#@\(name)@ refers to itself") }
+                if let known = argNums[name] {
+                    guard known == index else {
+                        throw StringsFile.ParseError(
+                            description:
+                                "\(key): %#@\(name)@ counts argument \(known) in one place and \(index) in another; give it the same explicit position everywhere, such as %\(known)$#@\(name)@"
+                        )
+                    }
+                    continue
+                }
+                let plural = try pluralRule(name, in: rule, key: key)
+                argNums[name] = index
+                rules.append((name, index, plural))
+                for (_, text) in plural.cases { try collect(text, from: index, path: path + [name]) }
             }
-            variables.append((String(match.2), argNum))
-            cursor = match.range.upperBound
         }
-        normalized = format.replacing(pattern) { "%#@\($0.2)@" }
-        guard !variables.isEmpty else {
+        try collect(format, from: 1, path: [])
+        guard let first = rules.first else {
             throw StringsFile.ParseError(description: "\(key) has no %#@variable@ in its format")
         }
 
-        func plural(_ name: String) throws -> (valueType: String, cases: [String: String]) {
-            guard let spec = rule[name] as? [String: Any] else {
-                throw StringsFile.ParseError(description: "\(key) uses %#@\(name)@ but defines no \(name) rule")
-            }
-            guard spec["NSStringFormatSpecTypeKey"] as? String == "NSStringPluralRuleType" else {
-                throw StringsFile.ParseError(description: "\(key): \(spec["NSStringFormatSpecTypeKey"] ?? "?") rules are not supported; migrate it in Xcode")
-            }
-            let valueType = spec["NSStringFormatValueTypeKey"] as? String ?? "d"
-            var cases: [String: String] = [:]
-            for category in categories {
-                if let value = spec[category] as? String { cases[category] = value }
-            }
-            guard cases["other"] != nil else {
-                throw StringsFile.ParseError(description: "\(key): rule \(name) has no \"other\" case")
-            }
-            return (valueType, cases)
-        }
-
+        let translated = StringUnit.State.translated
         var node = LocalizationNode(raw: JSONObject())
-        if variables.count == 1, normalized == "%#@\(variables[0].name)@" {
+        if rules.count == 1, FormatSpecifier.tokens(in: format).first?.text == format, try countsOwnNumber(first.plural, argNum: first.argNum, key: key) {
             // The whole string varies: plural variations directly on the localization.
-            let (_, cases) = try plural(variables[0].name)
-            for (category, value) in cases {
+            for (category, text) in first.plural.cases {
+                let value = try catalogText(text, from: first.argNum, catalogBase: 1, key: key)
                 node.setUnit(StringUnit(state: translated, value: value), at: ["variations", "plural", category])
             }
             return node
         }
-        node.stringUnit = StringUnit(state: translated, value: normalized)
-        for variable in variables {
-            let (valueType, cases) = try plural(variable.name)
-            node.setValue(.number(String(variable.argNum)), at: ["substitutions", variable.name, "argNum"])
-            node.setValue(.string(valueType), at: ["substitutions", variable.name, "formatSpecifier"])
-            for (category, value) in cases {
-                // Inside a substitution the counted number is written %arg.
-                var text = value
-                for token in FormatSpecifier.tokens(in: value).reversed() {
-                    guard case .argument = token.kind else { continue }
-                    let bare = token.isPositional ? token.text.replacing(/^%[0-9]+\$/, with: "%") : token.text
-                    if bare == "%" + valueType { text.replaceSubrange(token.range, with: "%arg") }
-                }
-                node.setUnit(StringUnit(state: translated, value: text), at: ["substitutions", variable.name, "variations", "plural", category])
+        node.stringUnit = StringUnit(state: translated, value: try catalogText(format, from: 1, catalogBase: 1, key: key))
+        for (name, argNum, plural) in rules {
+            node.setValue(.number(String(argNum)), at: ["substitutions", name, "argNum"])
+            node.setValue(.string(plural.valueType), at: ["substitutions", name, "formatSpecifier"])
+            for (category, text) in plural.cases {
+                let value = try catalogText(text, from: argNum, catalogBase: argNum, counted: "%" + plural.valueType, key: key)
+                node.setUnit(StringUnit(state: translated, value: value), at: ["substitutions", name, "variations", "plural", category])
             }
         }
         return node
+    }
+
+    private static func pluralRule(_ name: String, in rule: [String: Any], key: String) throws -> PluralRule {
+        guard let spec = rule[name] as? [String: Any] else {
+            throw StringsFile.ParseError(description: "\(key) uses %#@\(name)@ but defines no \(name) rule")
+        }
+        guard spec["NSStringFormatSpecTypeKey"] as? String == "NSStringPluralRuleType" else {
+            throw StringsFile.ParseError(description: "\(key): \(spec["NSStringFormatSpecTypeKey"] ?? "?") rules are not supported; migrate it in Xcode")
+        }
+        let cases = categories.compactMap { category in (spec[category] as? String).map { (category: category, text: $0) } }
+        guard cases.contains(where: { $0.category == "other" }) else {
+            throw StringsFile.ParseError(description: "\(key): rule \(name) has no \"other\" case")
+        }
+        return PluralRule(valueType: spec["NSStringFormatValueTypeKey"] as? String ?? "d", cases: cases)
+    }
+
+    /// The variables and arguments of a legacy text with the argument each reads. Tokens
+    /// without an explicit position count up from `base`; explicit ones do not move the count.
+    private static func numbered(_ text: String, from base: Int, key: String) throws -> [(token: FormatToken, index: Int)] {
+        var next = base
+        return try FormatSpecifier.tokens(in: text).compactMap { token in
+            let explicit: Int?
+            switch token.kind {
+            case .percentLiteral, .substitutionArgument: return nil
+            case .substitution(let name, let index):
+                guard name.allSatisfy(\.isASCII) else { throw StringsFile.ParseError(description: "\(key): the variable name \(name) is not supported") }
+                explicit = index
+            case .argument(let index, _):
+                // `%#@` that is not a variable reference: a name a catalog cannot hold.
+                guard !token.text.hasSuffix("#@") else { throw StringsFile.ParseError(description: "\(key) has a %#@variable@ whose name is not supported") }
+                next += sequentialWidths(token)
+                explicit = token.isPositional ? index : nil
+            }
+            defer { if explicit == nil { next += 1 } }
+            return (token, explicit ?? next)
+        }
+    }
+
+    /// `*` widths and precisions that take the next argument (`%*d`, not `%1$*2$d`).
+    private static func sequentialWidths(_ token: FormatToken) -> Int {
+        token.text.matches(of: /\*(?![0-9]+\$)/).count
+    }
+
+    /// Whether plural variations directly on the localization count the rule's argument: Xcode
+    /// infers it from the numbers in the texts, which must share one conversion and include it.
+    /// Otherwise the rule becomes a substitution, which names its argument.
+    private static func countsOwnNumber(_ plural: PluralRule, argNum: Int, key: String) throws -> Bool {
+        var indices: Set<Int> = []
+        var conversions: Set<String> = []
+        for (_, text) in plural.cases {
+            for (token, index) in try numbered(text, from: argNum, key: key) {
+                guard case .argument(_, let type) = token.kind, [.integer, .unsigned, .double].contains(type) else { continue }
+                indices.insert(index)
+                conversions.insert(FormatSpecifier.stripPosition(token.text))
+            }
+        }
+        return conversions.count == 1 && (indices == [argNum] || (argNum == 1 && indices.contains(1)))
+    }
+
+    /// Writes a legacy text (numbered from `base`) for a catalog: variables without a position
+    /// (their `argNum` holds it), the counted number as `%arg` inside a substitution, and
+    /// explicit positions when counting the remaining tokens up from `catalogBase` would read
+    /// other arguments.
+    private static func catalogText(_ text: String, from base: Int, catalogBase: Int, counted: String? = nil, key: String) throws -> String {
+        var replacements: [(range: Range<String.Index>, text: String)] = []
+        var arguments: [(token: FormatToken, index: Int)] = []
+        for (token, index) in try numbered(text, from: base, key: key) {
+            if case .substitution(let name, _) = token.kind {
+                replacements.append((token.range, "%#@\(name)@"))
+            } else if index == base, let counted, FormatSpecifier.stripPosition(token.text) == counted {
+                replacements.append((token.range, "%arg"))
+            } else {
+                arguments.append((token, index))
+            }
+        }
+        var next = catalogBase
+        var shifted = false
+        for (token, index) in arguments {
+            next += sequentialWidths(token)
+            guard !token.isPositional else { continue }
+            if next != index { shifted = true }
+            next += 1
+        }
+        if shifted {
+            for (token, index) in arguments {
+                guard token.widthArguments.isEmpty else {
+                    throw StringsFile.ParseError(description: "\(key): \(token.text) next to a plural variable is not supported; migrate it in Xcode")
+                }
+                replacements.append((token.range, FormatSpecifier.withPosition(token.text, index: index)))
+            }
+        }
+        var result = text
+        for replacement in replacements.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
+            result.replaceSubrange(replacement.range, with: replacement.text)
+        }
+        return result
     }
 }
