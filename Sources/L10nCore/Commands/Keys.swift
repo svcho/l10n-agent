@@ -309,7 +309,7 @@ public enum KeysCommand {
             override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
                 let line = converter.location(for: node.positionAfterSkippingLeadingTrivia).line
                 let isInterpolated = node.segments.contains { $0.is(ExpressionSegmentSyntax.self) }
-                if let prefix = SwiftScanner.builtPrefix(of: node), SwiftScanner.mayBuild(key, prefix: prefix) {
+                if SwiftScanner.builtText(of: node)?.mayBe(key) == true {
                     lines.append(line)
                 } else if isInterpolated {
                     if SwiftScanner.keyShape(of: node) == SwiftScanner.keyShape(key) { lines.append(line) }

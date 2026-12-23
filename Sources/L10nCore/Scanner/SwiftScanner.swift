@@ -85,13 +85,24 @@ public struct SwiftScanner {
         return ScanVisitor.mergeTextSegments(result)
     }
 
+    /// Text code builds a string from.
+    struct BuiltText {
+        var text: String
+        /// Nothing follows `text`: it is the whole string (`"home." + "tab"`).
+        var isComplete: Bool
+
+        func mayBe(_ key: String) -> Bool {
+            isComplete ? text.utf8.elementsEqual(key.utf8) : SwiftScanner.mayBuild(key, prefix: text)
+        }
+    }
+
     /// Decoded text a literal starts a built string with: up to the first interpolation
     /// (`"settings.\(name)"` → `settings.`), across literals joined with `+` (`"menu." + name`).
-    /// `nil` for a complete literal or without leading text. Errors inside the interpolation
+    /// `nil` for a literal on its own or without leading text. Errors inside the interpolation
     /// (a file saved mid-edit) do not hide it. Expects a tree with unfolded operators.
-    static func builtPrefix(of literal: StringLiteralExprSyntax) -> String? {
-        var prefix = ""
-        guard appendLeadingText(of: ExprSyntax(literal), to: &prefix) else { return prefix.isEmpty ? nil : prefix }
+    static func builtText(of literal: StringLiteralExprSyntax) -> BuiltText? {
+        var built = BuiltText(text: "", isComplete: false)
+        guard appendLeadingText(of: ExprSyntax(literal), to: &built.text) else { return built.text.isEmpty ? nil : built }
         var isBuilt = false
         var node = ExprSyntax(literal)
         while true {
@@ -99,6 +110,8 @@ public struct SwiftScanner {
                 node = wrapper
                 continue
             }
+            // `("a." + "b").appending(name)` goes on.
+            built.isComplete = node.parent?.is(MemberAccessExprSyntax.self) != true
             guard let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node) else { break }
             var rest = operands[operands.index(after: index)...]
             // `"Ca" as String` is still the literal.
@@ -109,10 +122,13 @@ public struct SwiftScanner {
             }
             guard rest.first?.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" else { break }
             isBuilt = true
-            guard let operand = rest.dropFirst().first, appendLeadingText(of: operand, to: &prefix) else { break }
+            guard let operand = rest.dropFirst().first, appendLeadingText(of: operand, to: &built.text) else {
+                built.isComplete = false
+                break
+            }
             node = operand
         }
-        return isBuilt && !prefix.isEmpty && !followsOperand(ExprSyntax(literal)) ? prefix : nil
+        return isBuilt && !built.text.isEmpty && !followsOperand(ExprSyntax(literal)) ? built : nil
     }
 
     /// Whether other text comes first: `"home."` in `"other." + "home." + name`.
@@ -195,23 +211,26 @@ public struct SwiftScanner {
                 override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
                     if !Self.isTextOrComment(node), let shape = SwiftScanner.keyShape(of: node) {
                         uses.shapes.insert(shape)
-                        if let prefix = SwiftScanner.builtPrefix(of: node) { uses.prefixes.insert(ByteKey(prefix)) }
+                        if let built = SwiftScanner.builtText(of: node) {
+                            if built.isComplete { uses.shapes.insert(SwiftScanner.keyShape(built.text)) } else { uses.prefixes.insert(ByteKey(built.text)) }
+                        }
                     }
                     return .visitChildren
                 }
                 /// `defaultValue:` and `comment:` after the literal key of `String(localized:)`,
-                /// `LocalizedStringResource(_:)`, `NSLocalizedString(_:)` and `Text(_:)`.
+                /// `LocalizedStringResource(_:)` and `NSLocalizedString(_:)`. Not of `Text(_:)`, which
+                /// may be a type of the project.
                 static func isTextOrComment(_ node: StringLiteralExprSyntax) -> Bool {
                     guard let argument = node.parent?.as(LabeledExprSyntax.self), ["defaultValue", "comment"].contains(argument.label?.text ?? ""),
                         let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first, first.id != argument.id,
                         first.expression.is(StringLiteralExprSyntax.self)
                     else { return false }
                     var callee = call.calledExpression.tokens(viewMode: .sourceAccurate).map(\.text).joined()
-                    for module in ["Swift.", "Foundation.", "SwiftUI."] where callee.hasPrefix(module) { callee.removeFirst(module.count) }
+                    for module in ["Swift.", "Foundation."] where callee.hasPrefix(module) { callee.removeFirst(module.count) }
                     if callee.hasSuffix(".init") { callee.removeLast(5) }
                     switch callee {
                     case "String": return first.label?.text == "localized"
-                    case "LocalizedStringResource", "NSLocalizedString", "Text": return first.label == nil
+                    case "LocalizedStringResource", "NSLocalizedString": return first.label == nil
                     default: return false
                     }
                 }
@@ -262,7 +281,8 @@ public struct SwiftScanner {
         if !includeSkipped, Self.isSkipped(path: path, source: source) { return [] }
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
-        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped)
+        let shadowing = index.topLevelTypes.union(ProjectIndex.declaredTypes(in: Syntax(tree)).all)
+        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, shadowingTypes: shadowing, includeSkipped: includeSkipped)
         visitor.walk(tree)
         return visitor.sites.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
     }
@@ -273,17 +293,20 @@ private final class ScanVisitor: SyntaxVisitor {
     let converter: SourceLocationConverter
     let userFacing: UserFacingAPIs
     let index: ProjectIndex
+    /// Types of the project an unqualified name in this file may mean.
+    let shadowingTypes: Set<String>
     let includeSkipped: Bool
     var sites: [StringSite] = []
     private var reportedConcatenations: Set<Int> = []
     /// How many `\(…)` segments enclose the current node.
     private var interpolationDepth = 0
 
-    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool) {
+    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, shadowingTypes: Set<String>, includeSkipped: Bool) {
         self.path = path
         self.converter = converter
         self.userFacing = userFacing
         self.index = index
+        self.shadowingTypes = shadowingTypes
         self.includeSkipped = includeSkipped
         super.init(viewMode: .sourceAccurate)
     }
@@ -348,13 +371,13 @@ private final class ScanVisitor: SyntaxVisitor {
             }
             if let ternary = parent.as(TernaryExprSyntax.self), ternary.condition.id != expression.id {
                 let other = ternary.thenExpression.id == expression.id ? ternary.elseExpression : ternary.thenExpression
-                if !Self.isLiteralChoice(other) { hasOtherValue = true }
+                if !Self.isLiteralChoice(other), !isLocalizedValue(other) { hasOtherValue = true }
                 expression = ExprSyntax(ternary)
                 continue
             }
             if let infix = parent.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self) {
                 if op.operator.text == "??", infix.rightOperand.id == expression.id {
-                    hasOtherValue = true
+                    if !isLocalizedValue(infix.leftOperand) { hasOtherValue = true }
                     expression = ExprSyntax(infix)
                     continue
                 }
@@ -391,7 +414,7 @@ private final class ScanVisitor: SyntaxVisitor {
                         node: Syntax(literal), replaceNode: Syntax(literal), kind: .nonText, context: context.replacement,
                         api: context.api, role: context.role, segments: segments,
                         key: Self.xcodeKey(for: segments, typeHints: typeHints), table: context.table,
-                        hasDefaultValue: context.hasDefaultValue, unfixableReason: nil, codeComment: nil, typeHints: typeHints,
+                        hasDefaultValue: context.hasDefaultValue, unfixableReason: nil, codeComment: context.codeComment, typeHints: typeHints,
                         literalContentRange: SwiftScanner.contentRange(of: literal)
                     ))
             }
@@ -453,6 +476,12 @@ private final class ScanVisitor: SyntaxVisitor {
                 typeHints: typeHints,
                 literalContentRange: SwiftScanner.contentRange(of: literal)
             ))
+    }
+
+    /// Whether the file declares `expression` as a localized type.
+    private func isLocalizedValue(_ expression: ExprSyntax) -> Bool {
+        let type = declaredType(of: expression)?.trimmingCharacters(in: CharacterSet(charactersIn: "?!"))
+        return ["LocalizedStringKey", "LocalizedStringResource"].contains(type)
     }
 
     /// Whether `expression` is a string literal, or parentheses and ternaries of only those.
@@ -772,7 +801,9 @@ private final class ScanVisitor: SyntaxVisitor {
         if APITables.ignoredCallees.contains(callee) { return nil }
 
         // Localization APIs. `PDF.Text("…")` is a type of its own, whatever its name.
-        let isForeign = isForeignType(call.calledExpression)
+        // Inside `\(…)`, neither is a `Text` the project declares itself.
+        let isShadowed = interpolationDepth > 0 && shadowingTypes.contains(callee) && !isQualified(call.calledExpression)
+        let isForeign = isShadowed || isForeignType(call.calledExpression)
         switch callee {
         case _ where isForeign:
             break
@@ -804,7 +835,8 @@ private final class ScanVisitor: SyntaxVisitor {
             // `Text(name, format: style)` shows formatted data; only these arguments go with a key.
             guard label == "_", isFirst, arguments.dropFirst().allSatisfy({ ["table", "tableName", "bundle", "comment"].contains($0.label?.text ?? "") }) else { return nil }
             return Classification(
-                kind: .localizedText, replacement: .swiftUIText, api: "Text", role: roleForTextCall(call), table: table, replaceWholeCall: call, takesPlainString: true)
+                kind: .localizedText, replacement: .swiftUIText, api: "Text", role: roleForTextCall(call), table: table, replaceWholeCall: call,
+                takesPlainString: arguments.count == 1)
         default:
             break
         }
@@ -842,6 +874,13 @@ private final class ScanVisitor: SyntaxVisitor {
             return classification
         }
         return nil
+    }
+
+    /// `SwiftUI.Text`, `SwiftUI.Text.init`; not `Text` or `Text.init`.
+    private func isQualified(_ callee: ExprSyntax) -> Bool {
+        if let generic = callee.as(GenericSpecializationExprSyntax.self) { return isQualified(generic.expression) }
+        guard let member = callee.as(MemberAccessExprSyntax.self), let base = member.base else { return false }
+        return member.declName.baseName.text == "init" ? isQualified(base) : true
     }
 
     /// Whether a type is qualified with something other than a system module (`PDF.Text`).

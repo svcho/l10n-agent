@@ -100,7 +100,7 @@ Literals without letters that Xcode still extracts as keys (`Text("\(count)")` â
 
 A literal that is already a key of the file's catalog is never rewritten into a `defaultValue`. Passed to a function the project declares with a `LocalizedStringKey` or `LocalizedStringResource` parameter, it is a lookup like `Text("settings.title")` (checked by L10N004). At a known UI API such as `label.text =` it is reported as a raw key.
 
-Lookups inside an interpolation (`"\(String(localized: "home.title")): \(name)"`) are checked and fixed like any other. If the outer string needs a fix too, the inner one is applied first; run `fix` again for the outer one.
+Lookups inside an interpolation (`"\(String(localized: "home.title")): \(name)"`) are checked and fixed like any other, except that a lookup with interpolations of its own (`"\(String(localized: "Total \(count)"))"`) is only reported: rewrite it by hand. If the outer string needs a fix too, the inner one is applied first; run `fix` again for the outer one.
 
 Saved plans are treated as untrusted input. `apply` re-scans every file and takes code and interpolations from the source. Only `key`, `comment`, `placeholders[].specifier` and `status` come from the plan. Each key goes into the catalog computed for its file, and the code style must match the project's current setting. `fix --plan plan.json` without `--apply` shows exactly what apply would write from the edited plan, including notes such as "%u is keyCode." updated to the edited specifier.
 

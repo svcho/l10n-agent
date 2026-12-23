@@ -24,6 +24,8 @@ public struct ProjectIndex: Sendable, Equatable {
     var prefixKeys: Set<ByteKey> = []
     /// Every identifier used in an expression (decl references and member names).
     public var identifiers: Set<String> = []
+    /// Types declared outside any other type.
+    var topLevelTypes: Set<String> = []
     /// The same literal, prefix and identifier sets per file (standardized path), so key
     /// usage can be checked for the files of one target.
     public var files: [String: References] = [:]
@@ -78,7 +80,9 @@ public struct ProjectIndex: Sendable, Equatable {
 
     private mutating func add(source: String, path: String, references: inout [String: (total: Int, logging: Int)], parameters: inout [String: [String: String]]) {
         let visitor = IndexVisitor()
-        visitor.walk(Parser.parse(source: source))
+        let tree = Parser.parse(source: source)
+        visitor.walk(tree)
+        topLevelTypes.formUnion(Self.declaredTypes(in: Syntax(tree)).topLevel)
         for (name, labels) in visitor.parameters {
             for (label, type) in labels { Self.mergeParameter(type, name: name, label: label, into: &parameters) }
         }
@@ -90,6 +94,27 @@ public struct ProjectIndex: Sendable, Equatable {
             let existing = references[name] ?? (0, 0)
             references[name] = (existing.total + counts.total, existing.logging + counts.logging)
         }
+    }
+
+    /// Names of the types a file declares.
+    static func declaredTypes(in tree: Syntax) -> (all: Set<String>, topLevel: Set<String>) {
+        final class Visitor: SyntaxVisitor {
+            var all: Set<String> = []
+            var topLevel: Set<String> = []
+            func add(_ name: TokenSyntax, _ node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
+                all.insert(name.text)
+                if IndexVisitor.enclosingTypeName(of: Syntax(node)) == nil { topLevel.insert(name.text) }
+                return .visitChildren
+            }
+            override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
+            override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
+            override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
+            override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
+            override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
+        }
+        let visitor = Visitor(viewMode: .sourceAccurate)
+        visitor.walk(tree)
+        return (visitor.all, visitor.topLevel)
     }
 
     /// Implicit member references (`.macSettingsHotkeyTitle`, `.Settings.title`) by enclosing
@@ -206,7 +231,9 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        if let prefix = SwiftScanner.builtPrefix(of: node) { prefixKeys.insert(ByteKey(prefix)) }
+        if let built = SwiftScanner.builtText(of: node) {
+            if built.isComplete { literals.insert(ByteKey(built.text)) } else { prefixKeys.insert(ByteKey(built.text)) }
+        }
         if let value = node.representedLiteralValue { literals.insert(ByteKey(value)) }
         return .visitChildren
     }

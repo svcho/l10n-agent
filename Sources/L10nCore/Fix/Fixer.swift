@@ -312,14 +312,18 @@ public struct Fixer {
     }
 
     public static func replacement(for item: FixItem, usesSymbols: Bool, table: String, moduleBundle: Bool = false) -> String {
+        // `SwiftUI.Text(…)` stays qualified: the file may have a `Text` of its own.
+        func qualified(_ name: String) -> String {
+            ["Swift.", "Foundation.", "SwiftUI."].first { item.original.hasPrefix($0 + name) }.map { $0 + name } ?? name
+        }
         if usesSymbols {
             guard let reference = SymbolNaming.reference(for: item.key, table: table, arguments: item.placeholders.map(\.expression)) else { return item.original }
             switch item.context {
-            case .swiftUIText: return "Text(\(reference))"
-            case .resourceCall: return "LocalizedStringResource\(reference)"
+            case .swiftUIText: return "\(qualified("Text"))(\(reference))"
+            case .resourceCall: return "\(qualified("LocalizedStringResource"))\(reference)"
             // The declaration's type gives the implicit member its context.
             case .resourceValue: return reference
-            case .swiftUIKey, .string, .stringLocalizedCall, .nsLocalizedCall: return "String(localized: \(reference))"
+            case .swiftUIKey, .string, .stringLocalizedCall, .nsLocalizedCall: return "\(qualified("String"))(localized: \(reference))"
             }
         }
         let literal = swiftLiteral(item.segments)
@@ -331,11 +335,11 @@ public struct Fixer {
         let keyLiteral = swiftLiteral([.text(item.key)])
         switch item.context {
         case .resourceCall, .resourceValue:
-            return "LocalizedStringResource(\(keyLiteral), defaultValue: \(literal)\(tableArgument)\(commentArgument))"
+            return "\(qualified("LocalizedStringResource"))(\(keyLiteral), defaultValue: \(literal)\(tableArgument)\(commentArgument))"
         case .swiftUIText:
-            return "Text(String(localized: \(keyLiteral), defaultValue: \(literal)\(tableArgument)\(commentArgument)))"
+            return "\(qualified("Text"))(String(localized: \(keyLiteral), defaultValue: \(literal)\(tableArgument)\(commentArgument)))"
         case .swiftUIKey, .string, .stringLocalizedCall, .nsLocalizedCall:
-            return "String(localized: \(keyLiteral), defaultValue: \(literal)\(tableArgument)\(commentArgument))"
+            return "\(qualified("String"))(localized: \(keyLiteral), defaultValue: \(literal)\(tableArgument)\(commentArgument))"
         }
     }
 

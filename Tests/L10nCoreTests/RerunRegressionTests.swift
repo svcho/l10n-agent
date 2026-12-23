@@ -94,7 +94,8 @@ struct RerunRegressionTests {
         "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
         "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = \"\\(load(\"Ca\" + (\"ncel\")))\"\n",
         "let a = \"\\(NSLocalizedString(try \"Ca\" + \"n\" + suffix(), comment: \"\"))\"\n", "let a = load(await (\"Ca\" + try \"n\") + suffix())\n",
-        "let a = Text(1, comment: \"Cancel\")\n", "let a = \"\\(load((\"Ca\" as String) + (\"nc\" as String) + \"el\"))\"\n",
+        "let a = Text(1, comment: \"Cancel\")\n", "let a = Text(\"common.one\", comment: \"Cancel\")\n", "let a = load(\"Can\" + \"cel\")\n",
+        "let a = \"\\(load((\"Ca\" as String) + (\"nc\" as String) + \"el\"))\"\n",
         "let a = load(\"Can\\(suffix)\")\n",
         "let a = load(\"Can\\(suffix + )\")\n",
     ])
@@ -159,7 +160,7 @@ struct RerunRegressionTests {
                 "cafe\u{301}.menu": TestSupport.manual("Menu"),
             ]),
             "App/V.swift":
-                #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )"), load("other." + "late." + name)]"#,
+                #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )"), load("other." + "late." + name), load("ver" + "sion")]"#,
         ])
         let project = try Project.discover(root: root)
         #expect(try lint(root, rules: ["L10N106"]).compactMap(\.key).sorted() == ["late.title", "version.title"])
@@ -196,7 +197,7 @@ struct RerunRegressionTests {
 
     @Test func fixKeepsTextKeysUsedInsideInterpolationsLive() throws {
         // The text of a finished lookup is not a use, however the call is spelled.
-        let done = "let done = Swift.String(localized: \"common.done\", defaultValue: \"Cancel\")\nlet label = Text(\"common.done\", comment: \"Cancel\")\n"
+        let done = "let done = Swift.String(localized: \"common.done\", defaultValue: \"Cancel\")\n"
         let nested = #"let line = "\(String(localized: "Cancel")) (\(name))""#
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\n",
@@ -223,6 +224,11 @@ struct RerunRegressionTests {
 
     @Test(arguments: [("symbols", 0), ("literal", 1)])
     func symbolFixesSkipFormattedInterpolations(style: String, applied: Int) throws {
+        #expect(
+            Fixer.replacement(
+                for: try Fixer(project: Project.discover(root: TestSupport.literalApp(file: "App/A.swift", source: #"let a = "\(SwiftUI.Text("Welcome home"))""#))).plan().items[0],
+                usesSymbols: style == "symbols", table: "Localizable"
+            ).hasPrefix("SwiftUI.Text("))
         let source = #"let a = String(localized: "Total \(sum, format: .number)")"# + "\n"
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: \(style)\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/A.swift": source,

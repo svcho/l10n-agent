@@ -132,6 +132,10 @@ struct ScannerTests {
         // Other types may share a name with a known API.
         #expect(scan(#"let a = ["\(PDF.Text("PDF heading"))", PDF.Text.init("Heading"), Kit.Button("Save")]"#).isEmpty)
         #expect(scan(#"let a = ["\(SwiftUI.Text("Heading"))", Swift.String.init(localized: "Save all")]"#).count == 2)
+        for (type, count) in [("struct Text { init(_ title: StaticString) {} }", 1), ("enum PDF { struct Text {} }", 1), ("struct Other {}", 2)] {
+            let source = type + "\n" + #"let a = "\(Text("Welcome back")) \(SwiftUI.Text("Welcome home"))""#
+            #expect(scan(source).count == count, "\(type)")
+        }
         for text in [#"Text("Total \(sum, format: .number)")"#, #"Text("Total \(sum, specifier: "%.2f")")"#] {
             #expect(scan("let a = \(text)").map(\.fixable) == [true], "\(text)")
         }
@@ -140,6 +144,9 @@ struct ScannerTests {
         // The other value decides the type, so these may be plain Strings; two literals are lookups.
         #expect(scan(#"let a = "\(Text(name ?? "home.sub")) \(Text(flag ? name : ("Some guest")))""#).isEmpty)
         #expect(scan(#"let a = "\(NSLocalizedString(key ?? "home.sub", comment: "")) \(String(localized: flag ? key : "home.on"))""#).map(\.key) == ["home.sub", "home.on"])
+        #expect(
+            scan(#"func f(key: LocalizedStringKey?) { let a = "\(Text(key ?? "home.sub")) \(Text(other ?? "home.on", tableName: "T"))" }"#).map(\.key) == ["home.sub", "home.on"])
+        #expect(scan(#"let a = "\(NSLocalizedString("123", comment: "Room"))""#).map(\.codeComment) == ["Room"])
         #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])
     }
 
