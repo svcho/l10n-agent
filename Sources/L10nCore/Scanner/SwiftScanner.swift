@@ -273,8 +273,16 @@ private final class ScanVisitor: SyntaxVisitor {
     }
 
     /// Whether syntax and declared types show that `expression` is a SwiftUI `Text` or `Image`.
+    /// Best effort: other values stay guessed placeholders, whose fixes need review.
     private func isView(_ expression: ExprSyntax) -> Bool {
-        let views: Set<String> = ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"]
+        func namesView(_ name: String) -> Bool {
+            ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"].contains(name.filter { !$0.isWhitespace && $0 != "?" && $0 != "!" })
+        }
+        let wrapped =
+            expression.as(ForceUnwrapExprSyntax.self)?.expression ?? expression.as(OptionalChainingExprSyntax.self)?.expression
+            ?? expression.as(TryExprSyntax.self)?.expression ?? expression.as(AwaitExprSyntax.self)?.expression
+        if let wrapped { return isView(wrapped) }
+        if let cast = expression.as(AsExprSyntax.self) { return namesView(cast.type.trimmedDescription) }
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isView(inner) }
         if let ternary = expression.as(TernaryExprSyntax.self) { return isView(ternary.thenExpression) || isView(ternary.elseExpression) }
         if let infix = expression.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self), ["+", "??"].contains(op.operator.text) {
@@ -282,12 +290,12 @@ private final class ScanVisitor: SyntaxVisitor {
         }
         if let call = expression.as(FunctionCallExprSyntax.self) {
             let callee = call.calledExpression
-            if views.contains(callee.trimmedDescription) { return true }
+            if namesView(callee.trimmedDescription) { return true }
             // `Text.init(…)`, or a modifier on a view (`Text(…).bold()`, `badge.bold()`).
             guard let member = callee.as(MemberAccessExprSyntax.self), let base = member.base else { return false }
-            return member.declName.baseName.text == "init" ? views.contains(base.trimmedDescription) : isView(base)
+            return member.declName.baseName.text == "init" ? namesView(base.trimmedDescription) : isView(base)
         }
-        return declaredType(of: expression).map(views.contains) ?? false
+        return declaredType(of: expression).map(namesView) ?? false
     }
 
     private func reportConcatenation(root: ExprSyntax, context: Classification) {

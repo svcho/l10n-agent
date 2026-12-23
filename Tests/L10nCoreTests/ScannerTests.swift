@@ -112,11 +112,11 @@ struct ScannerTests {
         #expect(sites[3].fixable)
         for view in [
             "Image(systemName: icon)", "SwiftUI.Image.init(systemName: icon)", "(Text(name).bold())", "flag ? Text(name) : Text(other)", "badge", "(badge)", "badge.bold()",
-            "Text(name).bold() + Text(name).italic()",
+            "Text(name).bold() + Text(name).italic()", "SwiftUI . Text(name).bold()", "icon!", "icon?.resizable()", "icon ?? other", "value as! Image",
         ] {
-            #expect(scan("func f(badge: Text) { let a = Text(\"\\(\(view)) Favorites\") }").map(\.fixable) == [false], "\(view)")
+            #expect(scan("func f(badge: Text, icon: Image?) { let a = Text(\"\\(\(view)) Favorites\") }").map(\.fixable) == [false], "\(view)")
         }
-        for value in ["item.name", "Assets.Image.count", "Assets.Text(name)", "first + last"] {
+        for value in ["item.name", "Assets.Image.count", "Assets.Text(name)", "first + last", "value as! String", "name!"] {
             #expect(scan("let a = Text(\"\\(\(value)) Favorites\")").map(\.fixable) == [true], "\(value)")
         }
     }
