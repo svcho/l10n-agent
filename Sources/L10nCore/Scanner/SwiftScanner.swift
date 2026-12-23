@@ -86,10 +86,19 @@ public struct SwiftScanner {
     }
 
     /// Decoded text before the first interpolation (`"settings.\(name)"` → `settings.`);
-    /// `nil` without interpolation or without leading text.
+    /// `nil` without interpolation or without leading text. Errors inside the interpolation
+    /// (a file saved mid-edit) do not hide it.
     static func builtPrefix(of literal: StringLiteralExprSyntax) -> String? {
-        guard let segments = segments(of: literal), segments.count > 1, case .text(let prefix)? = segments.first else { return nil }
-        return prefix
+        var prefix = ""
+        for segment in literal.segments {
+            guard case .stringSegment(let text) = segment else { return prefix.isEmpty ? nil : prefix }
+            if let kind = literal.stringLiteralKind, !text.hasError {
+                text.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &prefix)
+            } else {
+                prefix += text.content.text
+            }
+        }
+        return nil
     }
 
     /// Whether a literal with this static prefix may build `key` at runtime. Shorter prefixes
@@ -102,6 +111,8 @@ public struct SwiftScanner {
     struct LiteralUses {
         private var shapes: Set<ByteKey> = []
         private var prefixes: Set<ByteKey> = []
+        /// A file with syntax errors may hide a use, so every key counts as used.
+        private var isIncomplete = false
 
         /// Adds every literal except the text and comment arguments of localization calls.
         mutating func add(source: String) {
@@ -120,21 +131,26 @@ public struct SwiftScanner {
                     guard let argument = node.parent?.as(LabeledExprSyntax.self), ["defaultValue", "comment"].contains(argument.label?.text ?? ""),
                         let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first
                     else { return false }
-                    switch call.calledExpression.trimmedDescription {
+                    var callee = call.calledExpression.tokens(viewMode: .sourceAccurate).map(\.text).joined()
+                    for module in ["Swift.", "Foundation."] where callee.hasPrefix(module) { callee.removeFirst(module.count) }
+                    if callee.hasSuffix(".init") { callee.removeLast(5) }
+                    switch callee {
                     case "String": return first.label?.text == "localized"
                     case "LocalizedStringResource", "NSLocalizedString": return first.label == nil
                     default: return false
                     }
                 }
             }
+            let tree = Parser.parse(source: source)
+            if tree.hasError { isIncomplete = true }
             let visitor = Visitor(viewMode: .sourceAccurate)
-            visitor.walk(Parser.parse(source: source))
+            visitor.walk(tree)
             shapes.formUnion(visitor.uses.shapes)
             prefixes.formUnion(visitor.uses.prefixes)
         }
 
         func mayUse(_ key: String) -> Bool {
-            shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
+            isIncomplete || shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
         }
     }
 

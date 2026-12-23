@@ -448,7 +448,7 @@ public struct Linter {
         if references.literals.contains(ByteKey(key)) { return true }
         if let symbol = SymbolNaming.bareName(for: key), references.identifiers.contains(symbol) { return true }
         if project.config.keys.dynamicPrefixes.contains(where: { key.hasBytePrefix($0) }) { return true }
-        return references.literalPrefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
+        return references.prefixKeys.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
     }
 
     /// References from the Swift files that resolve this catalog for its table (its own
@@ -460,7 +460,7 @@ public struct Linter {
         for file in referenceFiles(for: catalog) {
             guard let refs = index.files[file.standardizedFileURL.path] else { continue }
             result.literals.formUnion(refs.literals)
-            result.literalPrefixes.formUnion(refs.literalPrefixes)
+            result.prefixKeys.formUnion(refs.prefixKeys)
             result.identifiers.formUnion(refs.identifiers)
         }
         return result

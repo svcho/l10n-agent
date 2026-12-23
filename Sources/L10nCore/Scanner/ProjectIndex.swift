@@ -16,7 +16,12 @@ public struct ProjectIndex: Sendable, Equatable {
     /// Every complete string literal value (no interpolation), byte-exact.
     public var literals: Set<ByteKey> = []
     /// Text before the first interpolation of interpolated literals (`"settings.\(name)"` → `settings.`).
-    public var literalPrefixes: Set<ByteKey> = []
+    public var literalPrefixes: Set<String> {
+        get { Set(prefixKeys.map(\.string)) }
+        set { prefixKeys = Set(newValue.map(ByteKey.init)) }
+    }
+    /// The same prefixes, byte-exact.
+    var prefixKeys: Set<ByteKey> = []
     /// Every identifier used in an expression (decl references and member names).
     public var identifiers: Set<String> = []
     /// The same literal, prefix and identifier sets per file (standardized path), so key
@@ -25,7 +30,12 @@ public struct ProjectIndex: Sendable, Equatable {
 
     public struct References: Sendable, Equatable {
         public var literals: Set<ByteKey> = []
-        public var literalPrefixes: Set<ByteKey> = []
+        public var literalPrefixes: Set<String> {
+            get { Set(prefixKeys.map(\.string)) }
+            set { prefixKeys = Set(newValue.map(ByteKey.init)) }
+        }
+        /// The same prefixes, byte-exact.
+        var prefixKeys: Set<ByteKey> = []
         public var identifiers: Set<String> = []
     }
 
@@ -73,9 +83,9 @@ public struct ProjectIndex: Sendable, Equatable {
             for (label, type) in labels { Self.mergeParameter(type, name: name, label: label, into: &parameters) }
         }
         literals.formUnion(visitor.literals)
-        literalPrefixes.formUnion(visitor.literalPrefixes)
+        prefixKeys.formUnion(visitor.prefixKeys)
         identifiers.formUnion(visitor.identifiers)
-        files[path] = References(literals: visitor.literals, literalPrefixes: visitor.literalPrefixes, identifiers: visitor.identifiers)
+        files[path] = References(literals: visitor.literals, prefixKeys: visitor.prefixKeys, identifiers: visitor.identifiers)
         for (name, counts) in visitor.references {
             let existing = references[name] ?? (0, 0)
             references[name] = (existing.total + counts.total, existing.logging + counts.logging)
@@ -150,7 +160,7 @@ private final class IndexVisitor: SyntaxVisitor {
     /// Function or type name → label → `LocalizedStringKey`, `LocalizedStringResource`, `plain` or `conflict`.
     var parameters: [String: [String: String]] = [:]
     var literals: Set<ByteKey> = []
-    var literalPrefixes: Set<ByteKey> = []
+    var prefixKeys: Set<ByteKey> = []
     var identifiers: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
@@ -196,7 +206,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        if let prefix = SwiftScanner.builtPrefix(of: node) { literalPrefixes.insert(ByteKey(prefix)) }
+        if let prefix = SwiftScanner.builtPrefix(of: node) { prefixKeys.insert(ByteKey(prefix)) }
         if let value = node.representedLiteralValue { literals.insert(ByteKey(value)) }
         return .visitChildren
     }
