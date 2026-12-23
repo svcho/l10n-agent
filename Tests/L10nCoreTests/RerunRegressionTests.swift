@@ -120,6 +120,29 @@ struct RerunRegressionTests {
         #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).entry("Cancel")?.isStale == false)
     }
 
+    @Test func renameCountsLetterlessAndGuessedLookups() throws {
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([
+                "123": TestSupport.manual("123"), "%lld": TestSupport.entry(["en": TestSupport.unit("%lld")], manual: false),
+                "%lld of": TestSupport.manual("%lld of"),
+            ]),
+            "App/V.swift": #"""
+            let a = "\(String(localized: "123"))"
+            let b = Text("Version \(Text("\(item.size)"))")
+            let c = "\(item.size) of" as LocalizedStringResource
+            """#,
+        ])
+        func rename(_ key: String, _ new: String, updateCode: Bool) throws -> String? {
+            try KeysCommand.rename(project: try Project.discover(root: root), from: key, to: new, updateCode: updateCode).rejected[key]
+        }
+        #expect(try rename("123", "code.digits", updateCode: false)?.contains("--update-code") == true)
+        #expect(try rename("123", "code.digits", updateCode: true) == nil)
+        #expect(try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8).contains(#"String(localized: "code.digits")"#))
+        #expect(try rename("%lld", "code.size", updateCode: false)?.contains("--update-code") == true)
+        #expect(try rename("%lld", "code.size", updateCode: true)?.contains("by hand") == true)
+        #expect(try rename("%lld of", "code.sizeOf", updateCode: true)?.contains("plain or built string") == true)
+    }
+
     @Test func keysBuiltFromShortOrEscapedPrefixesAreUsed() throws {
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
@@ -164,7 +187,7 @@ struct RerunRegressionTests {
 
     @Test func fixKeepsTextKeysUsedInsideInterpolationsLive() throws {
         // The text of a finished lookup is not a use, however the call is spelled.
-        let done = "let done = Swift.String(localized: \"common.done\", defaultValue: \"Cancel\")\n"
+        let done = "let done = Swift.String(localized: \"common.done\", defaultValue: \"Cancel\")\nlet label = Text(\"common.done\", comment: \"Cancel\")\n"
         let nested = #"let line = "\(String(localized: "Cancel")) (\(name))""#
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\n",

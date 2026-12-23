@@ -119,24 +119,24 @@ public struct SwiftScanner {
             final class Visitor: SyntaxVisitor {
                 var uses = LiteralUses()
                 override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-                    if !Self.isTextOrComment(node), let segments = SwiftScanner.segments(of: node) {
-                        uses.shapes.insert(SwiftScanner.keyShape(ScanVisitor.xcodeKey(for: segments)))
+                    if !Self.isTextOrComment(node), let shape = SwiftScanner.keyShape(of: node) {
+                        uses.shapes.insert(shape)
                         if let prefix = SwiftScanner.builtPrefix(of: node) { uses.prefixes.insert(ByteKey(prefix)) }
                     }
                     return .visitChildren
                 }
                 /// `defaultValue:` and `comment:` after the key of `String(localized:)`,
-                /// `LocalizedStringResource(_:)` and `NSLocalizedString(_:)`.
+                /// `LocalizedStringResource(_:)`, `NSLocalizedString(_:)` and `Text(_:)`.
                 static func isTextOrComment(_ node: StringLiteralExprSyntax) -> Bool {
                     guard let argument = node.parent?.as(LabeledExprSyntax.self), ["defaultValue", "comment"].contains(argument.label?.text ?? ""),
                         let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first
                     else { return false }
                     var callee = call.calledExpression.tokens(viewMode: .sourceAccurate).map(\.text).joined()
-                    for module in ["Swift.", "Foundation."] where callee.hasPrefix(module) { callee.removeFirst(module.count) }
+                    for module in ["Swift.", "Foundation.", "SwiftUI."] where callee.hasPrefix(module) { callee.removeFirst(module.count) }
                     if callee.hasSuffix(".init") { callee.removeLast(5) }
                     switch callee {
                     case "String": return first.label?.text == "localized"
-                    case "LocalizedStringResource", "NSLocalizedString": return first.label == nil
+                    case "LocalizedStringResource", "NSLocalizedString", "Text": return first.label == nil
                     default: return false
                     }
                 }
@@ -152,6 +152,11 @@ public struct SwiftScanner {
         func mayUse(_ key: String) -> Bool {
             isIncomplete || shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
         }
+    }
+
+    /// The key Xcode would extract for a literal, as a `keyShape`; `nil` when it does not parse.
+    static func keyShape(of literal: StringLiteralExprSyntax) -> ByteKey? {
+        segments(of: literal).map { keyShape(ScanVisitor.xcodeKey(for: $0)) }
     }
 
     /// A key with its format specifiers blanked, since syntax can only guess their types.
@@ -302,7 +307,8 @@ private final class ScanVisitor: SyntaxVisitor {
                         node: Syntax(literal), replaceNode: Syntax(literal), kind: .nonText, context: context.replacement,
                         api: context.api, role: context.role, segments: segments,
                         key: Self.xcodeKey(for: segments, typeHints: typeHints), table: context.table,
-                        hasDefaultValue: context.hasDefaultValue, unfixableReason: nil, codeComment: nil, typeHints: typeHints
+                        hasDefaultValue: context.hasDefaultValue, unfixableReason: nil, codeComment: nil, typeHints: typeHints,
+                        literalContentRange: SwiftScanner.contentRange(of: literal)
                     ))
             }
             return
@@ -375,7 +381,8 @@ private final class ScanVisitor: SyntaxVisitor {
         // Token text only, so spacing and comments do not matter.
         func spelling(_ node: some SyntaxProtocol) -> String { node.tokens(viewMode: .sourceAccurate).map(\.text).joined() }
         func namesView(_ name: String) -> Bool {
-            ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"].contains(name.filter { $0 != "?" && $0 != "!" })
+            let unwrapped = name.replacingOccurrences(of: "Optional<", with: "").filter { !"?!>".contains($0) }
+            return ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"].contains(unwrapped)
         }
         let wrapped =
             expression.as(ForceUnwrapExprSyntax.self)?.expression ?? expression.as(OptionalChainingExprSyntax.self)?.expression

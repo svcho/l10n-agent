@@ -141,8 +141,8 @@ public enum KeysCommand {
                 var edits: [(range: Range<Int>, text: String)] = []
                 // Tests, previews, debug-only and generated code count too: they would break on a missing key.
                 for site in scanner.scan(source: source.text, path: relative, includeSkipped: true)
-                where (site.kind == .localizedKey || site.kind == .localizedText) && (site.table ?? "Localizable") == target.tableName
-                    && site.key.map({ $0.utf8.elementsEqual(old.utf8) }) == true
+                where [.localizedKey, .localizedText, .nonText].contains(site.kind) && (site.table ?? "Localizable") == target.tableName
+                    && site.key.map({ $0.utf8.elementsEqual(old.utf8) || site.hasInterpolation && SwiftScanner.keyShape($0) == SwiftScanner.keyShape(old) }) == true
                 {
                     found += 1
                     if let range = site.literalContentRange {
@@ -308,8 +308,9 @@ public enum KeysCommand {
             }
             override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
                 let line = converter.location(for: node.positionAfterSkippingLeadingTrivia).line
-                if let prefix = SwiftScanner.builtPrefix(of: node) {
-                    if SwiftScanner.mayBuild(key, prefix: prefix) { lines.append(line) }
+                if node.segments.contains(where: { $0.is(ExpressionSegmentSyntax.self) }) {
+                    let builds = SwiftScanner.builtPrefix(of: node).map { SwiftScanner.mayBuild(key, prefix: $0) } ?? false
+                    if builds || SwiftScanner.keyShape(of: node) == SwiftScanner.keyShape(key) { lines.append(line) }
                 } else if node.representedLiteralValue?.utf8.elementsEqual(key.utf8) == true {
                     let range = SwiftScanner.contentRange(of: node)
                     if range.map({ !lookups.contains($0) }) ?? true { lines.append(line) }
