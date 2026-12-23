@@ -75,6 +75,7 @@ struct RerunRegressionTests {
             #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
             #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#, #"let a = load("home." + name)"#, #"let a = load("ho" + "me." + "sub")"#,
             #"let a = "\(Text(name ?? "home.sub"))""#, #"let a = "\(Text("home.sub", format: style))""#, #"let a = "\(PDF.Text("home.sub"))""#,
+            #"let a = "\(registry.badge("home.sub"))""#,
             #"let a = load(("ho" as String) + "me.sub")"#,
             #"let a = load(("ho") + ("me" + ".s") + name)"#, #"let a = load(("ho" + "me") + ".sub")"#,
             "let a = load(\"\"\"\n    ho\\\n    me.sub\n    \"\"\")",
@@ -95,6 +96,8 @@ struct RerunRegressionTests {
         "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = \"\\(load(\"Ca\" + (\"ncel\")))\"\n",
         "let a = \"\\(NSLocalizedString(try \"Ca\" + \"n\" + suffix(), comment: \"\"))\"\n", "let a = load(await (\"Ca\" + try \"n\") + suffix())\n",
         "let a = Text(1, comment: \"Cancel\")\n", "let a = Text(\"common.one\", comment: \"Cancel\")\n", "let a = load(\"Can\" + \"cel\")\n",
+        "let a = NSLocalizedString(\"server.cancel\", defaultValue: \"Cancel\")\n",
+        "extension String { init(localized key: String, defaultValue: String) { self = load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
         "let a = \"\\(load((\"Ca\" as String) + (\"nc\" as String) + \"el\"))\"\n",
         "let a = load(\"Can\\(suffix)\")\n",
         "let a = load(\"Can\\(suffix + )\")\n",
@@ -213,22 +216,19 @@ struct RerunRegressionTests {
         #expect(try StringCatalog.load(url).entry("Cancel")?.isStale == false)
         #expect(try KeysCommand.remove(project: project, keys: ["Cancel"]).removed.isEmpty)
 
-        // The lookup is a finding of its own; fixing it rewrites only the inner call.
-        #expect(try lint(root, rules: ["L10N002"]).map(\.file) == ["App/B.swift"])
+        // The lookup is a finding of its own, but its code is left to the developer.
+        #expect(try lint(root, rules: ["L10N002"]).map(\.fixable) == [false])
+        #expect(try Fixer(project: project).apply(try Fixer(project: project).plan(), includeReview: true).applied.isEmpty)
+        // Once it is rewritten by hand, the next migration of the key marks it stale.
+        try #"let line = "\(String(localized: "common.cancel", defaultValue: "Cancel")) (\(name))""#.write(
+            to: root.appendingPathComponent("App/B.swift"), atomically: true, encoding: .utf8)
+        try "import SwiftUI\nlet button = Text(\"Cancel\")\n".write(to: root.appendingPathComponent("App/A.swift"), atomically: true, encoding: .utf8)
         _ = try Fixer(project: project).apply(try Fixer(project: project).plan())
-        let fixed = try String(contentsOf: root.appendingPathComponent("App/B.swift"), encoding: .utf8)
-        #expect(fixed.hasPrefix(#"let line = "\(String(localized: "common.cancel", defaultValue: "Cancel""#), "\(fixed)")
-        #expect(fixed.hasSuffix("(\\(name))\"\n"), "\(fixed)")
         #expect(try StringCatalog.load(url).entry("Cancel")?.isStale == true)
     }
 
     @Test(arguments: [("symbols", 0), ("literal", 1)])
     func symbolFixesSkipFormattedInterpolations(style: String, applied: Int) throws {
-        #expect(
-            Fixer.replacement(
-                for: try Fixer(project: Project.discover(root: TestSupport.literalApp(file: "App/A.swift", source: #"let a = "\(SwiftUI.Text("Welcome home"))""#))).plan().items[0],
-                usesSymbols: style == "symbols", table: "Localizable"
-            ).hasPrefix("SwiftUI.Text("))
         let source = #"let a = String(localized: "Total \(sum, format: .number)")"# + "\n"
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: \(style)\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/A.swift": source,
@@ -242,18 +242,14 @@ struct RerunRegressionTests {
         #expect(applied == 0 ? fixed == source : fixed.contains(#"defaultValue: "Total \(sum, format: .number)""#), "\(fixed)")
     }
 
-    @Test func aFixInsideAnInterpolationGoesBeforeTheOuterFix() throws {
+    @Test func fixingAStringKeepsTheLookupsInsideIt() throws {
         let source = #"let a = String(localized: "Tap \(String(localized: "Cancel")) to stop")"#
         let root = try TestSupport.literalApp(file: "App/A.swift", source: source)
         let project = try Project.discover(root: root)
-        func fix() throws -> ApplyResult { try Fixer(project: project).apply(try Fixer(project: project).plan(), includeReview: true) }
-        let first = try fix()
-        #expect(first.keysAdded == ["common.cancel"])
-        #expect(Array(first.skipped.values) == ["overlaps another fix"])
-        let second = try fix()
-        #expect(second.keysAdded.count == 1 && second.skipped.isEmpty)
-        #expect(try fix().applied.isEmpty)
-        #expect(try lint(root, rules: ["L10N002", "L10N004"]).isEmpty)
+        let result = try Fixer(project: project).apply(try Fixer(project: project).plan(), includeReview: true)
+        #expect(result.applied.count == 1 && result.skipped.values.allSatisfy { $0.contains("rewrite manually") })
+        let fixed = try String(contentsOf: root.appendingPathComponent("App/A.swift"), encoding: .utf8)
+        #expect(fixed.contains(#"defaultValue: "Tap \(String(localized: "Cancel")) to stop""#), "\(fixed)")
     }
 
     @Test func bulkRemovalPreservesRequestOrderAndRejectsRepeats() throws {

@@ -201,6 +201,10 @@ public struct SwiftScanner {
     struct LiteralUses {
         private var shapes: Set<ByteKey> = []
         private var prefixes: Set<ByteKey> = []
+        /// Text and comment arguments of localization calls. They are uses only when the project
+        /// has an initializer of its own that takes them (`String(localized:defaultValue:)`).
+        private var argumentShapes: Set<ByteKey> = []
+        private var hasOwnInitializer = false
         /// A file with syntax errors may hide a use, so every key counts as used.
         private var isIncomplete = false
 
@@ -209,7 +213,9 @@ public struct SwiftScanner {
             final class Visitor: SyntaxVisitor {
                 var uses = LiteralUses()
                 override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-                    if !Self.isTextOrComment(node), let shape = SwiftScanner.keyShape(of: node) {
+                    if Self.isTextOrComment(node) {
+                        if let shape = SwiftScanner.keyShape(of: node) { uses.argumentShapes.insert(shape) }
+                    } else if let shape = SwiftScanner.keyShape(of: node) {
                         uses.shapes.insert(shape)
                         if let built = SwiftScanner.builtText(of: node) {
                             if built.isComplete { uses.shapes.insert(SwiftScanner.keyShape(built.text)) } else { uses.prefixes.insert(ByteKey(built.text)) }
@@ -217,9 +223,16 @@ public struct SwiftScanner {
                     }
                     return .visitChildren
                 }
-                /// `defaultValue:` and `comment:` after the literal key of `String(localized:)`,
-                /// `LocalizedStringResource(_:)` and `NSLocalizedString(_:)`. Not of `Text(_:)`, which
-                /// may be a type of the project.
+                override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+                    if ["String", "LocalizedStringResource"].contains(ProjectIndex.enclosingTypeName(of: Syntax(node)) ?? ""),
+                        node.signature.parameterClause.parameters.contains(where: { ["defaultValue", "comment"].contains($0.firstName.text) })
+                    {
+                        uses.hasOwnInitializer = true
+                    }
+                    return .visitChildren
+                }
+                /// `defaultValue:` and `comment:` after the literal key of `String(localized:)` and
+                /// `LocalizedStringResource(_:)`, which `fix` writes. Other calls may be the project's.
                 static func isTextOrComment(_ node: StringLiteralExprSyntax) -> Bool {
                     guard let argument = node.parent?.as(LabeledExprSyntax.self), ["defaultValue", "comment"].contains(argument.label?.text ?? ""),
                         let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first, first.id != argument.id,
@@ -230,7 +243,7 @@ public struct SwiftScanner {
                     if callee.hasSuffix(".init") { callee.removeLast(5) }
                     switch callee {
                     case "String": return first.label?.text == "localized"
-                    case "LocalizedStringResource", "NSLocalizedString": return first.label == nil
+                    case "LocalizedStringResource": return first.label == nil
                     default: return false
                     }
                 }
@@ -241,10 +254,13 @@ public struct SwiftScanner {
             visitor.walk(tree)
             shapes.formUnion(visitor.uses.shapes)
             prefixes.formUnion(visitor.uses.prefixes)
+            argumentShapes.formUnion(visitor.uses.argumentShapes)
+            if visitor.uses.hasOwnInitializer { hasOwnInitializer = true }
         }
 
         func mayUse(_ key: String) -> Bool {
-            isIncomplete || shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
+            isIncomplete || shapes.contains(SwiftScanner.keyShape(key)) || hasOwnInitializer && argumentShapes.contains(SwiftScanner.keyShape(key))
+                || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
         }
     }
 
@@ -281,8 +297,7 @@ public struct SwiftScanner {
         if !includeSkipped, Self.isSkipped(path: path, source: source) { return [] }
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
-        let shadowing = index.topLevelTypes.union(ProjectIndex.declaredTypes(in: Syntax(tree)).all)
-        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, shadowingTypes: shadowing, includeSkipped: includeSkipped)
+        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped)
         visitor.walk(tree)
         return visitor.sites.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
     }
@@ -293,20 +308,17 @@ private final class ScanVisitor: SyntaxVisitor {
     let converter: SourceLocationConverter
     let userFacing: UserFacingAPIs
     let index: ProjectIndex
-    /// Types of the project an unqualified name in this file may mean.
-    let shadowingTypes: Set<String>
     let includeSkipped: Bool
     var sites: [StringSite] = []
     private var reportedConcatenations: Set<Int> = []
     /// How many `\(…)` segments enclose the current node.
     private var interpolationDepth = 0
 
-    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, shadowingTypes: Set<String>, includeSkipped: Bool) {
+    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool) {
         self.path = path
         self.converter = converter
         self.userFacing = userFacing
         self.index = index
-        self.shadowingTypes = shadowingTypes
         self.includeSkipped = includeSkipped
         super.init(viewMode: .sourceAccurate)
     }
@@ -438,7 +450,9 @@ private final class ScanVisitor: SyntaxVisitor {
         let hasInterpolation = segments.contains { if case .expression = $0 { return true } else { return false } }
         let staticText = segments.compactMap { if case .text(let text) = $0 { return text } else { return nil } }.joined()
         var unfixable: String?
-        if literal.openingQuote.tokenKind != .stringQuote || literal.openingPounds != nil {
+        if interpolationDepth > 0 {
+            unfixable = "the text is looked up inside \\(…) of another string; rewrite manually"
+        } else if literal.openingQuote.tokenKind != .stringQuote || literal.openingPounds != nil {
             unfixable = "multiline or raw string literals need a manual rewrite"
         } else if kind == .formatString {
             unfixable = "String(format:) needs a manual rewrite"
@@ -451,8 +465,6 @@ private final class ScanVisitor: SyntaxVisitor {
             unfixable = "\(context.api) uses \(context.blockingArguments.map { $0 + ":" }.joined(separator: ", ")) which the rewrite cannot keep"
         } else if !hasInterpolation, FormatSpecifier.hasArguments(staticText) {
             unfixable = "the text contains printf-style specifiers; rewrite with interpolation manually"
-        } else if hasInterpolation, interpolationDepth > 0 {
-            unfixable = "the text has interpolations and is itself inside \\(…); rewrite manually"
         } else if interpolatesView(literal) {
             unfixable = "the text interpolates a SwiftUI Text or Image, which a localized String cannot hold; rewrite manually"
         } else if ![.stringLocalizedCall, .resourceCall, .resourceValue].contains(context.replacement), let label = unsupportedInterpolationLabel(literal) {
@@ -478,9 +490,11 @@ private final class ScanVisitor: SyntaxVisitor {
             ))
     }
 
-    /// Whether the file declares `expression` as a localized type.
+    /// Whether `expression` is `nil` or declared as a localized type in the file, so a literal
+    /// next to it is no plain `String`.
     private func isLocalizedValue(_ expression: ExprSyntax) -> Bool {
-        let type = declaredType(of: expression)?.trimmingCharacters(in: CharacterSet(charactersIn: "?!"))
+        if expression.is(NilLiteralExprSyntax.self) { return true }
+        let type = declaredType(of: expression)?.trimmingCharacters(in: CharacterSet(charactersIn: "?!")).split(separator: ".").last
         return ["LocalizedStringKey", "LocalizedStringResource"].contains(type)
     }
 
@@ -801,8 +815,9 @@ private final class ScanVisitor: SyntaxVisitor {
         if APITables.ignoredCallees.contains(callee) { return nil }
 
         // Localization APIs. `PDF.Text("…")` is a type of its own, whatever its name.
-        // Inside `\(…)`, neither is a `Text` the project declares itself.
-        let isShadowed = interpolationDepth > 0 && shadowingTypes.contains(callee) && !isQualified(call.calledExpression)
+        // Inside `\(…)`, neither is a `Text` or `NSLocalizedString` the project declares itself.
+        let isNested = interpolationDepth > 0
+        let isShadowed = isNested && !isQualified(call.calledExpression) && index.declares(callee, visibleAt: Syntax(call))
         let isForeign = isShadowed || isForeignType(call.calledExpression)
         switch callee {
         case _ where isForeign:
@@ -841,8 +856,9 @@ private final class ScanVisitor: SyntaxVisitor {
             break
         }
 
-        if !isForeign, let entry = APITables.swiftUIKeyAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
-            return Classification(kind: .localizedText, replacement: .swiftUIKey, api: displayName(callee, call: call), role: entry.role, table: table, takesPlainString: true)
+        // Views and modifiers mean little inside `\(…)`, where the name is often something else.
+        if !isForeign, !isNested, let entry = APITables.swiftUIKeyAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
+            return Classification(kind: .localizedText, replacement: .swiftUIKey, api: displayName(callee, call: call), role: entry.role, table: table)
         }
         if !isForeign, let entry = APITables.stringAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
             let role: String

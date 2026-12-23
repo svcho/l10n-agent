@@ -109,7 +109,7 @@ struct ScannerTests {
         #expect(sites.suffix(3).map(\.kind) == [.localizedText, .localizedKey, .localizedKey])
         // `Text(String(localized:))` cannot hold a styled Text or an Image; only the inner text is fixable.
         #expect(sites[2].unfixableReason?.contains("SwiftUI Text or Image") == true)
-        #expect(sites[3].fixable)
+        #expect(sites.suffix(3).allSatisfy { !$0.fixable }, "nested text is reported, not rewritten")
         for view in [
             "Image(systemName: icon)", "SwiftUI.Image.init(systemName: icon)", "(Text(name).bold())", "flag ? Text(name) : Text(other)", "badge", "(badge)", "badge.bold()",
             "Text(name).bold() + Text(name).italic()", "SwiftUI /* c */ . Text(name).bold()", "icon!", "logo!", "mark!", "icon?.resizable()", "icon ?? other", "value as! Image",
@@ -132,10 +132,16 @@ struct ScannerTests {
         // Other types may share a name with a known API.
         #expect(scan(#"let a = ["\(PDF.Text("PDF heading"))", PDF.Text.init("Heading"), Kit.Button("Save")]"#).isEmpty)
         #expect(scan(#"let a = ["\(SwiftUI.Text("Heading"))", Swift.String.init(localized: "Save all")]"#).count == 2)
-        for (type, count) in [("struct Text { init(_ title: StaticString) {} }", 1), ("enum PDF { struct Text {} }", 1), ("struct Other {}", 2)] {
+        func indexed(_ source: String) -> [StringSite] { SwiftScanner(index: ProjectIndex.build(sources: [source])).scan(source: source, path: "App/View.swift") }
+        for (type, count) in [
+            ("struct Text { init(_ title: StaticString) {} }", 1), ("func Text(_ title: String) {}", 1), ("enum PDF { struct Text {} }", 2), ("struct Other {}", 2),
+        ] {
             let source = type + "\n" + #"let a = "\(Text("Welcome back")) \(SwiftUI.Text("Welcome home"))""#
-            #expect(scan(source).count == count, "\(type)")
+            #expect(indexed(source).count == count, "\(type)")
         }
+        // A declaration counts where it is visible.
+        #expect(indexed(#"enum PDF { struct Text {}; static let a = "\(Text("Welcome back"))" }"#).isEmpty)
+        #expect(indexed(#"func f() { func NSLocalizedString(_ a: String, comment: String) {}; let a = "\(NSLocalizedString("a.key", comment: ""))" }"#).isEmpty)
         for text in [#"Text("Total \(sum, format: .number)")"#, #"Text("Total \(sum, specifier: "%.2f")")"#] {
             #expect(scan("let a = \(text)").map(\.fixable) == [true], "\(text)")
         }
@@ -145,7 +151,8 @@ struct ScannerTests {
         #expect(scan(#"let a = "\(Text(name ?? "home.sub")) \(Text(flag ? name : ("Some guest")))""#).isEmpty)
         #expect(scan(#"let a = "\(NSLocalizedString(key ?? "home.sub", comment: "")) \(String(localized: flag ? key : "home.on"))""#).map(\.key) == ["home.sub", "home.on"])
         #expect(
-            scan(#"func f(key: LocalizedStringKey?) { let a = "\(Text(key ?? "home.sub")) \(Text(other ?? "home.on", tableName: "T"))" }"#).map(\.key) == ["home.sub", "home.on"])
+            scan(#"func f(key: SwiftUI.LocalizedStringKey?) { let a = "\(Text(key ?? "home.sub")) \(Text(nil ?? "home.nil")) \(Text(other ?? "home.on", tableName: "T"))" }"#).map(
+                \.key) == ["home.sub", "home.nil", "home.on"])
         #expect(scan(#"let a = "\(NSLocalizedString("123", comment: "Room"))""#).map(\.codeComment) == ["Room"])
         #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])
     }
