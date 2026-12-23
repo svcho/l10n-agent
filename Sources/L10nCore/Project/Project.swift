@@ -20,7 +20,13 @@ public struct XcodeSettings: Equatable, Sendable {
     var targets: [Target] = []
 
     struct Target: Equatable, Sendable {
-        var isFramework: Bool
+        enum Kind: Sendable {
+            /// An app or extension: `Bundle.main` is its own.
+            case app
+            case framework
+            case test
+        }
+        var kind: Kind
         /// Files and synchronized folders the target compiles or copies.
         var paths: Set<String>
         /// Files of those folders the target leaves out.
@@ -117,21 +123,22 @@ public struct XcodeSettings: Equatable, Sendable {
         return resolve
     }
 
-    /// The app, extension and framework targets of a project. Each has a bundle of its own, but
-    /// `Bundle.main` is the app's in framework code.
+    /// The targets of a project. Each has a bundle of its own, but `Bundle.main` is the app's in
+    /// framework and test code.
     static func targets(pbxproj text: String, projectDirectory: URL) -> [Target] {
         guard let objects = objects(pbxproj: text) else { return [] }
         let resolve = pathResolver(objects, projectDirectory: projectDirectory)
         let groups = objects.filter { $0.value["isa"] as? String == "PBXFileSystemSynchronizedRootGroup" }
         return objects.compactMap { id, object -> Target? in
-            guard object["isa"] as? String == "PBXNativeTarget", let product = object["productType"] as? String, !product.contains("unit-test"), !product.contains("ui-testing")
-            else { return nil }
+            guard object["isa"] as? String == "PBXNativeTarget", let product = object["productType"] as? String else { return nil }
             let phases = (object["buildPhases"] as? [String] ?? []).compactMap { objects[$0] }
             let files = phases.flatMap { $0["files"] as? [String] ?? [] }.compactMap { objects[$0]?["fileRef"] as? String }
                 // A variant group (`Localizable.strings`) has files, but no path.
                 .flatMap { objects[$0]?["children"] as? [String] ?? [$0] }
             let folders = object["fileSystemSynchronizedGroups"] as? [String] ?? []
-            var target = Target(isFramework: product.contains("product-type.framework"), paths: Set((files + folders).compactMap { resolve($0)?.path }))
+            let isTest = product.contains("unit-test") || product.contains("ui-testing")
+            var target = Target(
+                kind: isTest ? .test : product.contains("product-type.framework") ? .framework : .app, paths: Set((files + folders).compactMap { resolve($0)?.path }))
             // Exceptions take files of a folder out of its targets, and add them to any other.
             for (group, value) in groups {
                 guard let folder = resolve(group) else { continue }

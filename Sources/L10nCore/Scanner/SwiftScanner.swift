@@ -187,8 +187,14 @@ public struct SwiftScanner {
                 guard case .stringSegment(let part) = segment else {
                     // `"Ca\("ncel")"` is known text too.
                     guard case .expressionSegment(let interpolation) = segment, interpolation.expressions.count == 1, let value = interpolation.expressions.first,
-                        value.label == nil, appendLeadingText(of: value.expression, to: &text)
+                        value.label == nil
                     else { return false }
+                    // So is `"\(404) Not Found"`.
+                    if let number = value.expression.as(IntegerLiteralExprSyntax.self)?.representedLiteralValue {
+                        text += String(number)
+                    } else if !appendLeadingText(of: value.expression, to: &text) {
+                        return false
+                    }
                     continue
                 }
                 if let kind = literal.stringLiteralKind, !part.hasError {

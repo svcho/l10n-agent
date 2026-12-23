@@ -487,6 +487,49 @@ struct RerunRegressionTests {
         }
     }
 
+    @Test func testCodeReadsTheAppBundleByDefault() throws {
+        for (bundle, testCatalog, isRouted, isRenamed) in [
+            (".main", "Other", false, true), ("nil", "Other", false, true), ("#bundle", "Other", false, false), ("#bundle", "Localizable", false, false),
+            (".main", "Other", true, true), ("#bundle", "Other", true, false),
+        ] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": isRouted ? "catalogRoutes:\n  - files: \"Tests/**\"\n    catalog: Localizable.xcstrings\n" : "",
+                "App.xcodeproj/project.pbxproj": """
+                // !$*UTF8*$!
+                { objects = {
+                  T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P1); };
+                  T2 = { isa = PBXNativeTarget; productType = "com.apple.product-type.bundle.unit-test"; buildPhases = (P2); };
+                  F1 = { isa = PBXFileReference; path = Localizable.xcstrings; sourceTree = "<group>"; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+                  F2 = { isa = PBXFileReference; path = Tests/Smoke.swift; sourceTree = "<group>"; }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+                  F3 = { isa = PBXFileReference; path = Tests/Resources/\(testCatalog).xcstrings; sourceTree = "<group>"; }; B3 = { isa = PBXBuildFile; fileRef = F3; };
+                  F4 = { isa = PBXFileReference; path = App.swift; sourceTree = "<group>"; }; B4 = { isa = PBXBuildFile; fileRef = F4; };
+                  B5 = { isa = PBXBuildFile; fileRef = F4; };
+                  P1 = { isa = PBXSourcesBuildPhase; files = (B1, B4); }; P2 = { isa = PBXSourcesBuildPhase; files = (B2, B3, B5); };
+                }; }
+                """,
+                "Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "Tests/Resources/\(testCatalog).xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "Tests/Smoke.swift": "let a = \"\\(String(localized: \"home.sub\", bundle: \(bundle)))\"\n",
+                // A file of the app that the tests compile too.
+                "App.swift": testCatalog == "Other" ? #"let a = "\(String(localized: "home.sub"))""# : "",
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(bundle) \(testCatalog) \(isRouted)")
+        }
+    }
+
+    @Test func numbersInsideInterpolationsAreText() {
+        for (literal, isUse) in [(#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\(4 + 4) Not Found""#, false), (#""\(405) Not Found""#, false)] {
+            var uses = SwiftScanner.LiteralUses()
+            uses.add(source: "let a = NSLocalizedString(\(literal), comment: \"\")")
+            #expect(uses.mayUse("404 Not Found") == isUse, "\(literal)")
+        }
+        var uses = SwiftScanner.LiteralUses()
+        uses.add(source: #"let a = "\(4 + 4)4 Not Found""#)
+        #expect(!uses.mayUse("444 Not Found"))
+    }
+
     @Test func packageTargetsReadOnlyTheirOwnCatalog() throws {
         for (targets, catalog, isRouted, isRenamed) in [
             (#".target(name: "A", path: "Sources/G/A"), .target(name: "B", path: "Sources/G/B")"#, "B", true, false),
@@ -494,7 +537,11 @@ struct RerunRegressionTests {
             (#".target(name: "A", path: "Sources/G/A"), .target(name: "B", path: "Sources/G/B")"#, "A/Resources", true, true),
             (#".target(name: "A", path: "Sources/G/A"), .target(name: "B", path: "Sources/G/B")"#, "A/Resources", false, true),
             (#".target(name: "G")"#, "B", true, true), (#".target(name: "G")"#, "B", false, true), (#".target(name: "G", path: folder)"#, "B", true, false),
-            (#".target(name: "G"), .target(name: "B", path: folder)"#, "B", true, false), ("", "B", true, false),
+            (#".target(name: "G"), .target(name: "B", path: folder)"#, "B", true, false), ("", "B", true, false), ("", "B", false, true),
+            (#".target(name: "G", exclude: ["B"]), .target(name: "B", path: "Sources/G/" + "B")"#, "B", false, false),
+            (#".target(name: "A", path: "Sources/G", sources: ["A"]), .target(name: "B", path: "Sources/G", sources: ["B"])"#, "B", true, false),
+            (#".target(name: "A", path: "Sources/G", sources: ["A"]), .target(name: "B", path: "Sources/G", sources: ["B"])"#, "B", false, false),
+            (#".target(name: "G"), .target(name: "Other", dependencies: [.target(name: "G")])"#, "B", false, true),
         ] {
             let root = try TestSupport.makeProject([
                 ".l10n-agent.yml": isRouted ? "catalogRoutes:\n  - files: \"Sources/**\"\n    catalog: Sources/G/\(catalog)/Localizable.xcstrings\n" : "",

@@ -25,10 +25,21 @@ public enum PackageTarget {
         return package.appendingPathComponent("Sources").appendingPathComponent(components[packageComponents.count + 1]).standardizedFileURL
     }
 
-    /// The folders targets of a package may have, relative to it, by their `path:` or the default
-    /// ones; `nil` for a computed path or a manifest that cannot be read. Manifests for one Swift
-    /// version (`Package@swift-6.0.swift`) count too.
-    static func targetFolders(manifest: URL) -> [String?] {
+    /// A folder a target of a package may have, relative to it.
+    struct Folder: Hashable {
+        /// `nil` when the manifest computes it.
+        var target: String?
+        var path: String?
+
+        /// `./Custom/` and `Custom` are the same folder.
+        var components: [Substring] { (path ?? "").split(separator: "/").filter { $0 != "." } }
+        func contains(_ file: String) -> Bool { file.split(separator: "/").starts(with: components) }
+    }
+
+    /// The folders targets may have by their `path:`, or the default ones; one without a path for
+    /// a computed path or a manifest that cannot be read. Manifests for one Swift version
+    /// (`Package@swift-6.0.swift`) count too.
+    static func targetFolders(manifest: URL) -> [Folder] {
         let folder = manifest.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [manifest.lastPathComponent]
         return names.filter { $0 == manifest.lastPathComponent || $0.hasPrefix("Package@swift-") && $0.hasSuffix(".swift") }
@@ -36,39 +47,31 @@ public enum PackageTarget {
     }
 
     /// Whether one of `folders` may hold the file at `path`.
-    static func contains(_ path: String, in folders: [String?]) -> Bool {
-        folders.contains { folder in
-            guard let folder else { return true }
-            return path.split(separator: "/").starts(with: components(folder))
-        }
+    static func contains(_ path: String, in folders: [Folder]) -> Bool {
+        folders.contains { $0.path == nil || $0.contains(path) }
     }
 
-    /// `./Custom/` and `Custom` are the same folder.
-    static func components(_ folder: String) -> [Substring] {
-        folder.split(separator: "/").filter { $0 != "." }
-    }
-
-    private static func declaredFolders(manifest: URL) -> [String?] {
+    private static func declaredFolders(manifest: URL) -> [Folder] {
         final class Visitor: SyntaxVisitor {
-            /// Folders of targets, `nil` for one that is computed.
-            var folders: [String?] = []
+            var folders: [Folder] = []
             override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-                guard let name = node.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
-                    ["target", "executableTarget", "testTarget", "macro", "plugin"].contains(name)
+                guard let kind = node.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
+                    ["target", "executableTarget", "testTarget", "macro", "plugin"].contains(kind)
                 else { return .visitChildren }
                 func text(_ label: String) -> String?? {
                     node.arguments.first { $0.label?.text == label }.map { $0.expression.as(StringLiteralExprSyntax.self)?.representedLiteralValue }
                 }
+                let name = text("name") ?? nil
                 if let path = text("path") {
-                    folders.append(path)
-                } else if let target = text("name"), !node.arguments.contains(where: { $0.label?.text == "package" }) {
+                    folders.append(Folder(target: name, path: path))
+                } else if text("name") != nil, !node.arguments.contains(where: { $0.label?.text == "package" }) {
                     // `.target(name: "Kit")` is also a dependency on that target.
-                    folders += target.map { name in ["Sources", "Source", "src", "srcs", "Tests", "Plugins"].map { "\($0)/\(name)" } } ?? [nil]
+                    folders += name.map { name in ["Sources", "Source", "src", "srcs", "Tests", "Plugins"].map { Folder(target: name, path: "\($0)/\(name)") } } ?? [Folder()]
                 }
                 return .visitChildren
             }
         }
-        guard let source = try? String(contentsOf: manifest, encoding: .utf8) else { return [nil] }
+        guard let source = try? String(contentsOf: manifest, encoding: .utf8) else { return [Folder()] }
         let visitor = Visitor(viewMode: .sourceAccurate)
         visitor.walk(Parser.parse(source: source))
         return visitor.folders
