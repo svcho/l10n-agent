@@ -676,17 +676,17 @@ public struct Fixer {
         result.filesChanged = pendingSources.keys.sorted()
 
         // 3. Catalog changes, only for code edits that were applied.
-        // English-text keys still used by code that was not rewritten (previews, debug-only code
-        // and tests included) stay live.
-        var referencedTextKeys: Set<CatalogKey> = []  // table + byte-exact key
+        // An English-text key stays live while any remaining literal could be a use of it, whatever
+        // API, cast or skipped region it is in: `keys remove` deletes stale keys with their translations.
+        // `nil` when a file cannot be read: then nothing is known to be unused.
+        var remainingLiterals: Set<ByteKey>? = []
         if appliedItems.contains(where: { $0.migrateFrom != nil }) {
-            let scanner = Linter(project: project, index: prepared.index).scanner
             for url in project.swiftFiles {
-                let relative = project.relativePath(url)
-                guard let source = pendingSources[relative] ?? (try? SourceText.read(url)) else { continue }
-                for site in scanner.scan(source: source.text, path: relative, includeSkipped: true) where site.kind == .localizedText || site.kind == .localizedKey {
-                    if let key = site.key { referencedTextKeys.insert(CatalogKey(catalog: site.table ?? "Localizable", key: ByteKey(key))) }
+                guard let source = pendingSources[project.relativePath(url)] ?? (try? SourceText.read(url)) else {
+                    remainingLiterals = nil
+                    break
                 }
+                remainingLiterals?.formUnion(SwiftScanner.literalKeyShapes(in: source.text))
             }
         }
         var added: Set<CatalogKey> = []
@@ -741,7 +741,7 @@ public struct Fixer {
                 }
                 // Mark the English-text key stale once no code references it anymore
                 // (Xcode recomputes extractionState on the next build either way).
-                if !referencedTextKeys.contains(CatalogKey(catalog: target.tableName, key: ByteKey(migrateFrom))) {
+                if let remainingLiterals, !remainingLiterals.contains(SwiftScanner.keyShape(migrateFrom)) {
                     old.extractionState = "stale"
                     target.setEntry(migrateFrom, old)
                 }

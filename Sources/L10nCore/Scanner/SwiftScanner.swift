@@ -68,6 +68,55 @@ public struct SwiftScanner {
         return ByteRange(start: segment.positionAfterSkippingLeadingTrivia.utf8Offset, end: segment.endPositionBeforeTrailingTrivia.utf8Offset)
     }
 
+    /// Decoded text and interpolations of a literal; `nil` when it does not parse.
+    static func segments(of literal: StringLiteralExprSyntax) -> [LiteralSegment]? {
+        guard !literal.hasError, let kind = literal.stringLiteralKind, kind != .singleQuote else { return nil }
+        var result: [LiteralSegment] = []
+        for segment in literal.segments {
+            switch segment {
+            case .stringSegment(let text):
+                var value = ""
+                text.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &value)
+                result.append(.text(value))
+            case .expressionSegment(let interpolation):
+                result.append(.expression(interpolation.expressions.trimmedDescription))
+            }
+        }
+        return ScanVisitor.mergeTextSegments(result)
+    }
+
+    /// Every string literal of a file as the key Xcode would extract for it, in the form of
+    /// `keyShape`. The text and comment arguments of localization calls are left out.
+    static func literalKeyShapes(in source: String) -> Set<ByteKey> {
+        final class Visitor: SyntaxVisitor {
+            var shapes: Set<ByteKey> = []
+            override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+                let argument = node.parent?.as(LabeledExprSyntax.self)
+                let callee = argument?.parent?.parent?.as(FunctionCallExprSyntax.self)?.calledExpression.trimmedDescription ?? ""
+                let isTextOrComment =
+                    ["defaultValue", "comment"].contains(argument?.label?.text ?? "") && ["String", "LocalizedStringResource", "NSLocalizedString"].contains(callee)
+                if !isTextOrComment, let segments = SwiftScanner.segments(of: node) {
+                    shapes.insert(SwiftScanner.keyShape(ScanVisitor.xcodeKey(for: segments)))
+                }
+                return .visitChildren
+            }
+        }
+        let visitor = Visitor(viewMode: .sourceAccurate)
+        visitor.walk(Parser.parse(source: source))
+        return visitor.shapes
+    }
+
+    /// A key with its format specifiers blanked, since syntax can only guess their types.
+    static func keyShape(_ key: String) -> ByteKey {
+        var shape = ""
+        var end = key.startIndex
+        for token in FormatSpecifier.tokens(in: key) where token.kind != .percentLiteral {
+            shape += key[end..<token.range.lowerBound] + "\u{0}"
+            end = token.range.upperBound
+        }
+        return ByteKey(shape + key[end...])
+    }
+
     /// Files the scanner reports nothing for: tests and generated sources.
     public static func isSkipped(path: String, source: String) -> Bool {
         isTestFile(path: path, source: source) || isGeneratedFile(source: source)
@@ -156,7 +205,6 @@ private final class ScanVisitor: SyntaxVisitor {
         // Walk outward through wrappers that keep the literal's role.
         var expression = ExprSyntax(literal)
         var concatenationRoot: ExprSyntax?
-        var isCast = false
         while let parent = expression.parent {
             if let tuple = parent.as(LabeledExprSyntax.self), let list = tuple.parent?.as(LabeledExprListSyntax.self),
                 let tupleExpr = list.parent?.as(TupleExprSyntax.self), list.count == 1, tuple.label == nil
@@ -166,14 +214,6 @@ private final class ScanVisitor: SyntaxVisitor {
             }
             if let ternary = parent.as(TernaryExprSyntax.self), ternary.condition.id != expression.id {
                 expression = ExprSyntax(ternary)
-                continue
-            }
-            // `"Cancel" as String.LocalizationValue` is still a lookup.
-            if let cast = parent.as(AsExprSyntax.self), cast.expression.id == expression.id,
-                ["LocalizationValue", "LocalizedStringKey", "LocalizedStringResource"].contains(cast.type.trimmedDescription.split(separator: ".").last ?? "")
-            {
-                expression = ExprSyntax(cast)
-                isCast = true
                 continue
             }
             if let infix = parent.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self) {
@@ -200,7 +240,7 @@ private final class ScanVisitor: SyntaxVisitor {
             return
         }
 
-        guard let segments = segments(of: literal) else { return }
+        guard let segments = SwiftScanner.segments(of: literal) else { return }
         let letters = segments.reduce(0) { count, segment in
             if case .text(let text) = segment { return count + text.filter(\.isLetter).count }
             return count
@@ -240,8 +280,6 @@ private final class ScanVisitor: SyntaxVisitor {
             unfixable = "multiline or raw string literals need a manual rewrite"
         } else if kind == .formatString {
             unfixable = "String(format:) needs a manual rewrite"
-        } else if isCast {
-            unfixable = "the literal is cast to a localization type; rewrite manually"
         } else if context.replaceWholeCall != nil, expression.id != ExprSyntax(literal).id {
             // e.g. Text(flag ? "On" : "Off"): replacing the whole call would drop the rest.
             unfixable = "the text is part of a larger expression inside \(context.api); rewrite manually"
@@ -318,7 +356,7 @@ private final class ScanVisitor: SyntaxVisitor {
         flattenConcatenation(root, into: &operands)
         var segments: [LiteralSegment] = []
         for operand in operands {
-            if let literal = operand.as(StringLiteralExprSyntax.self), let literalSegments = self.segments(of: literal) {
+            if let literal = operand.as(StringLiteralExprSyntax.self), let literalSegments = SwiftScanner.segments(of: literal) {
                 segments.append(contentsOf: literalSegments)
             } else {
                 segments.append(.expression(operand.trimmedDescription))
@@ -864,22 +902,6 @@ private final class ScanVisitor: SyntaxVisitor {
     }
 
     // MARK: Literal decoding
-
-    private func segments(of literal: StringLiteralExprSyntax) -> [LiteralSegment]? {
-        guard !literal.hasError, let kind = literal.stringLiteralKind, kind != .singleQuote else { return nil }
-        var result: [LiteralSegment] = []
-        for segment in literal.segments {
-            switch segment {
-            case .stringSegment(let text):
-                var value = ""
-                text.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &value)
-                result.append(.text(value))
-            case .expressionSegment(let interpolation):
-                result.append(.expression(interpolation.expressions.trimmedDescription))
-            }
-        }
-        return Self.mergeTextSegments(result)
-    }
 
     static func mergeTextSegments(_ segments: [LiteralSegment]) -> [LiteralSegment] {
         var merged: [LiteralSegment] = []

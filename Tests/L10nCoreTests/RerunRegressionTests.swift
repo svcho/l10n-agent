@@ -71,7 +71,10 @@ struct RerunRegressionTests {
         }
 
         // Plain and built strings refuse the rename, however the literal is spelled.
-        for source in [#"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#] {
+        for source in [
+            #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
+            #"let a = "home.sub" as Custom.LocalizedStringKey"#,
+        ] {
             let (root, app) = try project(source)
             let result = try rename(app, updateCode: true)
             #expect(result.rejected["home.sub"]?.contains("plain or built string") == true, "\(source)")
@@ -83,6 +86,9 @@ struct RerunRegressionTests {
         "#if DEBUG\nlet a = \"\\(String(localized: \"Cancel\"))!\"\n#endif\n", "#Preview { Text(\"Cancel\") }\n",
         "import XCTest\nlet a = String(localized: \"Cancel\")\n",
         "let a = \"\\(String(localized: \"Cancel\" as String.LocalizationValue))!\"\n", "let a = Button(\"Cancel\" as LocalizedStringKey) {}\n",
+        "let a = String(localized: \"Cancel\" as String /* c */ . LocalizationValue)\n", "let a = \"Cancel\" as LocalizedStringResource\n",
+        "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
+        "let a = field(defaultValue: \"Cancel\")\n",
     ])
     func fixKeepsTextKeysUsedInCodeItCannotRewriteLive(skipped: String) throws {
         let root = try TestSupport.makeProject([
@@ -96,6 +102,33 @@ struct RerunRegressionTests {
         #expect(result.filesChanged == ["App/A.swift"], "\(skipped) is not rewritten")
         #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).entry("Cancel")?.isStale == false)
         #expect(try KeysCommand.remove(project: project, keys: ["Cancel"]).removed.isEmpty)
+    }
+
+    @Test func staleMarkingIgnoresGuessedSpecifiers() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["Hi %lf": TestSupport.entry(["de": TestSupport.unit("Hallo %lf")], manual: false)]),
+            "App/A.swift": "func a(x: Double) -> String { String(localized: \"Hi \\(x)\") }\n",
+            "AppTests/Legacy.swift": "",
+            "App/B.swift": "let b = \"Hi \\(other.x)\" as LocalizedStringResource\n",
+        ])
+        let project = try Project.discover(root: root)
+        func apply() throws { _ = try Fixer(project: project).apply(try Fixer(project: project).plan()) }
+        let url = root.appendingPathComponent("App/Localizable.xcstrings")
+        let original = try String(contentsOf: root.appendingPathComponent("App/A.swift"), encoding: .utf8)
+        try apply()
+        #expect(try StringCatalog.load(url).entry("Hi %lf")?.isStale == false)
+        // An unreadable file may hold a use too.
+        try original.write(to: root.appendingPathComponent("App/A.swift"), atomically: true, encoding: .utf8)
+        try Data([0x2F, 0x2F, 0xFF]).write(to: root.appendingPathComponent("AppTests/Legacy.swift"))
+        try "".write(to: root.appendingPathComponent("App/B.swift"), atomically: true, encoding: .utf8)
+        _ = try Fixer(project: project).apply(try Fixer(project: project).plan(files: ["App/A.swift"]))
+        #expect(try StringCatalog.load(url).entry("Hi %lf")?.isStale == false)
+        // Without any other use, the same fix marks the key stale.
+        try "".write(to: root.appendingPathComponent("AppTests/Legacy.swift"), atomically: true, encoding: .utf8)
+        try original.write(to: root.appendingPathComponent("App/A.swift"), atomically: true, encoding: .utf8)
+        try apply()
+        #expect(try StringCatalog.load(url).entry("Hi %lf")?.isStale == true)
     }
 
     @Test func fixKeepsTextKeysUsedInsideInterpolationsLive() throws {
