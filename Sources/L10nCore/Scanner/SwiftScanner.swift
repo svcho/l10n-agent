@@ -16,10 +16,11 @@ public struct SwiftScanner {
 
     enum Module {
         case app
-        /// Code of a Swift package or framework, which has a bundle of its own.
+        /// Code of a Swift package or of a framework, which has a bundle of its own.
         case package
+        case framework
         /// Such code routed to the app's catalog.
-        case packageWithAppCatalog
+        case withAppCatalog
         /// Code whose catalogs are not known: a package target in a folder of its own choice, or a
         /// framework that does not bundle the catalogs next to it.
         case unresolved
@@ -1062,9 +1063,10 @@ private final class ScanVisitor: SyntaxVisitor {
         // `Text(LocalizedStringKey("a.key"), tableName: "Settings")`: a key on its own may go anywhere.
         if calleeName(call.calledExpression) == "LocalizedStringKey", textShowing(call) == nil { return true }
         switch module {
-        case .app: return bundle.map { !APITables.moduleBundles.contains($0) && !APITables.mainBundles.contains($0) } ?? false
-        case .package: return bundle.map { !APITables.moduleBundles.contains($0) } ?? true
-        case .packageWithAppCatalog: return bundle.map { !APITables.mainBundles.contains($0) } ?? false
+        case .app: return bundle.map { $0 != "#bundle" && !APITables.mainBundles.contains($0) } ?? false
+        case .package: return bundle.map { !APITables.packageBundles.contains($0) } ?? true
+        case .framework: return bundle != "#bundle"
+        case .withAppCatalog: return bundle.map { !APITables.mainBundles.contains($0) } ?? false
         case .unresolved: return true
         }
     }

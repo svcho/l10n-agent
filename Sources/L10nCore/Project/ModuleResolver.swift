@@ -13,7 +13,7 @@ final class ModuleResolver {
             let catalogs = project.catalogURLs.filter { $0.deletingLastPathComponent().standardizedFileURL.path == route.path }
             return catalogs.contains { catalog in
                 isUnderPackage(catalog, project: project) || project.xcode.targets.contains { $0.isFramework && $0.contains(catalog) }
-            } ? .package : .packageWithAppCatalog
+            } ? (isPackage ? .package : .framework) : .withAppCatalog
         }
         // A package sees only the catalogs of its target, which a target with a folder of its own choice hides.
         if isPackage { return PackageTarget.directory(for: file, root: project.root) == nil ? .unresolved : .package }
@@ -22,7 +22,7 @@ final class ModuleResolver {
         // The catalogs next to a file may be those of another target.
         let catalogs = Set(project.catalogURLs.map { $0.deletingPathExtension().lastPathComponent }).flatMap { project.catalogURLs(forTable: $0, file: file) }
         if isFramework {
-            return owners.allSatisfy(\.isFramework) && catalogs.allSatisfy { catalog in owners.allSatisfy { $0.contains(catalog) } } ? .package : .unresolved
+            return owners.allSatisfy(\.isFramework) && catalogs.allSatisfy { catalog in owners.allSatisfy { $0.contains(catalog) } } ? .framework : .unresolved
         }
         let isForeign = catalogs.contains { catalog in
             let users = project.xcode.targets.filter { $0.contains(catalog) }

@@ -326,7 +326,7 @@ struct RerunRegressionTests {
             "extension Decodable { init(_ json: String) throws { self = try decode(json) } }\n" + text,
             "protocol Row: RawRepresentable {}\nextension RawRepresentable { init(_ id: String) { self = make(id) } }\n" + text,
             #"let a = "\(NSLocalizedString("home.sub", tableName: (""), bundle: .main, comment: ""))""#,
-            #"let a = "\(NSLocalizedString("home.sub", tableName: (nil), bundle: Bundle.module, comment: ""))""#,
+            #"let a = "\(NSLocalizedString("home.sub", tableName: (nil), bundle: Bundle.main, comment: ""))""#,
             #"func f(key: LocalizedStringKey?) { if let key { show("\(Text(flag ? key : "home.sub"))") } }"#,
             #"func f(key: LocalizedStringKey?) { guard let key else { return }; show("\(Text(flag ? key : "home.sub"))") }"#,
             #"let a = "\(Text(LocalizedStringKey("home.sub"), comment: "Title"))""#,
@@ -375,11 +375,26 @@ struct RerunRegressionTests {
             """
         for (file, bundle, isRenamed) in [
             ("Core/V.swift", ".main", false), ("Core/V.swift", "nil", false), ("Core/V.swift", "#bundle", true), ("UI/Kit.swift", ".main", false), ("UI/App.swift", ".main", true),
-            ("UI/Kit.swift", "#bundle", false),
+            ("UI/Kit.swift", "#bundle", false), ("Core/V.swift", ".module", false), ("UI/App.swift", ".module", false),
         ] {
             let folder = String(file.prefix { $0 != "/" })
             let root = try TestSupport.makeProject([
                 "App.xcodeproj/project.pbxproj": framework, file: "let a = \"\\(String(localized: \"home.sub\", bundle: \(bundle)))\"\n",
+                "\(folder)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(file) \(bundle)")
+        }
+        // A synchronized folder whose catalog belongs to the app.
+        let excluded = framework.replacingOccurrences(of: "path = Core;", with: "path = Core; exceptions = (E1, E2);")
+            .replacingOccurrences(
+                of: "G2 =",
+                with:
+                    "E1 = { target = T1; membershipExceptions = (Localizable.xcstrings); }; E2 = { target = T2; membershipExceptions = (Localizable.xcstrings, App.swift); }; G2 =")
+        for (file, bundle, isRenamed) in [("Core/V.swift", "#bundle", false), ("Core/App.swift", "#bundle", false), ("App/App.swift", "#bundle", true)] {
+            let folder = file.hasPrefix("App/") ? "App" : "Core"
+            let root = try TestSupport.makeProject([
+                "App.xcodeproj/project.pbxproj": excluded, file: "let a = \"\\(String(localized: \"home.sub\", bundle: \(bundle)))\"\n",
                 "\(folder)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
             ])
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
@@ -460,7 +475,7 @@ struct RerunRegressionTests {
 
     @Test func shortKeysOfOtherBundlesAreNoLookups() throws {
         for key in ["404", "x.1"] {
-            for (code, isRenamed) in [("bundle: featureBundle", false), ("table: name", false), ("bundle: .main", true)] {
+            for (code, isRenamed) in [("bundle: featureBundle", false), ("table: name", false), ("bundle: .main", true), ("bundle: .module", false)] {
                 let root = try TestSupport.makeProject([
                     "App/Localizable.xcstrings": TestSupport.catalogJSON([key: TestSupport.manual("Text")]), "App/V.swift": "let a = String(localized: \"\(key)\", \(code))\n",
                 ])

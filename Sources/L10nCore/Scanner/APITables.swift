@@ -53,7 +53,8 @@ enum APITables {
     ]
 
     /// Bundles that hold the catalogs of the code naming them; any other may be another module's.
-    static let moduleBundles: Set<String> = [".module", "Bundle.module", "Foundation.Bundle.module", "#bundle", ".atURL(Bundle.module.bundleURL)"]
+    /// SwiftPM generates `.module`; elsewhere it is an accessor of the project's own.
+    static let packageBundles: Set<String> = [".module", "Bundle.module", "Foundation.Bundle.module", "#bundle", ".atURL(Bundle.module.bundleURL)"]
     /// The app's bundle, also the default: another module's for a Swift package.
     static let mainBundles: Set<String> = [".main", "Bundle.main", "Foundation.Bundle.main", ".atURL(Bundle.main.bundleURL)"]
 
