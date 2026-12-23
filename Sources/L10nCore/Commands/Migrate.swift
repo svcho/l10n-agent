@@ -802,7 +802,7 @@ enum StringsDictFile {
     /// alone keep their numbering.
     private static func refuseUnreadArguments(_ text: String, tokens: [FormatToken], key: String) throws {
         func fail(_ found: Substring) -> StringsFile.ParseError {
-            StringsFile.ParseError(description: "\(key): \"\(found.prefix(12))\" reads an argument in a way that is not supported; write %% for a percent sign")
+            StringsFile.ParseError(description: "\(key): \"\(found.prefix(12))\" reads an argument in a way that is not supported; if it is meant as a percent sign, write %%")
         }
         if let token = tokens.first(where: { $0.kind == .substitutionArgument }) { throw fail(text[token.range.lowerBound...]) }
         let isPlain = tokens.allSatisfy { $0.kind == .percentLiteral }
