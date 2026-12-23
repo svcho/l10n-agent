@@ -82,8 +82,9 @@ struct RerunRegressionTests {
     @Test(arguments: [
         "#if DEBUG\nlet a = \"\\(String(localized: \"Cancel\"))!\"\n#endif\n", "#Preview { Text(\"Cancel\") }\n",
         "import XCTest\nlet a = String(localized: \"Cancel\")\n",
+        "let a = \"\\(String(localized: \"Cancel\" as String.LocalizationValue))!\"\n", "let a = Button(\"Cancel\" as LocalizedStringKey) {}\n",
     ])
-    func fixKeepsTextKeysUsedInSkippedCodeLive(skipped: String) throws {
+    func fixKeepsTextKeysUsedInCodeItCannotRewriteLive(skipped: String) throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON(["Cancel": TestSupport.entry(["de": TestSupport.unit("Abbrechen")], manual: false)]),
@@ -92,8 +93,9 @@ struct RerunRegressionTests {
         ])
         let project = try Project.discover(root: root)
         let result = try Fixer(project: project).apply(try Fixer(project: project).plan())
-        #expect(result.filesChanged == ["App/A.swift"], "skipped code is not rewritten")
+        #expect(result.filesChanged == ["App/A.swift"], "\(skipped) is not rewritten")
         #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).entry("Cancel")?.isStale == false)
+        #expect(try KeysCommand.remove(project: project, keys: ["Cancel"]).removed.isEmpty)
     }
 
     @Test func fixKeepsTextKeysUsedInsideInterpolationsLive() throws {

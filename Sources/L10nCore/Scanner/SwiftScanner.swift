@@ -156,6 +156,7 @@ private final class ScanVisitor: SyntaxVisitor {
         // Walk outward through wrappers that keep the literal's role.
         var expression = ExprSyntax(literal)
         var concatenationRoot: ExprSyntax?
+        var isCast = false
         while let parent = expression.parent {
             if let tuple = parent.as(LabeledExprSyntax.self), let list = tuple.parent?.as(LabeledExprListSyntax.self),
                 let tupleExpr = list.parent?.as(TupleExprSyntax.self), list.count == 1, tuple.label == nil
@@ -165,6 +166,14 @@ private final class ScanVisitor: SyntaxVisitor {
             }
             if let ternary = parent.as(TernaryExprSyntax.self), ternary.condition.id != expression.id {
                 expression = ExprSyntax(ternary)
+                continue
+            }
+            // `"Cancel" as String.LocalizationValue` is still a lookup.
+            if let cast = parent.as(AsExprSyntax.self), cast.expression.id == expression.id,
+                ["LocalizationValue", "LocalizedStringKey", "LocalizedStringResource"].contains(cast.type.trimmedDescription.split(separator: ".").last ?? "")
+            {
+                expression = ExprSyntax(cast)
+                isCast = true
                 continue
             }
             if let infix = parent.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self) {
@@ -231,6 +240,8 @@ private final class ScanVisitor: SyntaxVisitor {
             unfixable = "multiline or raw string literals need a manual rewrite"
         } else if kind == .formatString {
             unfixable = "String(format:) needs a manual rewrite"
+        } else if isCast {
+            unfixable = "the literal is cast to a localization type; rewrite manually"
         } else if context.replaceWholeCall != nil, expression.id != ExprSyntax(literal).id {
             // e.g. Text(flag ? "On" : "Off"): replacing the whole call would drop the rest.
             unfixable = "the text is part of a larger expression inside \(context.api); rewrite manually"
@@ -275,14 +286,16 @@ private final class ScanVisitor: SyntaxVisitor {
     /// Whether syntax and declared types show that `expression` is a SwiftUI `Text` or `Image`.
     /// Best effort: other values stay guessed placeholders, whose fixes need review.
     private func isView(_ expression: ExprSyntax) -> Bool {
+        // Token text only, so spacing and comments do not matter.
+        func spelling(_ node: some SyntaxProtocol) -> String { node.tokens(viewMode: .sourceAccurate).map(\.text).joined() }
         func namesView(_ name: String) -> Bool {
-            ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"].contains(name.filter { !$0.isWhitespace && $0 != "?" && $0 != "!" })
+            ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"].contains(name.filter { $0 != "?" && $0 != "!" })
         }
         let wrapped =
             expression.as(ForceUnwrapExprSyntax.self)?.expression ?? expression.as(OptionalChainingExprSyntax.self)?.expression
             ?? expression.as(TryExprSyntax.self)?.expression ?? expression.as(AwaitExprSyntax.self)?.expression
         if let wrapped { return isView(wrapped) }
-        if let cast = expression.as(AsExprSyntax.self) { return namesView(cast.type.trimmedDescription) }
+        if let cast = expression.as(AsExprSyntax.self) { return namesView(spelling(cast.type)) }
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isView(inner) }
         if let ternary = expression.as(TernaryExprSyntax.self) { return isView(ternary.thenExpression) || isView(ternary.elseExpression) }
         if let infix = expression.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self), ["+", "??"].contains(op.operator.text) {
@@ -290,10 +303,10 @@ private final class ScanVisitor: SyntaxVisitor {
         }
         if let call = expression.as(FunctionCallExprSyntax.self) {
             let callee = call.calledExpression
-            if namesView(callee.trimmedDescription) { return true }
+            if namesView(spelling(callee)) { return true }
             // `Text.init(…)`, or a modifier on a view (`Text(…).bold()`, `badge.bold()`).
             guard let member = callee.as(MemberAccessExprSyntax.self), let base = member.base else { return false }
-            return member.declName.baseName.text == "init" ? namesView(base.trimmedDescription) : isView(base)
+            return member.declName.baseName.text == "init" ? namesView(spelling(base)) : isView(base)
         }
         return declaredType(of: expression).map(namesView) ?? false
     }
