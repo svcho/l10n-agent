@@ -24,15 +24,22 @@ public struct ProjectIndex: Sendable, Equatable {
     var prefixKeys: Set<ByteKey> = []
     /// Every identifier used in an expression (decl references and member names).
     public var identifiers: Set<String> = []
-    /// Names of the types and functions declared anywhere.
+    /// Localization functions (`Text`, `NSLocalizedString`, …) whose name the project declares itself.
     var declarations: Set<String> = []
-    /// Extended types → functions of the system (`String(localized:)`) an added initializer may stand in for.
-    var keyInitializers: [String: Set<String>] = [:]
+    /// Initializers of extensions that may stand in for a function of the system (`String(localized:)`).
+    var keyInitializers: Set<KeyInitializer> = []
     /// Names declared with `typealias`.
     var aliases: Set<String> = []
     /// The same literal, prefix and identifier sets per file (standardized path), so key
     /// usage can be checked for the files of one target.
     public var files: [String: References] = [:]
+
+    struct KeyInitializer: Sendable, Hashable {
+        let extendedType: String
+        let function: String
+        /// Labels a call must have besides the key's.
+        let required: Set<String>
+    }
 
     public struct References: Sendable, Equatable {
         public var literals: Set<ByteKey> = []
@@ -86,7 +93,7 @@ public struct ProjectIndex: Sendable, Equatable {
         let visitor = IndexVisitor()
         visitor.walk(Parser.parse(source: source))
         declarations.formUnion(visitor.declarations)
-        keyInitializers.merge(visitor.keyInitializers) { $0.union($1) }
+        keyInitializers.formUnion(visitor.keyInitializers)
         aliases.formUnion(visitor.aliases)
         for (name, labels) in visitor.parameters {
             for (label, type) in labels { Self.mergeParameter(type, name: name, label: label, into: &parameters) }
@@ -102,8 +109,11 @@ public struct ProjectIndex: Sendable, Equatable {
     }
 
     /// Whether a call with the system's labels for `function` may go to an initializer of the project.
-    func mayOverload(_ function: String) -> Bool {
-        keyInitializers.contains { type, functions in functions.contains(function) && (type == function || aliases.contains(type)) }
+    func mayOverload(_ function: String, call: FunctionCallExprSyntax) -> Bool {
+        let labels = Set(call.arguments.compactMap { $0.label?.text })
+        return keyInitializers.contains {
+            $0.function == function && ($0.extendedType == function || aliases.contains($0.extendedType)) && $0.required.isSubset(of: labels)
+        }
     }
 
     /// Implicit member references (`.macSettingsHotkeyTitle`, `.Settings.title`) by enclosing
@@ -177,7 +187,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var prefixKeys: Set<ByteKey> = []
     var identifiers: Set<String> = []
     var declarations: Set<String> = []
-    var keyInitializers: [String: Set<String>] = [:]
+    var keyInitializers: Set<ProjectIndex.KeyInitializer> = []
     var aliases: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
@@ -196,7 +206,6 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        declarations.insert(node.name.text)
         record(parameters: node.signature.parameterClause.parameters, as: node.name.text)
         return .visitChildren
     }
@@ -212,9 +221,9 @@ private final class IndexVisitor: SyntaxVisitor {
             let parameters = node.signature.parameterClause.parameters
             for (function, signature) in APITables.localizationFunctions {
                 // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
-                let takesKey = parameters.contains { $0.firstName.text == signature.key && ($0.firstName.text != "_" || $0.type.trimmedDescription.contains("String")) }
-                let fits = parameters.allSatisfy { $0.firstName.text == signature.key || $0.defaultValue != nil || signature.others.contains($0.firstName.text) }
-                if takesKey, fits { keyInitializers[type, default: []].insert(function) }
+                guard let key = parameters.first(where: { $0.firstName.text == signature.key && !APITables.nonLiteralTypes.contains($0.type.trimmedDescription) }) else { continue }
+                let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil }.map(\.firstName.text))
+                if required.isSubset(of: signature.others) { keyInitializers.insert(.init(extendedType: type, function: function, required: required)) }
             }
         }
         return .visitChildren
@@ -222,7 +231,6 @@ private final class IndexVisitor: SyntaxVisitor {
 
     /// Memberwise initializers: stored `let`/`var` properties typed as localized strings.
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        declarations.insert(node.name.text)
         for member in node.memberBlock.members {
             guard let variable = member.decl.as(VariableDeclSyntax.self),
                 !variable.modifiers.contains(where: { $0.name.text == "static" })
@@ -236,24 +244,13 @@ private final class IndexVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        declarations.insert(node.name.text)
-        return .visitChildren
-    }
-
-    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        declarations.insert(node.name.text)
-        return .visitChildren
-    }
-
-    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-        declarations.insert(node.name.text)
-        return .visitChildren
-    }
-
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
         aliases.insert(node.name.text)
-        declarations.insert(node.name.text)
+        return .visitChildren
+    }
+
+    override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+        if let name = APITables.redeclaredFunction(token) { declarations.insert(name) }
         return .visitChildren
     }
 

@@ -23,6 +23,21 @@ enum APITables {
         "Text": ("_", ["tableName", "bundle", "comment"]),
     ]
 
+    /// The localization function a token declares something else as: a type, function, variable,
+    /// parameter, case, … Any place that is no reference to the name counts.
+    static func redeclaredFunction(_ token: TokenSyntax) -> String? {
+        guard case .identifier = token.tokenKind, let parent = token.parent else { return nil }
+        let name = token.text.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+        guard localizationFunctions[name] != nil, !parent.is(DeclReferenceExprSyntax.self), !parent.is(IdentifierTypeSyntax.self), !parent.is(MemberTypeSyntax.self)
+        else { return nil }
+        return name
+    }
+
+    /// Types whose parameters take no string literal.
+    static let nonLiteralTypes: Set<String> = [
+        "Date", "Int", "Double", "Float", "CGFloat", "Decimal", "Bool", "Character", "URL", "UUID", "Data", "Duration", "Image", "Text", "AttributedString", "NSAttributedString",
+    ]
+
     /// Whether the labels of `call` are those of the system's `function`.
     static func matchesSystem(_ call: FunctionCallExprSyntax, function: String) -> Bool {
         guard let signature = localizationFunctions[function], call.trailingClosure == nil else { return false }

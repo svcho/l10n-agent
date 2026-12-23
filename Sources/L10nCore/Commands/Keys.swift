@@ -140,7 +140,7 @@ public enum KeysCommand {
                 let relative = project.relativePath(file)
                 var edits: [(range: Range<Int>, text: String)] = []
                 // Tests, previews, debug-only and generated code count too: they would break on a missing key.
-                for site in scanner.scan(source: source.text, path: relative, includeSkipped: true)
+                for site in scanner.scanForUses(source: source.text, path: relative, isTest: project.isTestSource(file))
                 where [.localizedKey, .localizedText, .nonText].contains(site.kind) && (site.table ?? "Localizable") == target.tableName
                     && site.key.map({ $0.utf8.elementsEqual(old.utf8) || site.hasInterpolation && SwiftScanner.keyShape($0) == SwiftScanner.keyShape(old) }) == true
                 {

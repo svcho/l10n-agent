@@ -261,17 +261,14 @@ public struct SwiftScanner {
                     if Self.isTextOrComment(node) { arguments.add(node) } else { values.add(node) }
                     return .visitChildren
                 }
-                func note(_ signature: FunctionSignatureSyntax) {
-                    let labels = signature.parameterClause.parameters.map(\.firstName.text)
-                    if labels.contains("localized") || labels.contains("_"), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
-                }
                 /// Any type, since an extension may use another name for `String`.
                 override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-                    note(node.signature)
+                    let labels = node.signature.parameterClause.parameters.map(\.firstName.text)
+                    if labels.contains("localized") || labels.contains("_"), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
                     return .visitChildren
                 }
-                override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-                    if APITables.localizationFunctions[node.name.text] != nil { note(node.signature) }
+                override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+                    if ["String", "LocalizedStringResource"].contains(APITables.redeclaredFunction(token)) { hasOwnInitializer = true }
                     return .visitChildren
                 }
                 /// `defaultValue:` and `comment:` after the literal key of `String(localized:)` and
@@ -332,7 +329,15 @@ public struct SwiftScanner {
     /// find every use of a key).
     public func scan(source: String, path: String, includeSkipped: Bool = false) -> [StringSite] {
         let isSkippedFile = Self.isSkipped(path: path, source: source)
-        if !includeSkipped, isSkippedFile { return [] }
+        return isSkippedFile && !includeSkipped ? [] : scan(source: source, path: path, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile)
+    }
+
+    /// Finds every lookup of a file that lint may skip (`isTest`: by its target).
+    func scanForUses(source: String, path: String, isTest: Bool) -> [StringSite] {
+        scan(source: source, path: path, includeSkipped: true, isSkippedFile: isTest || Self.isSkipped(path: path, source: source))
+    }
+
+    private func scan(source: String, path: String, includeSkipped: Bool, isSkippedFile: Bool) -> [StringSite] {
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
         let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile)
@@ -868,10 +873,10 @@ private final class ScanVisitor: SyntaxVisitor {
 
         // Localization APIs. `PDF.Text("…")` is a type of its own, whatever its name.
         // Inside `\(…)`, a `Text` or `NSLocalizedString` may be one the project declares somewhere.
-        let isShadowed = isStrict && !isQualified(call.calledExpression) && index.declarations.contains(callee)
-        let isForeign = isShadowed || isForeignType(call.calledExpression)
+        if isStrict, !isQualified(call.calledExpression), index.declarations.contains(callee) { return nil }
+        let isForeign = isForeignType(call.calledExpression)
         // Nor may the call go to an initializer of the project (`String(localized: id, from: registry)`).
-        if isStrict, !APITables.matchesSystem(call, function: callee) || index.mayOverload(callee) { return nil }
+        if isStrict, isForeign || !APITables.matchesSystem(call, function: callee) || index.mayOverload(callee, call: call) { return nil }
         switch callee {
         case _ where isForeign:
             break

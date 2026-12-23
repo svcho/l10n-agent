@@ -80,6 +80,9 @@ struct RerunRegressionTests {
             "extension String {\n#if os(macOS)\ninit(localized id: String) { self = id }\n#endif\n}\n" + #"let a = "\(Swift.String(localized: "home.sub"))""#,
             #"extension Text { init(_ id: String, table: RemoteTable) {} }; let a = "\(SwiftUI.Text("home.sub", table: .ui))""#,
             #"let a = "\(Foundation.LocalizedStringResource("home.sub") { "registry:" + $0 })""#,
+            #"typealias ID = String; extension Text { init(_ id: ID) {} }; let a = "\(Text("home.sub"))""#,
+            #"let Text: (String) -> String = { $0 }; let a = "\(Text("home.sub"))""#,
+            #"typealias LocalizedStringKey = String; func Text(_ id: LocalizedStringKey) -> String { id }; let a = "\(Text("home.sub"))""#,
             "#if DEBUG\n" + #"let a = Text(name ?? "home.sub")"# + "\n#endif", "#Preview { Badge().badge(\"home.sub\") }",
             #"func string(forKey: LocalizedStringKey) {}; let a = "\(store.string(forKey: "home.sub"))""#,
             #"let a = load(("ho" as String) + "me.sub")"#,
@@ -106,6 +109,7 @@ struct RerunRegressionTests {
         "extension String { init(store: Bundle = .main, localized id: String, defaultValue: String) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
         "func String(localized: String, defaultValue: String, from: Bundle) {}\nlet a = \"\\(String(localized: \"remote.id\", defaultValue: \"Cancel\", from: .main))\"\n",
         "func String(localized: String, defaultValue: String) {}\nlet a = String(localized: \"remote.id\", defaultValue: \"Cancel\")\n",
+        "private let String = Translator()\nlet a = String(localized: \"legacy.cancel\", defaultValue: \"Cancel\")\n",
         "typealias Alias = String\nextension Alias { init(localized key: String, defaultValue: String, store: Bundle) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Can\\(suffix)\", store: .main)\n",
         "let a = NSLocalizedString(\"server.cancel\", defaultValue: \"Cancel\")\n",
         "extension String { init(localized key: String, defaultValue: String) { self = load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
@@ -567,12 +571,16 @@ struct RerunRegressionTests {
         let root = try TestSupport.makeProject([
             "App.xcodeproj/project.pbxproj": pbxproj,
             "AppTests/Polling.swift": "final class Poller { func f() { label.text = \"Waiting for sync\" } }\n",
+            "AppTests/Route.swift": "let a = Text(name ?? \"route.old\")\n",
             "App/V.swift": "final class Screen { func f() { label.text = \"Shown for sure\" } }\n",
+            "Localizable.xcstrings": TestSupport.catalogJSON(["route.old": TestSupport.manual("Route")]),
         ])
         let project = try Project.discover(root: root)
         #expect(project.xcode.testFolders.map(\.lastPathComponent) == ["AppTests"])
         #expect(try lint(root, rules: ["L10N001"]).map(\.file) == ["App/V.swift"])
-        #expect(DoctorCommand.swiftFilesDetail(project) == "1 Swift file(s) scanned (1 test or generated file(s) skipped)")
+        #expect(DoctorCommand.swiftFilesDetail(project) == "1 Swift file(s) scanned (2 test or generated file(s) skipped)")
+        // `keys rename` reads them, but does not rewrite text that may be shown as it is.
+        #expect(try KeysCommand.rename(project: project, from: "route.old", to: "route.new", updateCode: true).rejected["route.old"]?.contains("plain or built string") == true)
     }
 
     @Test func wrappedTranslationsAreReported() async throws {
