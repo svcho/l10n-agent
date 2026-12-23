@@ -67,7 +67,7 @@ public struct Linter {
     public let index: ProjectIndex
 
     public init(project: Project) {
-        self.init(project: project, index: ProjectIndex.build(files: project.swiftFiles))
+        self.init(project: project, index: ProjectIndex.build(project: project))
     }
 
     public init(project: Project, index: ProjectIndex) {

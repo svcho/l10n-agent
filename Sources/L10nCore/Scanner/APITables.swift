@@ -33,9 +33,14 @@ enum APITables {
         return name
     }
 
+    /// Protocols of the system that types of localization functions conform to.
+    static let localizationProtocols: Set<String> = [
+        "StringProtocol", "ExpressibleByStringLiteral", "ExpressibleByStringInterpolation", "View", "Equatable", "Hashable", "Sendable", "Codable", "Decodable", "Encodable",
+    ]
+
     /// Types whose parameters take no string literal.
     static let nonLiteralTypes: Set<String> = [
-        "Date", "Int", "Double", "Float", "CGFloat", "Decimal", "Bool", "Character", "URL", "UUID", "Data", "Duration", "Image", "Text", "AttributedString", "NSAttributedString",
+        "Date", "Int", "Double", "Float", "CGFloat", "Decimal", "Bool", "URL", "UUID", "Data", "Duration", "Image", "Text", "AttributedString", "NSAttributedString",
     ]
 
     /// Whether the labels of `call` are those of the system's `function`.

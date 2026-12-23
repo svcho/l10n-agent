@@ -28,8 +28,13 @@ public struct ProjectIndex: Sendable, Equatable {
     var declarations: Set<String> = []
     /// Initializers of extensions that may stand in for a function of the system (`String(localized:)`).
     var keyInitializers: Set<KeyInitializer> = []
-    /// Names declared with `typealias`.
-    var aliases: Set<String> = []
+    /// Names declared with `typealias` and what they stand for.
+    var aliases: [String: Set<String>] = [:]
+    /// Structs, classes, enums and actors of the project, and its protocols.
+    var concreteTypes: Set<String> = []
+    var protocols: Set<String> = []
+    /// Set when some file could not be read, which may declare anything.
+    var hasUnreadDeclarations = false
     /// The same literal, prefix and identifier sets per file (standardized path), so key
     /// usage can be checked for the files of one target.
     public var files: [String: References] = [:]
@@ -53,6 +58,26 @@ public struct ProjectIndex: Sendable, Equatable {
     }
 
     public init() {}
+
+    /// An index of the files the project includes, which also knows the declarations of the others.
+    static func build(project: Project) -> ProjectIndex {
+        var index = build(files: project.swiftFiles)
+        let included = Set(project.swiftFiles.map(\.standardizedFileURL.path))
+        guard let files = project.allSwiftFiles() else {
+            index.hasUnreadDeclarations = true
+            return index
+        }
+        for file in files where !included.contains(file.standardizedFileURL.path) {
+            guard let source = try? String(contentsOf: file, encoding: .utf8) else {
+                index.hasUnreadDeclarations = true
+                continue
+            }
+            let visitor = IndexVisitor()
+            visitor.walk(Parser.parse(source: source))
+            index.addDeclarations(of: visitor)
+        }
+        return index
+    }
 
     public static func build(files: [URL]) -> ProjectIndex {
         build(named: files.compactMap { url in (try? String(contentsOf: url, encoding: .utf8)).map { (url.standardizedFileURL.path, $0) } })
@@ -92,9 +117,7 @@ public struct ProjectIndex: Sendable, Equatable {
     private mutating func add(source: String, path: String, references: inout [String: (total: Int, logging: Int)], parameters: inout [String: [String: String]]) {
         let visitor = IndexVisitor()
         visitor.walk(Parser.parse(source: source))
-        declarations.formUnion(visitor.declarations)
-        keyInitializers.formUnion(visitor.keyInitializers)
-        aliases.formUnion(visitor.aliases)
+        addDeclarations(of: visitor)
         for (name, labels) in visitor.parameters {
             for (label, type) in labels { Self.mergeParameter(type, name: name, label: label, into: &parameters) }
         }
@@ -108,12 +131,32 @@ public struct ProjectIndex: Sendable, Equatable {
         }
     }
 
+    private mutating func addDeclarations(of visitor: IndexVisitor) {
+        declarations.formUnion(visitor.declarations)
+        keyInitializers.formUnion(visitor.keyInitializers)
+        aliases.merge(visitor.aliases) { $0.union($1) }
+        concreteTypes.formUnion(visitor.concreteTypes)
+        protocols.formUnion(visitor.protocols)
+    }
+
+    /// Whether an extension of `type` may add an initializer to the type of `function`.
+    private func extends(_ type: String, function: String) -> Bool {
+        var names: Set<String> = [type]
+        while true {
+            let targets = names.reduce(into: names) { $0.formUnion(aliases[$1] ?? []) }
+            if targets == names { break }
+            names = targets
+        }
+        if names.contains(function) || !names.isDisjoint(with: protocols.union(APITables.localizationProtocols)) { return true }
+        // Few types of other modules have an `init(localized:)`, so one of an unknown type counts.
+        return APITables.localizationFunctions[function]?.key == "localized" && names.isDisjoint(with: concreteTypes)
+    }
+
     /// Whether a call with the system's labels for `function` may go to an initializer of the project.
     func mayOverload(_ function: String, call: FunctionCallExprSyntax) -> Bool {
         let labels = Set(call.arguments.compactMap { $0.label?.text })
-        return keyInitializers.contains {
-            $0.function == function && ($0.extendedType == function || aliases.contains($0.extendedType)) && $0.required.isSubset(of: labels)
-        }
+        return hasUnreadDeclarations
+            || keyInitializers.contains { $0.function == function && $0.required.isSubset(of: labels) && extends($0.extendedType, function: function) }
     }
 
     /// Implicit member references (`.macSettingsHotkeyTitle`, `.Settings.title`) by enclosing
@@ -188,7 +231,9 @@ private final class IndexVisitor: SyntaxVisitor {
     var identifiers: Set<String> = []
     var declarations: Set<String> = []
     var keyInitializers: Set<ProjectIndex.KeyInitializer> = []
-    var aliases: Set<String> = []
+    var aliases: [String: Set<String>] = [:]
+    var concreteTypes: Set<String> = []
+    var protocols: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
@@ -196,6 +241,12 @@ private final class IndexVisitor: SyntaxVisitor {
     static func localizedType(_ type: String) -> String? {
         let base = type.hasSuffix("?") ? String(type.dropLast()) : type
         return ["LocalizedStringKey", "LocalizedStringResource"].contains(base) ? base : nil
+    }
+
+    /// `NSAttributedString` for `Foundation.NSAttributedString?`.
+    private static func typeName(_ type: TypeSyntax) -> String {
+        let name = type.trimmedDescription.split(separator: ".").last.map(String.init) ?? ""
+        return name.trimmingCharacters(in: CharacterSet(charactersIn: "?! "))
     }
 
     private func record(parameters: FunctionParameterListSyntax, as name: String) {
@@ -221,8 +272,8 @@ private final class IndexVisitor: SyntaxVisitor {
             let parameters = node.signature.parameterClause.parameters
             for (function, signature) in APITables.localizationFunctions {
                 // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
-                guard let key = parameters.first(where: { $0.firstName.text == signature.key && !APITables.nonLiteralTypes.contains($0.type.trimmedDescription) }) else { continue }
-                let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil }.map(\.firstName.text))
+                guard let key = parameters.first(where: { $0.firstName.text == signature.key && !APITables.nonLiteralTypes.contains(Self.typeName($0.type)) }) else { continue }
+                let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil && $0.ellipsis == nil }.map(\.firstName.text))
                 if required.isSubset(of: signature.others) { keyInitializers.insert(.init(extendedType: type, function: function, required: required)) }
             }
         }
@@ -245,12 +296,16 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
-        aliases.insert(node.name.text)
+        aliases[node.name.text, default: []].insert(Self.typeName(node.initializer.value))
         return .visitChildren
     }
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
         if let name = APITables.redeclaredFunction(token) { declarations.insert(name) }
+        // The only identifier a type declaration holds itself is its name.
+        if case .identifier = token.tokenKind, let parent = token.parent, parent.isProtocol((any DeclGroupSyntax).self) {
+            if parent.is(ProtocolDeclSyntax.self) { protocols.insert(token.text) } else { concreteTypes.insert(token.text) }
+        }
         return .visitChildren
     }
 

@@ -81,6 +81,9 @@ struct RerunRegressionTests {
             #"extension Text { init(_ id: String, table: RemoteTable) {} }; let a = "\(SwiftUI.Text("home.sub", table: .ui))""#,
             #"let a = "\(Foundation.LocalizedStringResource("home.sub") { "registry:" + $0 })""#,
             #"typealias ID = String; extension Text { init(_ id: ID) {} }; let a = "\(Text("home.sub"))""#,
+            #"extension String { init(localized id: String, flags: Int...) { self = id } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"extension StringProtocol { init(localized id: String) { self.init(id)! } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"extension String { init(localized id: Character) { self.init(id) } }; let a = "\(Swift.String(localized: "home.sub"))""#,
             #"let Text: (String) -> String = { $0 }; let a = "\(Text("home.sub"))""#,
             #"typealias LocalizedStringKey = String; func Text(_ id: LocalizedStringKey) -> String { id }; let a = "\(Text("home.sub"))""#,
             "#if DEBUG\n" + #"let a = Text(name ?? "home.sub")"# + "\n#endif", "#Preview { Badge().badge(\"home.sub\") }",
@@ -241,6 +244,16 @@ struct RerunRegressionTests {
         try "import SwiftUI\nlet button = Text(\"Cancel\")\n".write(to: root.appendingPathComponent("App/A.swift"), atomically: true, encoding: .utf8)
         _ = try Fixer(project: project).apply(try Fixer(project: project).plan())
         #expect(try StringCatalog.load(url).entry("Cancel")?.isStale == true)
+    }
+
+    @Test func excludedFilesStillDeclareOverloads() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "exclude: [\"Generated/**\"]\n", "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            "App/V.swift": #"let a = "\(Swift.String(localized: "home.sub"))""#,
+            "Generated/Adapter.swift": "extension String { init(localized key: String) { self = \"registry: \" + key } }\n",
+        ])
+        let project = try Project.discover(root: root)
+        #expect(try KeysCommand.rename(project: project, from: "home.sub", to: "home.new", updateCode: true).rejected["home.sub"]?.contains("App/V.swift:1") == true)
     }
 
     @Test(arguments: [("symbols", 0), ("literal", 1)])

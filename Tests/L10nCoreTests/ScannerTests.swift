@@ -143,8 +143,8 @@ struct ScannerTests {
         #expect(indexed(#"typealias LocalizedStringKey = String; func f(key: Optional<LocalizedStringKey>) { let a = "\(Text(key ?? "home.sub"))" }"#).isEmpty)
         // Only initializers such a call could go to make it ambiguous.
         for other in [
-            "extension Banner { init(localized id: String) {} }",
-            "extension Text { init(_ date: Date) {}; init(_ text: String, bundle: Bundle) {}; init(_ value: NSAttributedString) {} }",
+            "struct Banner {}; extension Banner { init(localized id: String) {} }", "typealias Theme = Color; extension Theme { init(_ hex: String) {} }",
+            "extension Text { init(_ date: Date) {}; init(_ text: String, bundle: Bundle) {}; init(_ value: Foundation.NSAttributedString) {} }",
             "extension String { init(localized id: String, from: Registry) {} }",
         ] {
             #expect(indexed(other + "\n" + #"let a = "\(String(localized: "home.sub")) \(Text("home.on"))""#).count == 2, "\(other)")

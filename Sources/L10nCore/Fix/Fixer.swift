@@ -449,7 +449,6 @@ public struct Fixer {
         /// Plan index → reason.
         var skipped: [Int: String] = [:]
         var catalogs: [String: StringCatalog] = [:]
-        var index = ProjectIndex()
     }
 
     /// Validates a plan. The plan is treated as untrusted input (it may come from an agent or
@@ -464,7 +463,6 @@ public struct Fixer {
             throw L10nError.planConflict("the plan uses \(plan.codeStyle) style but the project uses \(projectStyle); re-run fix to plan again")
         }
         let linter = Linter(project: project)
-        prepared.index = linter.index
         let options = LintOptions(rules: Self.fixableRules, code: true, catalogs: false)
         let projectFiles = Set(project.swiftFiles.map { project.relativePath($0) })
         let catalogIndex = Linter.CatalogKeyIndex(try project.catalogURLs.map { try StringCatalog.load($0) })
