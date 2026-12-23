@@ -679,14 +679,14 @@ public struct Fixer {
         // An English-text key stays live while any remaining literal could be a use of it, whatever
         // API, cast or skipped region it is in: `keys remove` deletes stale keys with their translations.
         // `nil` when a file cannot be read: then nothing is known to be unused.
-        var remainingLiterals: Set<ByteKey>? = []
+        var remainingUses: SwiftScanner.LiteralUses? = SwiftScanner.LiteralUses()
         if appliedItems.contains(where: { $0.migrateFrom != nil }) {
-            for url in project.swiftFiles {
+            for url in project.unfilteredSwiftFiles() {
                 guard let source = pendingSources[project.relativePath(url)] ?? (try? SourceText.read(url)) else {
-                    remainingLiterals = nil
+                    remainingUses = nil
                     break
                 }
-                remainingLiterals?.formUnion(SwiftScanner.literalKeyShapes(in: source.text))
+                remainingUses?.add(source: source.text)
             }
         }
         var added: Set<CatalogKey> = []
@@ -741,7 +741,7 @@ public struct Fixer {
                 }
                 // Mark the English-text key stale once no code references it anymore
                 // (Xcode recomputes extractionState on the next build either way).
-                if let remainingLiterals, !remainingLiterals.contains(SwiftScanner.keyShape(migrateFrom)) {
+                if let remainingUses, !remainingUses.mayUse(migrateFrom), !project.config.keys.dynamicPrefixes.contains(where: { migrateFrom.hasPrefix($0) }) {
                     old.extractionState = "stale"
                     target.setEntry(migrateFrom, old)
                 }

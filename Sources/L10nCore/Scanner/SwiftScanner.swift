@@ -85,25 +85,57 @@ public struct SwiftScanner {
         return ScanVisitor.mergeTextSegments(result)
     }
 
-    /// Every string literal of a file as the key Xcode would extract for it, in the form of
-    /// `keyShape`. The text and comment arguments of localization calls are left out.
-    static func literalKeyShapes(in source: String) -> Set<ByteKey> {
-        final class Visitor: SyntaxVisitor {
-            var shapes: Set<ByteKey> = []
-            override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-                let argument = node.parent?.as(LabeledExprSyntax.self)
-                let callee = argument?.parent?.parent?.as(FunctionCallExprSyntax.self)?.calledExpression.trimmedDescription ?? ""
-                let isTextOrComment =
-                    ["defaultValue", "comment"].contains(argument?.label?.text ?? "") && ["String", "LocalizedStringResource", "NSLocalizedString"].contains(callee)
-                if !isTextOrComment, let segments = SwiftScanner.segments(of: node) {
-                    shapes.insert(SwiftScanner.keyShape(ScanVisitor.xcodeKey(for: segments)))
+    /// Decoded text before the first interpolation (`"settings.\(name)"` → `settings.`);
+    /// `nil` without interpolation or without leading text.
+    static func builtPrefix(of literal: StringLiteralExprSyntax) -> String? {
+        guard let segments = segments(of: literal), segments.count > 1, case .text(let prefix)? = segments.first else { return nil }
+        return prefix
+    }
+
+    /// Whether a literal with this static prefix may build `key` at runtime. Shorter prefixes
+    /// count only as a whole key segment (`a.`), or `"v\(version)"` would match half the catalog.
+    static func mayBuild(_ key: String, prefix: String) -> Bool {
+        (prefix.count >= 3 || prefix.hasSuffix(".")) && key.hasPrefix(prefix)
+    }
+
+    /// What the string literals of some files could look up, whatever they are passed to.
+    struct LiteralUses {
+        private var shapes: Set<ByteKey> = []
+        private var prefixes: Set<String> = []
+
+        /// Adds every literal except the text and comment arguments of localization calls.
+        mutating func add(source: String) {
+            final class Visitor: SyntaxVisitor {
+                var uses = LiteralUses()
+                override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+                    if !Self.isTextOrComment(node), let segments = SwiftScanner.segments(of: node) {
+                        uses.shapes.insert(SwiftScanner.keyShape(ScanVisitor.xcodeKey(for: segments)))
+                        if let prefix = SwiftScanner.builtPrefix(of: node) { uses.prefixes.insert(prefix) }
+                    }
+                    return .visitChildren
                 }
-                return .visitChildren
+                /// `defaultValue:` and `comment:` after the key of `String(localized:)`,
+                /// `LocalizedStringResource(_:)` and `NSLocalizedString(_:)`.
+                static func isTextOrComment(_ node: StringLiteralExprSyntax) -> Bool {
+                    guard let argument = node.parent?.as(LabeledExprSyntax.self), ["defaultValue", "comment"].contains(argument.label?.text ?? ""),
+                        let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first
+                    else { return false }
+                    switch call.calledExpression.trimmedDescription {
+                    case "String": return first.label?.text == "localized"
+                    case "LocalizedStringResource", "NSLocalizedString": return first.label == nil
+                    default: return false
+                    }
+                }
             }
+            let visitor = Visitor(viewMode: .sourceAccurate)
+            visitor.walk(Parser.parse(source: source))
+            shapes.formUnion(visitor.uses.shapes)
+            prefixes.formUnion(visitor.uses.prefixes)
         }
-        let visitor = Visitor(viewMode: .sourceAccurate)
-        visitor.walk(Parser.parse(source: source))
-        return visitor.shapes
+
+        func mayUse(_ key: String) -> Bool {
+            shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0) }
+        }
     }
 
     /// A key with its format specifiers blanked, since syntax can only guess their types.

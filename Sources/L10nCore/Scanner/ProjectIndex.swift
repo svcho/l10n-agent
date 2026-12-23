@@ -196,20 +196,8 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        var text = ""
-        var interpolated = false
-        for segment in node.segments {
-            switch segment {
-            case .stringSegment(let part):
-                if !interpolated { text += part.content.text }
-            case .expressionSegment:
-                if !interpolated, !text.isEmpty { literalPrefixes.insert(text) }
-                interpolated = true
-            }
-        }
-        if !interpolated, let value = node.representedLiteralValue {
-            literals.insert(ByteKey(value))
-        }
+        if let prefix = SwiftScanner.builtPrefix(of: node) { literalPrefixes.insert(prefix) }
+        if let value = node.representedLiteralValue { literals.insert(ByteKey(value)) }
         return .visitChildren
     }
 

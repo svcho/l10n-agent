@@ -73,7 +73,7 @@ struct RerunRegressionTests {
         // Plain and built strings refuse the rename, however the literal is spelled.
         for source in [
             #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
-            #"let a = "home.sub" as Custom.LocalizedStringKey"#,
+            #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#,
         ] {
             let (root, app) = try project(source)
             let result = try rename(app, updateCode: true)
@@ -88,7 +88,7 @@ struct RerunRegressionTests {
         "let a = \"\\(String(localized: \"Cancel\" as String.LocalizationValue))!\"\n", "let a = Button(\"Cancel\" as LocalizedStringKey) {}\n",
         "let a = String(localized: \"Cancel\" as String /* c */ . LocalizationValue)\n", "let a = \"Cancel\" as LocalizedStringResource\n",
         "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
-        "let a = field(defaultValue: \"Cancel\")\n",
+        "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = load(\"Can\\(suffix)\")\n",
     ])
     func fixKeepsTextKeysUsedInCodeItCannotRewriteLive(skipped: String) throws {
         let root = try TestSupport.makeProject([
@@ -102,6 +102,33 @@ struct RerunRegressionTests {
         #expect(result.filesChanged == ["App/A.swift"], "\(skipped) is not rewritten")
         #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).entry("Cancel")?.isStale == false)
         #expect(try KeysCommand.remove(project: project, keys: ["Cancel"]).removed.isEmpty)
+    }
+
+    @Test(arguments: ["exclude: [\"Legacy/**\"]", "include: [\"App/**\"]", "keys:\n  dynamicPrefixes: [\"Ca\"]"])
+    func staleMarkingCoversFilteredFilesAndDynamicPrefixes(config: String) throws {
+        let use = config.hasPrefix("keys") ? "let a = load(name)\n" : "let a = String(localized: \"Cancel\")\n"
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n\(config)\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["Cancel": TestSupport.entry(["de": TestSupport.unit("Abbrechen")], manual: false)]),
+            "App/A.swift": "import SwiftUI\nlet button = Text(\"Cancel\")\n",
+            "Legacy/B.swift": use,
+        ])
+        let project = try Project.discover(root: root)
+        #expect(try Fixer(project: project).apply(try Fixer(project: project).plan()).filesChanged == ["App/A.swift"])
+        #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).entry("Cancel")?.isStale == false)
+    }
+
+    @Test func keysBuiltFromShortOrEscapedPrefixesAreUsed() throws {
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([
+                "a.sub": TestSupport.manual("Sub"), "menu.item1": TestSupport.manual("Item"), "version.title": TestSupport.manual("Version"),
+            ]),
+            "App/V.swift": #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)"]"#,
+        ])
+        let project = try Project.discover(root: root)
+        #expect(try lint(root, rules: ["L10N106"]).map(\.key) == ["version.title"])
+        #expect(try KeysCommand.remove(project: project, keys: ["a.sub", "menu.item1", "version.title"]).removed == ["version.title"])
+        #expect(try KeysCommand.rename(project: project, from: "a.sub", to: "home.subtitle", updateCode: true).renamed.isEmpty)
     }
 
     @Test func staleMarkingIgnoresGuessedSpecifiers() throws {

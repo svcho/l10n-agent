@@ -239,6 +239,23 @@ public struct Project: Sendable {
         )
     }
 
+    /// Every Swift file under the root, `include`/`exclude` globs ignored: excluded code is not
+    /// linted, but it still compiles and can use a key.
+    func unfilteredSwiftFiles() -> [URL] {
+        if config.include.isEmpty, config.exclude.isEmpty { return swiftFiles }
+        let resolvedRoot = root.resolvingSymlinksInPath().path
+        var files = Set(swiftFiles)
+        let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [])
+        while let url = enumerator?.nextObject() as? URL {
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                if Self.skippedDirectories.contains(url.lastPathComponent) || url.lastPathComponent.hasPrefix(".") { enumerator?.skipDescendants() }
+            } else if url.pathExtension == "swift", url.resolvingSymlinksInPath().path.hasPrefix(resolvedRoot + "/") {
+                files.insert(url.standardizedFileURL)
+            }
+        }
+        return Array(files)
+    }
+
     /// Files of test-only folders from the pbxproj; scanned like test files (never).
     public func isTestSource(_ file: URL) -> Bool {
         let path = file.standardizedFileURL.path

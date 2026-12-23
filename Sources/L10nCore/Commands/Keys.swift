@@ -307,18 +307,9 @@ public enum KeysCommand {
                 super.init(viewMode: .sourceAccurate)
             }
             override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-                var prefix = ""
-                var interpolated = false
-                for segment in node.segments {
-                    switch segment {
-                    case .stringSegment(let text): if !interpolated { prefix += text.content.text }
-                    case .expressionSegment: interpolated = true
-                    }
-                    if interpolated { break }
-                }
                 let line = converter.location(for: node.positionAfterSkippingLeadingTrivia).line
-                if interpolated {
-                    if prefix.count >= 3, key.hasPrefix(prefix) { lines.append(line) }
+                if let prefix = SwiftScanner.builtPrefix(of: node) {
+                    if SwiftScanner.mayBuild(key, prefix: prefix) { lines.append(line) }
                 } else if node.representedLiteralValue?.utf8.elementsEqual(key.utf8) == true {
                     let range = SwiftScanner.contentRange(of: node)
                     if range.map({ !lookups.contains($0) }) ?? true { lines.append(line) }
