@@ -91,11 +91,11 @@ public struct JSONParser {
 
     private mutating func parseObject() throws -> JSONObject {
         index += 1
-        var members: [JSONObject.Member] = []
+        var object = JSONObject()
         skipWhitespace()
         if index < bytes.count, bytes[index] == UInt8(ascii: "}") {
             index += 1
-            return JSONObject(members)
+            return object
         }
         while true {
             skipWhitespace()
@@ -106,10 +106,9 @@ public struct JSONParser {
             index += 1
             skipWhitespace()
             let value = try parseValue()
-            if members.contains(where: { $0.key.utf8.elementsEqual(key.utf8) }) {
+            guard object.insertIfAbsent(key, value: value) else {
                 throw error("Duplicate object key \"\(key)\"")
             }
-            members.append(JSONObject.Member(key: key, value: value))
             skipWhitespace()
             guard index < bytes.count else { throw error("Unterminated object") }
             if bytes[index] == UInt8(ascii: ",") {
@@ -118,7 +117,7 @@ public struct JSONParser {
             }
             if bytes[index] == UInt8(ascii: "}") {
                 index += 1
-                return JSONObject(members)
+                return object
             }
             throw error("Expected ',' or '}'")
         }

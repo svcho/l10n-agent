@@ -58,6 +58,37 @@ struct RerunRegressionTests {
     }
 
     // R2
+    @Test func bulkRemovalPreservesRequestOrderAndRejectsRepeats() throws {
+        let keys = (0..<40).map { "item.\($0)" }
+        let root = try TestSupport.makeProject([
+            "Localizable.xcstrings": TestSupport.catalogJSON(Dictionary(uniqueKeysWithValues: keys.map { ($0, TestSupport.manual("Item")) }))
+        ])
+        let project = try Project.discover(root: root)
+        let requested = Array(keys.prefix(20).reversed())
+        let result = try KeysCommand.remove(project: project, keys: requested + [keys[0]], catalog: "Localizable.xcstrings")
+        #expect(result.removed == requested)
+        #expect(result.rejected[keys[0]] == "not found in Localizable.xcstrings")
+        let remaining = try StringCatalog.load(root.appendingPathComponent("Localizable.xcstrings"))
+        #expect(Set(remaining.keys) == Set(keys.dropFirst(20)))
+    }
+
+    @Test func statusChecksOnlyRecordedFingerprintsPerLocale() throws {
+        let root = try TestSupport.makeProject([
+            "Localizable.xcstrings": TestSupport.catalogJSON([
+                "item.title": TestSupport.manual("Title", translations: ["de": TestSupport.unit("Titel"), "fr": TestSupport.unit("Titre"), "es": TestSupport.unit("Título")])
+            ])
+        ])
+        let project = try Project.discover(root: root)
+        let entry = try #require(try project.loadCatalogs().first?.entry("item.title"))
+        let hash = FingerprintStore.sourceFingerprint(entry.sourceNode(key: "item.title", sourceLanguage: "en"))
+        var store = try FingerprintStore.load(root: root)
+        store.set(catalog: "Localizable.xcstrings", key: "item.title", locale: "de", fingerprint: "old")
+        store.set(catalog: "Localizable.xcstrings", key: "item.title", locale: "fr", fingerprint: hash)
+        try store.save()
+        let status = try #require(try StatusCommand.run(project: project).catalogs.first)
+        #expect(Dictionary(uniqueKeysWithValues: status.locales.map { ($0.locale, $0.stale) }) == ["de": 1, "fr": 0, "es": 0])
+    }
+
     @Test func keysRemoveRefusesReferencedKeys() throws {
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON([

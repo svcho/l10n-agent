@@ -56,17 +56,19 @@ public enum StatusCommand {
                     withoutText += 1
                     continue
                 }
-                let fingerprint = FingerprintStore.sourceFingerprint(sourceNode)
+                var fingerprint: String?
                 for locale in locales {
                     perLocale[locale]!.total += 1
-                    guard TranslationEngine.isComplete(entry.localization(locale), source: sourceNode, locale: locale, overrides: project.config.pluralCategories),
-                        let leaves = entry.localization(locale)?.leaves
+                    let localization = entry.localization(locale)
+                    guard TranslationEngine.isComplete(localization, source: sourceNode, locale: locale, overrides: project.config.pluralCategories),
+                        let leaves = localization?.leaves
                     else {
                         perLocale[locale]!.missing += 1
                         continue
                     }
-                    if let recorded = fingerprints.fingerprint(catalog: path, key: key, locale: locale), recorded != fingerprint {
-                        perLocale[locale]!.stale += 1
+                    if let recorded = fingerprints.fingerprint(catalog: path, key: key, locale: locale) {
+                        if fingerprint == nil { fingerprint = FingerprintStore.sourceFingerprint(sourceNode) }
+                        if recorded != fingerprint { perLocale[locale]!.stale += 1 }
                     }
                     if leaves.allSatisfy(\.unit.isApproved) {
                         perLocale[locale]!.approved += 1

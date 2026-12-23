@@ -54,34 +54,71 @@ public struct JSONObject: Equatable, Sendable {
         }
     }
 
-    public var members: [Member]
+    // Most objects are tiny string units. Only wide objects such as a catalog's
+    // strings table need an index. Keep storage in input order for round trips.
+    private static let indexThreshold = 16
+    private var storage: [Member]
+    private var positions: [ByteKey: Int]?
+
+    public var members: [Member] {
+        get { storage }
+        set { self = JSONObject(newValue) }
+    }
 
     public init(_ members: [Member] = []) {
-        self.members = members
+        storage = members
+        rebuildIndex()
     }
 
     public init(_ pairs: KeyValuePairs<String, JSONValue>) {
-        self.members = pairs.map { Member(key: $0.key, value: $0.value) }
+        self.init(pairs.map { Member(key: $0.key, value: $0.value) })
     }
 
-    public var keys: [String] { members.map(\.key) }
-    public var isEmpty: Bool { members.isEmpty }
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.storage == rhs.storage
+    }
+
+    public var keys: [String] { storage.map(\.key) }
+    public var isEmpty: Bool { storage.isEmpty }
+
+    private mutating func rebuildIndex() {
+        guard storage.count >= Self.indexThreshold else {
+            positions = nil
+            return
+        }
+        // Public initializers allow duplicate members. Lookup returns the first.
+        positions = Dictionary(storage.enumerated().map { (ByteKey($0.element.key), $0.offset) }, uniquingKeysWith: { first, _ in first })
+    }
 
     private func index(of key: String) -> Int? {
-        members.firstIndex { $0.key.utf8.elementsEqual(key.utf8) }
+        if let positions { return positions[ByteKey(key)] }
+        return storage.firstIndex { $0.key.utf8.elementsEqual(key.utf8) }
+    }
+
+    mutating func insertIfAbsent(_ key: String, value: JSONValue) -> Bool {
+        guard !contains(key) else { return false }
+        appendNew(key, value: value)
+        return true
+    }
+
+    private mutating func appendNew(_ key: String, value: JSONValue) {
+        positions?[ByteKey(key)] = storage.count
+        storage.append(Member(key: key, value: value))
+        if storage.count == Self.indexThreshold { rebuildIndex() }
     }
 
     public subscript(key: String) -> JSONValue? {
-        get { index(of: key).map { members[$0].value } }
+        get { index(of: key).map { storage[$0].value } }
         set {
             if let newValue {
                 if let existing = index(of: key) {
-                    members[existing].value = newValue
+                    storage[existing].value = newValue
                 } else {
-                    members.append(Member(key: key, value: newValue))
+                    appendNew(key, value: newValue)
                 }
             } else if let existing = index(of: key) {
-                members.remove(at: existing)
+                storage.remove(at: existing)
+                rebuildIndex()
             }
         }
     }

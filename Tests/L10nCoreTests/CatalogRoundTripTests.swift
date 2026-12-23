@@ -11,6 +11,58 @@ import Testing
 ///   4. Foundation's JSONSerialization parses our output to the same value tree as our parser.
 @Suite("Catalog round-trip properties")
 struct CatalogRoundTripTests {
+    @Test func wideObjectMaintainsExactKeyPositions() throws {
+        var object = JSONObject()
+        for i in 0..<64 { object["key\(i)"] = .number(String(i)) }
+        object["é"] = .bool(true)
+        object["e\u{301}"] = .bool(false)
+        let original = object
+        let serialized = XcodeJSONWriter.string(.object(object))
+        let parsed = try JSONParser.parse(serialized)
+        #expect(parsed["é"] == .bool(true))
+        #expect(parsed["e\u{301}"] == .bool(false))
+        #expect(XcodeJSONWriter.string(parsed) == serialized)
+        #expect(throws: JSONParseError.self) {
+            try JSONParser.parse(String(serialized.dropLast()) + #", "key0": null}"#)
+        }
+
+        object["key0"] = nil
+        object["key1"] = .null
+        object.members.reverse()
+        object.members[0].key = "renamed"
+        #expect(object["renamed"] == .bool(false))
+        #expect(object["e\u{301}"] == nil)
+        #expect(object["é"] == .bool(true))
+        #expect(object["key1"] == .null)
+        #expect(original["key0"] == .number("0"))
+        #expect(original["key1"] == .number("1"))
+
+        object.members.insert(.init(key: "key2", value: .null), at: 0)
+        #expect(object["key2"] == .null)
+        object["key2"] = nil
+        #expect(object["key2"] == .number("2"))
+        for i in 2..<64 { object["key\(i)"] = nil }
+        #expect(object["key1"] == .null)
+        #expect(object["key2"] == nil)
+    }
+
+    @Test func editingWideCatalogPreservesCopiesAndRootOrder() {
+        var catalog = StringCatalog.empty(url: URL(fileURLWithPath: "Localizable.xcstrings"), sourceLanguage: "en")
+        let order = catalog.root.keys
+        for i in 0..<64 { catalog.setEntry("key\(i)", CatalogEntry()) }
+        let snapshot = catalog
+        catalog.setEntry("key0", nil)
+        catalog.setEntry("key63", CatalogEntry(raw: JSONObject(["comment": .string("Updated")])))
+        catalog.setEntry("key64", CatalogEntry())
+        #expect(catalog.root.keys == order)
+        #expect(catalog.entry("key0") == nil)
+        #expect(catalog.entry("key63")?.raw["comment"] == .string("Updated"))
+        #expect(catalog.contains("key64"))
+        #expect(snapshot.contains("key0"))
+        #expect(snapshot.entry("key63")?.raw["comment"] == nil)
+        #expect(!snapshot.contains("key64"))
+    }
+
     @Test func generatedCatalogsRoundTrip() throws {
         var rng = SplitMix64(seed: 0x5EED_C47A_106)
         for iteration in 0..<300 {

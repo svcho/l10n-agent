@@ -76,8 +76,15 @@ public struct StringCatalog: Sendable {
 
     public mutating func setEntry(_ key: String, _ entry: CatalogEntry?) {
         var strings = self.strings
+        // Release the root's reference before mutating so repeated edits can
+        // reuse the member array and index. Keep the table's slot in order.
+        root["strings"] = .null
         strings[key] = entry.map { .object($0.raw) }
         self.strings = strings
+    }
+
+    mutating func removeEntries(_ keys: Set<ByteKey>) {
+        strings = JSONObject(strings.members.filter { !keys.contains(ByteKey($0.key)) })
     }
 
     public var entries: [(key: String, entry: CatalogEntry)] {

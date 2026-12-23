@@ -51,6 +51,8 @@ public enum KeysCommand {
             var catalogs = CatalogSet(project: project)
             var references: [String: ProjectIndex.References] = [:]
             var fingerprints = try FingerprintStore.load(root: project.root)
+            // Validate in request order, then compact each table and rebuild its index once.
+            var removals: [String: Set<ByteKey>] = [:]
             for key in keys {
                 let path: String
                 switch catalogs.resolve(key, explicit: catalog) {
@@ -60,7 +62,12 @@ public enum KeysCommand {
                 case .success(let found):
                     path = found
                 }
-                guard var target = catalogs.loaded[path], let entry = target.entry(key) else { continue }
+                let byteKey = ByteKey(key)
+                if removals[path]?.contains(byteKey) == true {
+                    result.rejected[key] = catalog == nil ? "not found in any readable catalog" : "not found in \(path)"
+                    continue
+                }
+                guard let target = catalogs.loaded[path], let entry = target.entry(key) else { continue }
                 if !force {
                     if buildTables.contains(target.tableName) {
                         result.rejected[key] = "\(target.tableName) keys are used by the build, not by Swift code; pass --force to remove anyway"
@@ -77,10 +84,13 @@ public enum KeysCommand {
                         continue
                     }
                 }
-                target.setEntry(key, nil)
-                catalogs.update(path, target)
+                removals[path, default: []].insert(byteKey)
                 fingerprints.remove(catalog: path, key: key)
                 result.removed.append(key)
+            }
+            for (path, removed) in removals {
+                catalogs.loaded[path]?.removeEntries(removed)
+                catalogs.changed.insert(path)
             }
             try commit(catalogs: catalogs, fingerprints: fingerprints, sources: [:], project: project, result: &result)
             return result

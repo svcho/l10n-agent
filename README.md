@@ -48,7 +48,7 @@ Then open the catalog in Xcode, review the machine translations (state *Needs Re
 
 ### Source of truth and review states
 
-The tool reads and writes `.xcstrings` files losslessly: unknown fields are kept and the output is byte-identical to what Xcode 27.3 and later write (verified against `xcstringstool` in the test suite). Earlier Xcode versions order keys differently, so the first write to a catalog they saved also reorders it. One exception: when two keys differ only in Unicode composition (`é` as one or two code points), Xcode 27.3 merges them and drops the second one's content, while this tool keeps both. It uses Xcode's own translation states:
+The tool reads and writes `.xcstrings` files losslessly: unknown fields are kept and the output is byte-identical to what Xcode 27.3 and later write (verified against `xcstringstool` in the test suite). Earlier Xcode versions order keys differently, so the first write to a catalog they saved also reorders it. One exception: when two keys differ only in Unicode composition (`é` as one or two code points), Xcode 27.3 merges them and drops the second one's content, while this tool keeps both. Large catalogs use an in-memory index that compares keys by their exact UTF-8 bytes. It uses Xcode's own translation states:
 
 | State | Meaning | Tool behavior |
 |---|---|---|
