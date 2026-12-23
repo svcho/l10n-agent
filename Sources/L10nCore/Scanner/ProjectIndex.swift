@@ -49,8 +49,18 @@ public struct ProjectIndex: Sendable, Equatable {
         let keyType: String
         /// Labels a call must have besides the key's.
         let required: Set<String>
-        /// Labels a call may have.
-        let accepted: Set<String>
+        /// Labels of all parameters, in order (`_` for none).
+        let labels: [String]
+
+        /// Whether a call with `arguments` (labels in order) fits.
+        func accepts(_ arguments: [String]) -> Bool {
+            var parameters = labels[...]
+            for argument in arguments {
+                guard let index = parameters.firstIndex(of: argument) else { return false }
+                parameters = parameters[(index + 1)...]
+            }
+            return required.isSubset(of: arguments)
+        }
     }
 
     public struct References: Sendable, Equatable {
@@ -175,10 +185,10 @@ public struct ProjectIndex: Sendable, Equatable {
 
     /// Whether a call with the system's labels for `function` may go to an initializer of the project.
     func mayOverload(_ function: String, call: FunctionCallExprSyntax) -> Bool {
-        let labels = Set(call.arguments.compactMap { $0.label?.text })
+        let arguments = call.arguments.map { $0.label.map(APITables.unescaped) ?? "_" }
         return hasUnreadDeclarations
             || keyInitializers.contains {
-                $0.function == function && $0.required.isSubset(of: labels) && labels.isSubset(of: $0.accepted) && takesLiteral($0.keyType)
+                $0.function == function && $0.accepts(arguments) && takesLiteral($0.keyType)
                     && extends($0.extendedType, function: function)
             }
     }
@@ -326,12 +336,17 @@ private final class IndexVisitor: SyntaxVisitor {
             for (function, signature) in APITables.localizationFunctions {
                 // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
                 guard let key = parameters.first(where: { APITables.unescaped($0.firstName) == signature.key }) else { continue }
-                let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil && $0.ellipsis == nil }.map { APITables.unescaped($0.firstName) })
+                let required = Set(
+                    parameters.filter { $0.id != key.id && $0.defaultValue == nil && $0.ellipsis == nil && !$0.type.is(PackExpansionTypeSyntax.self) }.map {
+                        APITables.unescaped($0.firstName)
+                    })
                 guard required.isSubset(of: signature.others) else { continue }
-                let accepted = Set(parameters.map { APITables.unescaped($0.firstName) })
                 // A generic parameter may have any name.
                 let keyType = node.genericParameterClause == nil ? Self.typeName(key.type) : ""
-                for type in types { keyInitializers.insert(.init(extendedType: type, function: function, keyType: keyType, required: required, accepted: accepted)) }
+                for type in types {
+                    keyInitializers.insert(
+                        .init(extendedType: type, function: function, keyType: keyType, required: required, labels: parameters.map { APITables.unescaped($0.firstName) }))
+                }
             }
         }
         return .visitChildren

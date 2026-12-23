@@ -558,13 +558,22 @@ private final class ScanVisitor: SyntaxVisitor {
     private func isLocalizedValue(_ expression: ExprSyntax) -> Bool {
         if expression.is(NilLiteralExprSyntax.self) { return true }
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isLocalizedValue(inner) }
-        guard let type = expression.as(AsExprSyntax.self)?.type.trimmedDescription ?? declaredType(of: expression) else { return false }
-        // `SwiftUI.LocalizedStringKey?`, `Optional<LocalizedStringKey>`
-        let names = type.split(whereSeparator: { ".<>?! ".contains($0) }).map(String.init)
-        guard let name = names.last, ["LocalizedStringKey", "LocalizedStringResource"].contains(name) else { return false }
+        guard var type = (expression.as(AsExprSyntax.self)?.type.trimmedDescription ?? declaredType(of: expression))?.filter({ !$0.isWhitespace }) else { return false }
+        // `SwiftUI.LocalizedStringKey?`, `(LocalizedStringKey)?`, `Optional<LocalizedStringKey>`
+        while true {
+            if let last = type.last, "?!".contains(last) {
+                type.removeLast()
+            } else if let wrapper = ["(", "Optional<", "Swift.Optional<"].first(where: type.hasPrefix), type.last == ")" || type.last == ">" {
+                type = String(type.dropFirst(wrapper.count).dropLast())
+            } else {
+                break
+            }
+        }
+        let names = type.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard let name = names.last, ["LocalizedStringKey", "LocalizedStringResource"].contains(name), names.count <= 2 else { return false }
         // The project may declare the type itself, or a namespace called like its module.
-        let module = names.dropLast().last { ["SwiftUI", "Foundation"].contains($0) }
-        return !index.declarations.contains(module ?? name)
+        guard names.count == 2 else { return !index.declarations.contains(name) }
+        return APITables.systemModules.contains(names[0]) && !index.declarations.contains(names[0])
     }
 
     /// Whether `expression` is a string literal, or parentheses and ternaries of only those.
@@ -1090,9 +1099,9 @@ private final class ScanVisitor: SyntaxVisitor {
         let name: String
         var membersOnly = false
         if let reference = expression.as(DeclReferenceExprSyntax.self) {
-            name = reference.baseName.text
+            name = APITables.unescaped(reference.baseName)
         } else if let member = expression.as(MemberAccessExprSyntax.self), member.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "self" {
-            name = member.declName.baseName.text
+            name = APITables.unescaped(member.declName.baseName)
             membersOnly = true
         } else {
             return nil
@@ -1107,8 +1116,9 @@ private final class ScanVisitor: SyntaxVisitor {
             Self.binds(Syntax(pattern), name: name) ? .some(type.map(clean)) : nil
         }
         /// Bindings made by conditions (`if let x`, `guard case let .a(x)`, `while let x`).
+        /// The last one wins (`if let key = a, let key = b(key)`).
         func conditionBinding(_ conditions: ConditionElementListSyntax) -> String?? {
-            for condition in conditions {
+            for condition in conditions.reversed() {
                 switch condition.condition {
                 case .optionalBinding(let optional):
                     if let found = binding(in: optional.pattern, type: optional.typeAnnotation?.type) { return found }
@@ -1180,33 +1190,33 @@ private final class ScanVisitor: SyntaxVisitor {
                     if Self.binds(Syntax(catchClause.catchItems), name: name) { return nil }
                 }
                 if let function = parent.as(FunctionDeclSyntax.self) {
-                    if let parameter = function.signature.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).text == name }) {
+                    if let parameter = function.signature.parameterClause.parameters.first(where: { APITables.unescaped($0.secondName ?? $0.firstName) == name }) {
                         return clean(parameter.type)
                     }
                 } else if let initializer = parent.as(InitializerDeclSyntax.self) {
-                    if let parameter = initializer.signature.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).text == name }) {
+                    if let parameter = initializer.signature.parameterClause.parameters.first(where: { APITables.unescaped($0.secondName ?? $0.firstName) == name }) {
                         return clean(parameter.type)
                     }
                 } else if let subscriptDeclaration = parent.as(SubscriptDeclSyntax.self) {
-                    if let parameter = subscriptDeclaration.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).text == name }) {
+                    if let parameter = subscriptDeclaration.parameterClause.parameters.first(where: { APITables.unescaped($0.secondName ?? $0.firstName) == name }) {
                         return clean(parameter.type)
                     }
                 } else if let accessor = parent.as(AccessorDeclSyntax.self) {
                     let implicit = ["didSet": "oldValue", "set": "newValue", "willSet": "newValue", "init": "newValue"]
-                    if accessor.parameters?.name.text ?? implicit[accessor.accessorSpecifier.text] == name { return nil }
+                    if accessor.parameters.map({ APITables.unescaped($0.name) }) ?? implicit[accessor.accessorSpecifier.text] == name { return nil }
                 } else if let closure = parent.as(ClosureExprSyntax.self), current.id != closure.signature?.id {
                     switch closure.signature?.parameterClause {
                     case .parameterClause(let clause)?:
-                        if let parameter = clause.parameters.first(where: { ($0.secondName ?? $0.firstName).text == name }) {
+                        if let parameter = clause.parameters.first(where: { APITables.unescaped($0.secondName ?? $0.firstName) == name }) {
                             return parameter.type.map(clean)
                         }
                     case .simpleInput(let shorthand)?:
-                        if shorthand.contains(where: { $0.name.text == name }) { return nil }
+                        if shorthand.contains(where: { APITables.unescaped($0.name) == name }) { return nil }
                     case nil:
                         break
                     }
                     // `[key = value]` names a value of the enclosing scope.
-                    if let capture = closure.signature?.capture?.items.first(where: { $0.name.text == name }), let value = capture.initializer?.value {
+                    if let capture = closure.signature?.capture?.items.first(where: { APITables.unescaped($0.name) == name }), let value = capture.initializer?.value {
                         return declaredType(of: value)
                     }
                 }
@@ -1227,7 +1237,7 @@ private final class ScanVisitor: SyntaxVisitor {
 
     /// Whether `pattern` (or a tuple/enum-case pattern inside it) binds `name`.
     static func binds(_ pattern: Syntax, name: String) -> Bool {
-        if let identifier = pattern.as(IdentifierPatternSyntax.self) { return identifier.identifier.text == name }
+        if let identifier = pattern.as(IdentifierPatternSyntax.self) { return APITables.unescaped(identifier.identifier) == name }
         return pattern.children(viewMode: .sourceAccurate).contains { child in
             // Closures and nested scopes inside a pattern expression bind nothing here.
             !child.is(ClosureExprSyntax.self) && binds(child, name: name)
