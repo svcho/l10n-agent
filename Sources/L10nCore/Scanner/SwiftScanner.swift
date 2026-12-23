@@ -11,6 +11,8 @@ import SwiftSyntax
 public struct SwiftScanner {
     public let userFacing: UserFacingAPIs
     public let index: ProjectIndex
+    /// Whether a file (by its path) is code of a Swift package that has its own bundle.
+    var isPackageFile: (String) -> Bool = { _ in false }
 
     public init(userFacing: UserFacingAPIs = UserFacingAPIs(), index: ProjectIndex = ProjectIndex()) {
         self.userFacing = userFacing
@@ -347,7 +349,9 @@ public struct SwiftScanner {
     private func scan(source: String, path: String, includeSkipped: Bool, isSkippedFile: Bool) -> [StringSite] {
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
-        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile)
+        let visitor = ScanVisitor(
+            path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile, isPackageFile: isPackageFile(path)
+        )
         visitor.walk(tree)
         return visitor.sites.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
     }
@@ -365,14 +369,16 @@ private final class ScanVisitor: SyntaxVisitor {
     private var interpolationDepth = 0
     /// How many debug-only, preview, test or generated regions do (`includeSkipped`).
     private var skippedDepth = 0
+    private let isPackageFile: Bool
     /// What the file gives each name, collected when first needed.
     private var bindings: [String: [BindingCollector.Binding]]?
     /// Where `keys rename` would rewrite code only since such code is scanned, a call must
     /// surely be a lookup; other literals stay plain uses, which refuse the rename.
     private var isStrict: Bool { interpolationDepth > 0 || skippedDepth > 0 }
 
-    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool, isSkippedFile: Bool) {
+    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool, isSkippedFile: Bool, isPackageFile: Bool) {
         self.path = path
+        self.isPackageFile = isPackageFile
         self.converter = converter
         self.userFacing = userFacing
         self.index = index
@@ -1015,17 +1021,21 @@ private final class ScanVisitor: SyntaxVisitor {
             || !isQualified(call.calledExpression) && index.declarations.contains(callee) || index.mayOverload(callee, call: call)
     }
 
-    /// Whether the table is no literal, or the bundle not surely the one of the code.
+    /// Whether the table is no literal, or the bundle not surely the one of the code. A package
+    /// reads its own catalogs only with `.module` or `#bundle`: the default is the app's bundle.
     private func mayReadOtherCatalog(_ call: FunctionCallExprSyntax) -> Bool {
-        call.arguments.contains { argument in
+        var bundle: String?
+        for argument in call.arguments {
             let value = argument.expression.withoutParentheses
-            if value.is(NilLiteralExprSyntax.self) { return false }
+            if value.is(NilLiteralExprSyntax.self) { continue }
             switch argument.label?.text {
-            case "table", "tableName": return value.asStaticText == nil
-            case "bundle": return !APITables.ownBundles.contains(value.trimmedDescription.filter { !$0.isWhitespace })
-            default: return false
+            case "table", "tableName": if value.asStaticText == nil { return true }
+            case "bundle": bundle = value.trimmedDescription.filter { !$0.isWhitespace }
+            default: continue
             }
         }
+        guard let bundle else { return isPackageFile }
+        return !APITables.moduleBundles.contains(bundle) && (isPackageFile || !APITables.mainBundles.contains(bundle))
     }
 
     /// `SwiftUI.Text`, `SwiftUI.Text.init`; not `Text` or `Text.init`.

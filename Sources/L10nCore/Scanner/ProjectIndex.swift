@@ -36,6 +36,8 @@ public struct ProjectIndex: Sendable, Equatable {
     /// What extensions and protocol declarations add to a type (`ExpressibleByStringLiteral`, `Identifiable`).
     var conformances: [String: Set<String>] = [:]
     var protocols: Set<String> = []
+    /// Shapes of the keys some call gives a default value: they stand for text of their own.
+    var keysWithDefault: Set<ByteKey> = []
     /// Set when some file could not be read, which may declare anything.
     var hasUnreadDeclarations = false
     /// The same literal, prefix and identifier sets per file (standardized path), so key
@@ -159,6 +161,7 @@ public struct ProjectIndex: Sendable, Equatable {
         concreteTypes.formUnion(visitor.concreteTypes)
         conformances.merge(visitor.conformances) { $0.union($1) }
         protocols.formUnion(visitor.protocols)
+        keysWithDefault.formUnion(visitor.keysWithDefault)
     }
 
     /// `type` and every name it may stand for.
@@ -174,7 +177,7 @@ public struct ProjectIndex: Sendable, Equatable {
     /// The protocols the type of `function` conforms to, those the project adds included
     /// (`extension Text: Row`, `protocol Row: Identifiable`).
     private func adoptedProtocols(of function: String) -> Set<String> {
-        var names = APITables.localizationProtocols
+        var names = APITables.localizationProtocols[function] ?? []
         for (type, adopted) in conformances where resolved(type).contains(function) { names.formUnion(adopted) }
         while true {
             let all = names.reduce(into: names) { result, name in
@@ -288,6 +291,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var concreteTypes: Set<String> = []
     var conformances: [String: Set<String>] = [:]
     var protocols: Set<String> = []
+    var keysWithDefault: Set<ByteKey> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
@@ -417,6 +421,17 @@ private final class IndexVisitor: SyntaxVisitor {
         // The only identifier a type declaration holds itself is its name.
         if case .identifier = token.tokenKind, let parent = token.parent, parent.isProtocol((any DeclGroupSyntax).self) {
             if parent.is(ProtocolDeclSyntax.self) { protocols.insert(APITables.unescaped(token)) } else { concreteTypes.insert(APITables.unescaped(token)) }
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        // `String(localized: "404", defaultValue: "Page not found")`, `NSLocalizedString("404", value: …)`
+        if node.arguments.contains(where: { ["defaultValue", "value"].contains($0.label?.text) }), let first = node.arguments.first,
+            ["localized", nil].contains(first.label?.text),
+            let literal = first.expression.as(StringLiteralExprSyntax.self), let shape = SwiftScanner.keyShape(of: literal)
+        {
+            keysWithDefault.insert(shape)
         }
         return .visitChildren
     }

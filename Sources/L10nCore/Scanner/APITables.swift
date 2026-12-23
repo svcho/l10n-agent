@@ -39,17 +39,23 @@ enum APITables {
         return name
     }
 
-    /// Protocols of the system that types of localization functions conform to.
-    static let localizationProtocols: Set<String> = [
-        "StringProtocol", "ExpressibleByStringLiteral", "ExpressibleByStringInterpolation", "ExpressibleByExtendedGraphemeClusterLiteral", "ExpressibleByUnicodeScalarLiteral",
-        "CustomLocalizedStringResourceConvertible", "View", "Equatable", "Hashable", "Sendable", "Codable", "Decodable", "Encodable",
+    /// Protocols of the system the types of localization functions conform to.
+    static let localizationProtocols: [String: Set<String>] = [
+        "String": literalProtocols.union(["StringProtocol", "Hashable", "Codable", "Decodable", "Encodable"]),
+        "AttributedString": ["Equatable", "Hashable", "Sendable", "Codable", "Decodable", "Encodable", "ExpressibleByStringLiteral"],
+        "LocalizedStringResource": literalProtocols.union(["Codable", "Decodable", "Encodable", "CustomLocalizedStringResourceConvertible"]),
+        "LocalizedStringKey": literalProtocols,
+        "Text": ["Equatable", "Sendable", "View"],
+    ]
+    private static let literalProtocols: Set<String> = [
+        "Equatable", "Sendable", "ExpressibleByStringInterpolation", "ExpressibleByStringLiteral", "ExpressibleByExtendedGraphemeClusterLiteral",
+        "ExpressibleByUnicodeScalarLiteral",
     ]
 
     /// Bundles that hold the catalogs of the code naming them; any other may be another module's.
-    static let ownBundles: Set<String> = [
-        ".main", "Bundle.main", "Foundation.Bundle.main", ".module", "Bundle.module", "Foundation.Bundle.module", "#bundle",
-        ".atURL(Bundle.module.bundleURL)", ".atURL(Bundle.main.bundleURL)",
-    ]
+    static let moduleBundles: Set<String> = [".module", "Bundle.module", "Foundation.Bundle.module", "#bundle", ".atURL(Bundle.module.bundleURL)"]
+    /// The app's bundle, also the default: another module's for a Swift package.
+    static let mainBundles: Set<String> = [".main", "Bundle.main", "Foundation.Bundle.main", ".atURL(Bundle.main.bundleURL)"]
 
     /// Types of the system whose parameters take no string literal.
     static let nonLiteralTypes: Set<String> = [

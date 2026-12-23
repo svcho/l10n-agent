@@ -76,7 +76,15 @@ public struct Linter {
         self.index = index
     }
 
-    var scanner: SwiftScanner { SwiftScanner(userFacing: project.config.userFacing, index: index) }
+    var scanner: SwiftScanner {
+        var scanner = SwiftScanner(userFacing: project.config.userFacing, index: index)
+        // A package sees only its own catalogs, unless a route says otherwise.
+        scanner.isPackageFile = { [project] path in
+            let file = project.root.appendingPathComponent(path)
+            return PackageTarget.directory(for: file, root: project.root) != nil && project.routedCatalogDirectory(for: file) == nil
+        }
+        return scanner
+    }
 
     func severity(_ rule: RuleInfo) -> Severity {
         project.config.rules[rule.id] ?? project.config.rules[rule.name]
@@ -245,8 +253,8 @@ public struct Linter {
                 add(Rules.unlocalized, "\(quoted) is shown to users via \(site.api) but is not localized", fixable: site.fixable)
             }
         case .nonText:
-            // `String(localized: "404", defaultValue: "Page not found")` has text of its own.
-            if let key = site.key, !site.hasDefaultValue {
+            // `String(localized: "404", defaultValue: "Page not found")` has text of its own, wherever it is.
+            if let key = site.key, !site.hasDefaultValue, !index.keysWithDefault.contains(SwiftScanner.keyShape(key)) {
                 let table = site.table ?? "Localizable"
                 if keys.hasOwnText[table]?.contains(ByteKey(key)) != true, !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
                     add(

@@ -321,6 +321,7 @@ struct RerunRegressionTests {
             #"func f(key: Optional<SwiftUI.LocalizedStringKey>) { show("\(Text(key ?? "home.sub"))") }"#,
             "extension Item: Identifiable {}\nextension Identifiable { init(_ id: String) { self = make(id) } }\n" + text,
             #"let a = "\(String(localized: "home.sub", table: ("Localizable")))""#,
+            "extension Decodable { init(_ json: String) throws { self = try decode(json) } }\n" + text,
             "protocol Row: RawRepresentable {}\nextension RawRepresentable { init(_ id: String) { self = make(id) } }\n" + text,
             #"let a = "\(NSLocalizedString("home.sub", tableName: (""), bundle: .main, comment: ""))""#,
             #"let a = "\(NSLocalizedString("home.sub", tableName: (nil), bundle: Bundle.module, comment: ""))""#,
@@ -336,6 +337,28 @@ struct RerunRegressionTests {
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
             #expect(result.rejected.isEmpty, "\(source)")
         }
+    }
+
+    @Test func packagesReadTheirOwnCatalogOnlyFromTheirBundle() throws {
+        for (bundle, isOwn) in [(", bundle: .module", true), (", bundle: #bundle", true), (", bundle: .main", false), ("", false)] {
+            let source = "let a = \"\\(String(localized: \"home.sub\"\(bundle)))\"\n"
+            let root = try TestSupport.makeProject([
+                "Kit/Package.swift": "// swift-tools-version: 6.0\n", "Kit/Sources/Kit/V.swift": source,
+                "Kit/Sources/Kit/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isOwn, "\(bundle)")
+            #expect(try String(contentsOf: root.appendingPathComponent("Kit/Sources/Kit/V.swift"), encoding: .utf8).contains("home.new") == isOwn, "\(bundle)")
+        }
+    }
+
+    @Test func aDefaultValueAnywhereKeepsALetterlessKeyTranslatable() throws {
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+            "App/A.swift": #"let a = "\(String(localized: "404", defaultValue: "Page not found"))""#,
+            "App/B.swift": #"let b = ["\(String(localized: "404"))", String(localized: "404"), String(localized: "7")]"#,
+        ])
+        #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])
     }
 
     @Test func backtickedModulesQualifyLookups() throws {
