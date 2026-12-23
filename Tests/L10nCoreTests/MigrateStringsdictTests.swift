@@ -121,6 +121,7 @@ import Testing
             "flag": ["format": "%#@a@", "a": Self.plural("% d files", one: "% d file")],
             "padded": ["format": "%#@a@", "a": Self.plural("%05d files", one: "%05d file")],
             "grouped": ["format": "%#@a@", "a": Self.plural("%'d files", one: "%'d file")],
+            "quotes": ["format": "%d%% 'off', 5% 'd' for %#@a@", "a": Self.plural("%d%%'d files")],
             "width": ["format": "%#@a@ %3$*2$d %d", "a": Self.plural("%d files")],
             "before": ["format": "%d has %#@a@", "a": Self.plural("%d files", one: "%d file")],
             "after": ["format": "%#@a@ by %d", "a": Self.plural("%d files", one: "%d file")],

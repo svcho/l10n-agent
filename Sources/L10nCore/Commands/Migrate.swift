@@ -686,7 +686,9 @@ enum StringsDictFile {
     private static func numbered(_ text: String, from base: Int, key: String) throws -> [(token: FormatToken, index: Int)] {
         let tokens = FormatSpecifier.tokens(in: text)
         // `%'d` is not a token here, so whatever it stands next to could be numbered wrongly.
-        if let grouped = text.firstMatch(of: /%(?:[0-9]+\$)?[-+#0 ]*'[-+#0 ']*[0-9.]*[hlqLjzt]*[a-zA-Z]/), tokens.contains(where: { $0.kind != .percentLiteral }) {
+        let grouping = /%(?:[0-9]+\$)?[-+#0]*'[-+#0']*[0-9.]*(?:hh|h|ll|l|q|j|z|t|L)?[diuDUfFgG](?![A-Za-z0-9])/
+        let grouped = text.matches(of: grouping).first { match in !tokens.contains { $0.range.overlaps(match.range) } }
+        if let grouped, tokens.contains(where: { $0.kind != .percentLiteral }) {
             throw StringsFile.ParseError(description: "\(key): \(grouped.output) next to other arguments is not supported; migrate it in Xcode")
         }
         var next = base
