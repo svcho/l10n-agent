@@ -86,6 +86,16 @@ public enum MigrateCommand {
                     break
                 }
             }
+            if failure == nil {
+                // Languages of one key use one shape: when any needs a substitution, all do.
+                let rules = parsed.filter { $0.file.kind == .stringsdict }.flatMap(\.entries)
+                let substituted = Set(rules.filter { !$0.node.substitutions.isEmpty }.map { ByteKey($0.key) })
+                if rules.contains(where: { $0.node.substitutions.isEmpty && substituted.contains(ByteKey($0.key)) }) {
+                    for index in parsed.indices where parsed[index].file.kind == .stringsdict {
+                        parsed[index].entries = try StringsDictFile.parse(Data(contentsOf: parsed[index].file.url), substitutionKeys: substituted)
+                    }
+                }
+            }
             if let failure {
                 for file in group.files { result.failed[project.relativePath(file.url)] = failure }
                 continue
@@ -573,7 +583,8 @@ enum StringsFile {
 
 /// `.stringsdict` plural rules → catalog plural variations or substitutions.
 enum StringsDictFile {
-    static func parse(_ data: Data) throws -> [LegacyEntry] {
+    /// `substitutionKeys` become substitutions even where plain plural variations would do.
+    static func parse(_ data: Data, substitutionKeys: Set<ByteKey> = []) throws -> [LegacyEntry] {
         guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             throw StringsFile.ParseError(description: "not a dictionary")
         }
@@ -582,7 +593,8 @@ enum StringsDictFile {
             guard let rule = plist[key] as? [String: Any], let format = rule["NSStringLocalizedFormatKey"] as? String else {
                 throw StringsFile.ParseError(description: "\(key) has no NSStringLocalizedFormatKey")
             }
-            entries.append(LegacyEntry(key: key, node: try node(format: format, rule: rule, key: key), comment: nil, blockComment: nil, sectionComment: nil))
+            let node = try node(format: format, rule: rule, key: key, asSubstitution: substitutionKeys.contains(ByteKey(key)))
+            entries.append(LegacyEntry(key: key, node: node, comment: nil, blockComment: nil, sectionComment: nil))
         }
         return entries
     }
@@ -601,7 +613,7 @@ enum StringsDictFile {
     /// text consumes does not move the numbering of the text around it (`%#@photos@ by %@`
     /// reads arguments 1 and 2). In a catalog, `%#@name@` does not consume an argument, so
     /// the tokens after it need explicit positions.
-    static func node(format: String, rule: [String: Any], key: String) throws -> LocalizationNode {
+    static func node(format: String, rule: [String: Any], key: String, asSubstitution: Bool = false) throws -> LocalizationNode {
         var argNums: [String: Int] = [:]
         var rules: [(name: String, argNum: Int, plural: PluralRule)] = []
         // A variable may appear only inside another variable's text ("%d files in %#@folders@").
@@ -613,7 +625,7 @@ enum StringsDictFile {
                     guard known == index else {
                         throw StringsFile.ParseError(
                             description:
-                                "\(key): %#@\(name)@ counts argument \(known) in one place and \(index) in another; give it the same explicit position everywhere, such as %\(known)$#@\(name)@"
+                                "\(key): %#@\(name)@ counts argument \(known) in one place and \(index) in another; give it the same explicit position everywhere (%n$#@\(name)@)"
                         )
                     }
                     continue
@@ -631,7 +643,8 @@ enum StringsDictFile {
 
         let translated = StringUnit.State.translated
         var node = LocalizationNode(raw: JSONObject())
-        if rules.count == 1, FormatSpecifier.tokens(in: format).first?.text == format, try countsOwnNumber(first.plural, argNum: first.argNum, key: key) {
+        let isWhole = rules.count == 1 && FormatSpecifier.tokens(in: format).first?.text == format
+        if isWhole, !asSubstitution, try countsOwnNumber(first.plural, argNum: first.argNum, key: key) {
             // The whole string varies: plural variations directly on the localization.
             for (category, text) in first.plural.cases {
                 let value = try catalogText(text, from: first.argNum, catalogBase: 1, key: key)
@@ -665,11 +678,19 @@ enum StringsDictFile {
         return PluralRule(valueType: spec["NSStringFormatValueTypeKey"] as? String ?? "d", cases: cases)
     }
 
+    /// Argument positions a rule may name; anything else is a mistake in the file.
+    private static let positions = 1...99
+
     /// The variables and arguments of a legacy text with the argument each reads. Tokens
     /// without an explicit position count up from `base`; explicit ones do not move the count.
     private static func numbered(_ text: String, from base: Int, key: String) throws -> [(token: FormatToken, index: Int)] {
+        let tokens = FormatSpecifier.tokens(in: text)
+        // `%'d` is not a token here, so whatever it stands next to could be numbered wrongly.
+        if let grouped = text.firstMatch(of: /%(?:[0-9]+\$)?[-+#0 ]*'[-+#0 ']*[0-9.]*[hlqLjzt]*[a-zA-Z]/), tokens.contains(where: { $0.kind != .percentLiteral }) {
+            throw StringsFile.ParseError(description: "\(key): \(grouped.output) next to other arguments is not supported; migrate it in Xcode")
+        }
         var next = base
-        return try FormatSpecifier.tokens(in: text).compactMap { token in
+        return try tokens.compactMap { token in
             let explicit: Int?
             switch token.kind {
             case .percentLiteral, .substitutionArgument: return nil
@@ -682,6 +703,9 @@ enum StringsDictFile {
                 next += sequentialWidths(token)
                 explicit = token.isPositional ? index : nil
             }
+            guard ([explicit].compactMap { $0 } + token.widthArguments).allSatisfy(positions.contains), FormatParity.invalidPosition(in: token.text) == nil else {
+                throw StringsFile.ParseError(description: "\(key): \(token.text) has an invalid argument position")
+            }
             defer { if explicit == nil { next += 1 } }
             return (token, explicit ?? next)
         }
@@ -693,7 +717,8 @@ enum StringsDictFile {
     }
 
     /// Whether plural variations directly on the localization count the rule's argument: Xcode
-    /// infers it from the numbers in the texts, which must share one conversion and include it.
+    /// infers it from the numbers in the texts, which must share one conversion and include it
+    /// (it does not see `% d`, `%#x` or `%*d`).
     /// Otherwise the rule becomes a substitution, which names its argument.
     private static func countsOwnNumber(_ plural: PluralRule, argNum: Int, key: String) throws -> Bool {
         var indices: Set<Int> = []
@@ -701,6 +726,7 @@ enum StringsDictFile {
         for (_, text) in plural.cases {
             for (token, index) in try numbered(text, from: argNum, key: key) {
                 guard case .argument(_, let type) = token.kind, [.integer, .unsigned, .double].contains(type) else { continue }
+                guard token.widthArguments.isEmpty, !token.text.contains(where: { $0 == " " || $0 == "#" }) else { return false }
                 indices.insert(index)
                 conversions.insert(FormatSpecifier.stripPosition(token.text))
             }
@@ -733,7 +759,7 @@ enum StringsDictFile {
             next += 1
         }
         if shifted {
-            for (token, index) in arguments {
+            for (token, index) in arguments where !token.isPositional || sequentialWidths(token) > 0 {
                 guard token.widthArguments.isEmpty else {
                     throw StringsFile.ParseError(description: "\(key): \(token.text) next to a plural variable is not supported; migrate it in Xcode")
                 }

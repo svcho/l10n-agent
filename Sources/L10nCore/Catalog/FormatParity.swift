@@ -162,7 +162,7 @@ public enum FormatParity {
     }
 
     /// The first `n$` in a token that is not an index from 1 on, e.g. an overflowing one.
-    private static func invalidPosition(in text: String) -> String? {
+    static func invalidPosition(in text: String) -> String? {
         var digits = ""
         for character in text {
             if character.isASCII, character.isNumber {

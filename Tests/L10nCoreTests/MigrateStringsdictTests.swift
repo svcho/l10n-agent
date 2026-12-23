@@ -63,6 +63,11 @@ import Testing
             ("%#@a@ and %#@a@", ["a": count], "%#@a@ counts argument 1 in one place and 2 in another"),
             ("%#@a@ %*d", ["a": count], "%*d next to a plural variable is not supported"),
             ("%#@a@ %#@b-c@", ["a": count, "b-c": count], "name is not supported"),
+            ("%0$#@a@", ["a": count], "invalid argument position"),
+            ("%9223372036854775807$#@a@", ["a": count], "invalid argument position"),
+            ("%#@a@", ["a": Self.plural("%d of %0$d")], "invalid argument position"),
+            ("%#@a@", ["a": Self.plural("%d of %99999999999999999999$d")], "invalid argument position"),
+            ("%#@a@ by %'d", ["a": count], "%'d next to other arguments is not supported"),
             ("%d", [:], "has no %#@variable@"),
         ]
         for (format, variables, message) in refused {
@@ -82,6 +87,26 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("App/Localizable.xcstrings").path))
     }
 
+    @Test func languagesOfOneKeyUseOneShape() throws {
+        let format = "NSStringLocalizedFormatKey"
+        let root = try TestSupport.makeProject([:])
+        let numbered = Self.plural("%d files", one: "One file")
+        try write(["mixed": [format: "%#@a@", "a": numbered], "same": [format: "%#@a@", "a": numbered]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
+        try write(
+            ["mixed": [format: "%#@a@", "a": Self.plural("Viele Dateien", one: "Eine Datei")], "same": [format: "%#@a@", "a": Self.plural("%d Dateien", one: "Eine Datei")]],
+            to: root.appendingPathComponent("App/de.lproj/Localizable.stringsdict"))
+        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
+        #expect(result.failed.isEmpty)
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+        for locale in ["en", "de"] {
+            #expect(catalog.entry("mixed")?.localization(locale)?.stringUnit?.value == "%#@a@")
+            #expect(catalog.entry("same")?.localization(locale)?.substitutions.isEmpty == true)
+        }
+        // The shapes agree; what is left is true of the legacy text: its "other" form omits the number.
+        let diagnostics = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N101", "L10N104"])).diagnostics
+        #expect(diagnostics.count == 1 && diagnostics.first?.message.contains("missing %arg") == true)
+    }
+
     /// Formats the legacy file and the compiled catalog with the same arguments.
     @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
     func migratedRulesFormatLikeTheLegacyFile() throws {
@@ -93,6 +118,10 @@ import Testing
             "whole.second.two": ["format": "%2$#@a@", "a": Self.plural("%1$d of %2$d", one: "%1$d of one")],
             "words": ["format": "%#@a@", "a": Self.plural("Many", one: "Just one")],
             "conversions": ["format": "%#@a@", "a": Self.plural("%ld files", one: "%d file")],
+            "flag": ["format": "%#@a@", "a": Self.plural("% d files", one: "% d file")],
+            "padded": ["format": "%#@a@", "a": Self.plural("%05d files", one: "%05d file")],
+            "grouped": ["format": "%#@a@", "a": Self.plural("%'d files", one: "%'d file")],
+            "width": ["format": "%#@a@ %3$*2$d %d", "a": Self.plural("%d files")],
             "before": ["format": "%d has %#@a@", "a": Self.plural("%d files", one: "%d file")],
             "after": ["format": "%#@a@ by %d", "a": Self.plural("%d files", one: "%d file")],
             "around": ["format": "%d: %#@a@ by %d, 5%%", "a": Self.plural("%d files", one: "%d file")],
