@@ -7,6 +7,11 @@ enum APITables {
         let role: String
     }
 
+    /// Modules a known API may be qualified with (`SwiftUI.Text`).
+    static let systemModules: Set<String> = [
+        "Swift", "Foundation", "SwiftUI", "SwiftUICore", "UIKit", "AppKit", "UserNotifications", "AppIntents", "WidgetKit", "TipKit",
+    ]
+
     /// SwiftUI APIs whose text parameter is a `LocalizedStringKey` when given a literal.
     static let swiftUIKeyAPIs: [String: Entry] = [
         "Text": Entry(labels: ["_"], role: "text"),

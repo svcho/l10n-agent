@@ -74,7 +74,8 @@ struct RerunRegressionTests {
         for source in [
             #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
             #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#, #"let a = load("home." + name)"#, #"let a = load("ho" + "me." + "sub")"#,
-            #"let a = "\(Text(name ?? "home.sub"))""#, #"let a = "\(Text("home.sub", format: style))""#, #"let a = load(("ho" as String) + "me.sub")"#,
+            #"let a = "\(Text(name ?? "home.sub"))""#, #"let a = "\(Text("home.sub", format: style))""#, #"let a = "\(PDF.Text("home.sub"))""#,
+            #"let a = load(("ho" as String) + "me.sub")"#,
             #"let a = load(("ho") + ("me" + ".s") + name)"#, #"let a = load(("ho" + "me") + ".sub")"#,
             "let a = load(\"\"\"\n    ho\\\n    me.sub\n    \"\"\")",
         ] {
@@ -92,6 +93,7 @@ struct RerunRegressionTests {
         "let a = String(localized: \"Cancel\" as String /* c */ . LocalizationValue)\n", "let a = \"Cancel\" as LocalizedStringResource\n",
         "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
         "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = \"\\(load(\"Ca\" + (\"ncel\")))\"\n",
+        "let a = \"\\(NSLocalizedString(try \"Ca\" + \"n\" + suffix(), comment: \"\"))\"\n", "let a = load(await (\"Ca\" + try \"n\") + suffix())\n",
         "let a = Text(1, comment: \"Cancel\")\n", "let a = \"\\(load((\"Ca\" as String) + (\"nc\" as String) + \"el\"))\"\n",
         "let a = load(\"Can\\(suffix)\")\n",
         "let a = load(\"Can\\(suffix + )\")\n",
@@ -153,13 +155,14 @@ struct RerunRegressionTests {
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "a.sub": TestSupport.manual("Sub"), "menu.item1": TestSupport.manual("Item"), "version.title": TestSupport.manual("Version"),
-                "edit.title": TestSupport.manual("Edit"), "tab.home": TestSupport.manual("Home"),
+                "edit.title": TestSupport.manual("Edit"), "late.title": TestSupport.manual("Late"), "tab.home": TestSupport.manual("Home"),
                 "cafe\u{301}.menu": TestSupport.manual("Menu"),
             ]),
-            "App/V.swift": #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )")]"#,
+            "App/V.swift":
+                #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )"), load("other." + "late." + name)]"#,
         ])
         let project = try Project.discover(root: root)
-        #expect(try lint(root, rules: ["L10N106"]).map(\.key) == ["version.title"])
+        #expect(try lint(root, rules: ["L10N106"]).compactMap(\.key).sorted() == ["late.title", "version.title"])
         #expect(try KeysCommand.remove(project: project, keys: ["a.sub", "menu.item1", "version.title"]).removed == ["version.title"])
         #expect(try KeysCommand.rename(project: project, from: "a.sub", to: "home.subtitle", updateCode: true).renamed.isEmpty)
     }
@@ -220,7 +223,7 @@ struct RerunRegressionTests {
 
     @Test(arguments: [("symbols", 0), ("literal", 1)])
     func symbolFixesSkipFormattedInterpolations(style: String, applied: Int) throws {
-        let source = #"let a = "\(String(localized: "Total \(sum, format: .number)"))""# + "\n"
+        let source = #"let a = String(localized: "Total \(sum, format: .number)")"# + "\n"
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: \(style)\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/A.swift": source,
         ])

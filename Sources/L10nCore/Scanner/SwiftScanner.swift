@@ -95,8 +95,8 @@ public struct SwiftScanner {
         var isBuilt = false
         var node = ExprSyntax(literal)
         while true {
-            if let tuple = enclosingParentheses(of: node) {
-                node = ExprSyntax(tuple)
+            if let wrapper = enclosingWrapper(of: node) {
+                node = wrapper
                 continue
             }
             guard let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node) else { break }
@@ -112,7 +112,22 @@ public struct SwiftScanner {
             guard let operand = rest.dropFirst().first, appendLeadingText(of: operand, to: &prefix) else { break }
             node = operand
         }
-        return isBuilt && !prefix.isEmpty ? prefix : nil
+        return isBuilt && !prefix.isEmpty && !followsOperand(ExprSyntax(literal)) ? prefix : nil
+    }
+
+    /// Whether other text comes first: `"home."` in `"other." + "home." + name`.
+    private static func followsOperand(_ expression: ExprSyntax) -> Bool {
+        var node = expression
+        while true {
+            if let wrapper = enclosingWrapper(of: node) {
+                node = wrapper
+            } else if let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node), let sequence = operands.parent?.as(SequenceExprSyntax.self) {
+                if let previous = operands[..<index].last { return previous.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" }
+                node = ExprSyntax(sequence)
+            } else {
+                return false
+            }
+        }
     }
 
     /// Appends the static text `expression` starts with (literals, parentheses, casts, `+`) and
@@ -132,6 +147,10 @@ public struct SwiftScanner {
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression {
             return appendLeadingText(of: inner, to: &text)
         }
+        // Unfolded, `try "a" + b` is `(try "a") + b`.
+        if let inner = expression.as(TryExprSyntax.self)?.expression ?? expression.as(AwaitExprSyntax.self)?.expression ?? expression.as(UnsafeExprSyntax.self)?.expression {
+            return appendLeadingText(of: inner, to: &text)
+        }
         if let sequence = expression.as(SequenceExprSyntax.self) {
             return sequence.elements.allSatisfy { element in
                 if element.is(UnresolvedAsExprSyntax.self) || element.is(TypeExprSyntax.self) { return true }
@@ -139,6 +158,14 @@ public struct SwiftScanner {
             }
         }
         return false
+    }
+
+    /// The parentheses, `try`, `await` or `unsafe` around `expression`, which keep its value.
+    private static func enclosingWrapper(of expression: ExprSyntax) -> ExprSyntax? {
+        if let tuple = enclosingParentheses(of: expression) { return ExprSyntax(tuple) }
+        guard let parent = expression.parent?.as(ExprSyntax.self), parent.is(TryExprSyntax.self) || parent.is(AwaitExprSyntax.self) || parent.is(UnsafeExprSyntax.self)
+        else { return nil }
+        return parent
     }
 
     /// The `(…)` that holds just `expression`.
@@ -343,7 +370,7 @@ private final class ScanVisitor: SyntaxVisitor {
         guard let context = classify(expression) else { return }
         // Inside `\(…)` only lookups count (`"\(String(localized: "a.key")): \(name)"`); other
         // text there is part of the outer string, and so is a fallback that may be a plain String.
-        guard interpolationDepth == 0 || (context.kind == .localizedText && concatenationRoot == nil && !hasOtherValue) else { return }
+        guard interpolationDepth == 0 || (context.kind == .localizedText && concatenationRoot == nil && !(hasOtherValue && context.takesPlainString)) else { return }
 
         if let root = concatenationRoot {
             reportConcatenation(root: root, context: context)
@@ -401,6 +428,8 @@ private final class ScanVisitor: SyntaxVisitor {
             unfixable = "\(context.api) uses \(context.blockingArguments.map { $0 + ":" }.joined(separator: ", ")) which the rewrite cannot keep"
         } else if !hasInterpolation, FormatSpecifier.hasArguments(staticText) {
             unfixable = "the text contains printf-style specifiers; rewrite with interpolation manually"
+        } else if hasInterpolation, interpolationDepth > 0 {
+            unfixable = "the text has interpolations and is itself inside \\(…); rewrite manually"
         } else if interpolatesView(literal) {
             unfixable = "the text interpolates a SwiftUI Text or Image, which a localized String cannot hold; rewrite manually"
         } else if ![.stringLocalizedCall, .resourceCall, .resourceValue].contains(context.replacement), let label = unsupportedInterpolationLabel(literal) {
@@ -587,6 +616,8 @@ private final class ScanVisitor: SyntaxVisitor {
         var codeComment: String?
         /// Set when the site is detected but cannot be rewritten safely.
         var unfixable: String?
+        /// The API also shows a plain `String` as is (`Text(name)`).
+        var takesPlainString = false
         /// Found by a label or name on an unknown API only.
         var heuristic = false
     }
@@ -740,8 +771,11 @@ private final class ScanVisitor: SyntaxVisitor {
 
         if APITables.ignoredCallees.contains(callee) { return nil }
 
-        // Localization APIs.
+        // Localization APIs. `PDF.Text("…")` is a type of its own, whatever its name.
+        let isForeign = isForeignType(call.calledExpression)
         switch callee {
+        case _ where isForeign:
+            break
         case "String" where label == "localized":
             let hasDefault = arguments.contains { $0.label?.text == "defaultValue" }
             return Classification(
@@ -769,15 +803,16 @@ private final class ScanVisitor: SyntaxVisitor {
             if label == "verbatim" { return nil }
             // `Text(name, format: style)` shows formatted data; only these arguments go with a key.
             guard label == "_", isFirst, arguments.dropFirst().allSatisfy({ ["table", "tableName", "bundle", "comment"].contains($0.label?.text ?? "") }) else { return nil }
-            return Classification(kind: .localizedText, replacement: .swiftUIText, api: "Text", role: roleForTextCall(call), table: table, replaceWholeCall: call)
+            return Classification(
+                kind: .localizedText, replacement: .swiftUIText, api: "Text", role: roleForTextCall(call), table: table, replaceWholeCall: call, takesPlainString: true)
         default:
             break
         }
 
-        if let entry = APITables.swiftUIKeyAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
-            return Classification(kind: .localizedText, replacement: .swiftUIKey, api: displayName(callee, call: call), role: entry.role, table: table)
+        if !isForeign, let entry = APITables.swiftUIKeyAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
+            return Classification(kind: .localizedText, replacement: .swiftUIKey, api: displayName(callee, call: call), role: entry.role, table: table, takesPlainString: true)
         }
-        if let entry = APITables.stringAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
+        if !isForeign, let entry = APITables.stringAPIs[callee], entry.labels.contains(label), label != "_" || isFirst {
             let role: String
             switch (entry.role, label) {
             case ("alert", "title"): role = "alertTitle"
@@ -807,6 +842,16 @@ private final class ScanVisitor: SyntaxVisitor {
             return classification
         }
         return nil
+    }
+
+    /// Whether a type is qualified with something other than a system module (`PDF.Text`).
+    private func isForeignType(_ callee: ExprSyntax) -> Bool {
+        if let generic = callee.as(GenericSpecializationExprSyntax.self) { return isForeignType(generic.expression) }
+        guard let member = callee.as(MemberAccessExprSyntax.self), let base = member.base else { return false }
+        let name = member.declName.baseName.text
+        if name == "init" { return isForeignType(base) }
+        guard name.first?.isUppercase == true else { return false }
+        return base.as(DeclReferenceExprSyntax.self).map { !APITables.systemModules.contains($0.baseName.text) } ?? true
     }
 
     private func calleeName(_ expression: ExprSyntax) -> String {

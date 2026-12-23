@@ -126,6 +126,12 @@ struct ScannerTests {
         for text in [#"Text("Today \(date, style: .relative)")"#, #""\(Text("Ends \(timerInterval: range)"))""#, #"Button("Total \(sum, formatter: money)") {}"#] {
             #expect(scan("let a = \(text)").map(\.fixable) == [false], "\(text)")
         }
+        // A string with values of its own inside another one is reported, not rewritten.
+        let nested = scan(#"let a = "\(String(localized: "From \(value)"))""#)
+        #expect(nested.map(\.kind) == [.localizedText] && nested.allSatisfy { !$0.fixable })
+        // Other types may share a name with a known API.
+        #expect(scan(#"let a = ["\(PDF.Text("PDF heading"))", PDF.Text.init("Heading"), Kit.Button("Save")]"#).isEmpty)
+        #expect(scan(#"let a = ["\(SwiftUI.Text("Heading"))", Swift.String.init(localized: "Save all")]"#).count == 2)
         for text in [#"Text("Total \(sum, format: .number)")"#, #"Text("Total \(sum, specifier: "%.2f")")"#] {
             #expect(scan("let a = \(text)").map(\.fixable) == [true], "\(text)")
         }
@@ -133,6 +139,7 @@ struct ScannerTests {
         #expect(scan(#"let a = "\(Text("home.sub", format: style)) \(Text("home.top", tableName: "T", bundle: .main))""#).map(\.key) == ["home.top"])
         // The other value decides the type, so these may be plain Strings; two literals are lookups.
         #expect(scan(#"let a = "\(Text(name ?? "home.sub")) \(Text(flag ? name : ("Some guest")))""#).isEmpty)
+        #expect(scan(#"let a = "\(NSLocalizedString(key ?? "home.sub", comment: "")) \(String(localized: flag ? key : "home.on"))""#).map(\.key) == ["home.sub", "home.on"])
         #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])
     }
 
