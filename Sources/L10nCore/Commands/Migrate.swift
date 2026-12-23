@@ -87,7 +87,10 @@ public enum MigrateCommand {
                 }
                 // A Base duplicate is skipped below, so it has no say in the shapes.
                 dictionaries.removeAll { $0.locale == "Base" && sourceLocale != "Base" }
-                let substitutions = StringsDictFile.substitutions(dictionaries.map { ($0.locale, $0.rules) }, sourceLocale: sourceLocale)
+                let sourceStrings = parsed.first { $0.file.locale == sourceLocale && $0.file.kind == .strings }?.entries ?? []
+                let substitutions = StringsDictFile.substitutions(
+                    dictionaries.map { ($0.locale, $0.rules) }, sourceLocale: sourceLocale,
+                    sourceStrings: Dictionary(uniqueKeysWithValues: sourceStrings.map { (ByteKey($0.key), $0.node.stringUnit?.value ?? "") }))
                 for (index, _, rules) in dictionaries {
                     failure = project.relativePath(parsed[index].file.url)
                     parsed[index].entries = try StringsDictFile.entries(rules, substitutions: substitutions)
@@ -653,48 +656,72 @@ enum StringsDictFile {
     /// varies. All languages of a key use one shape, so their entries stay comparable.
     ///
     /// Plain plural variations do not name the counted argument: Xcode infers it from the
-    /// numbers in a language's texts, or from the source language's when those do not settle it.
-    static func substitutions(_ files: [(locale: String, rules: [Rule])], sourceLocale: String) -> [ByteKey: String] {
+    /// numbers in a language's texts, or from the source language's (`sourceStrings` when it has
+    /// no rule, else the key itself) when those do not settle it.
+    static func substitutions(_ files: [(locale: String, rules: [Rule])], sourceLocale: String, sourceStrings: [ByteKey: String] = [:]) -> [ByteKey: String] {
         var languages: [ByteKey: [(isSource: Bool, rule: Rule)]] = [:]
         for (locale, rules) in files.sorted(by: { ($0.locale == sourceLocale ? 0 : 1, $0.locale) < ($1.locale == sourceLocale ? 0 : 1, $1.locale) }) {
             for rule in rules { languages[ByteKey(rule.key), default: []].append((locale == sourceLocale, rule)) }
         }
-        return languages.compactMapValues { rules in
-            let source = rules.first { $0.isSource }?.rule.whole.flatMap { infersOwnNumber($0, default: 1) == true ? $0 : nil }
-            let plain = rules.allSatisfy { _, rule in
-                guard let variable = rule.whole else { return false }
-                if let own = infersOwnNumber(variable, default: source?.argNum ?? 1) { return own }
-                return source?.argNum == variable.argNum && source.map { type($0) } == type(variable)
-            }
-            return plain ? nil : rules[0].rule.variables[0].name
-        }
+        return Dictionary(
+            uniqueKeysWithValues: languages.compactMap { key, rules -> (ByteKey, String)? in
+                let source: Count?
+                if let rule = rules.first(where: { $0.isSource })?.rule {
+                    source = rule.whole.flatMap { try? inferredCount(plainTexts($0, key: rule.key), source: nil) }
+                } else {
+                    source = inferredCount([sourceStrings[key] ?? key.string], source: nil)
+                }
+                let plain = rules.allSatisfy { isSource, rule in
+                    guard let variable = rule.whole, let texts = try? plainTexts(variable, key: rule.key) else { return false }
+                    let fallback = isSource ? nil : source
+                    let inferred = inferredCount(texts, source: fallback) ?? fallback
+                    return inferred == Count(argNum: variable.argNum, type: FormatParity.conversion(of: "%" + variable.valueType))
+                }
+                return plain ? nil : (key, rules[0].rule.variables[0].name)
+            })
     }
 
-    /// Whether Xcode infers the argument and type the variable counts from its texts; `nil`
-    /// when they have no number or mix specifiers. Of several arguments Xcode takes the source
-    /// language's, else the first (`default`). It overlooks `% d`, `%#x` and `%*d`.
-    private static func infersOwnNumber(_ variable: Variable, default argument: Int) -> Bool? {
+    /// The argument plural variations count and its normalized conversion.
+    private struct Count: Equatable {
+        /// `nil` when it is not certain which argument Xcode takes.
+        var argNum: Int?
+        var type: String
+    }
+
+    /// What Xcode infers from the numbers in a language's catalog texts; `nil` when they have
+    /// none or mix specifiers. Of several arguments it takes the source language's, else the
+    /// first. It overlooks `% d`, `%#x` and `%*d`, also when it numbers the tokens after them.
+    private static func inferredCount(_ texts: [String], source: Count?) -> Count? {
         var indices: Set<Int> = []
         var specifiers: Set<String> = []
-        for (_, text) in variable.cases {
-            for (token, index) in (try? numbered(text, from: variable.argNum, key: "")) ?? [] {
-                guard case .argument(_, let type) = token.kind, [.integer, .unsigned, .double].contains(type) else { continue }
-                guard token.widthArguments.isEmpty, !token.text.contains(where: { $0 == " " || $0 == "#" }) else { continue }
+        for text in texts {
+            var next = 1
+            for token in FormatSpecifier.tokens(in: text) {
+                guard case .argument(let position, let type) = token.kind, token.widthArguments.isEmpty,
+                    !token.text.contains(where: { $0 == " " || $0 == "#" })
+                else { continue }
+                let index = token.isPositional ? position : next
+                if !token.isPositional { next += 1 }
+                guard [.integer, .unsigned, .double].contains(type) else { continue }
                 indices.insert(index)
                 specifiers.insert(FormatSpecifier.stripPosition(token.text))
             }
         }
         guard specifiers.count == 1, let specifier = specifiers.first else { return nil }
-        let countsArgument = indices == [variable.argNum] || (indices.contains(variable.argNum) && argument == variable.argNum)
-        return countsArgument && FormatParity.conversion(of: specifier) == type(variable)
+        let several = source.map(\.argNum) ?? 1
+        let argNum = indices.count == 1 ? indices.first : several.flatMap { indices.contains($0) ? $0 : nil }
+        return Count(argNum: argNum, type: FormatParity.conversion(of: specifier))
     }
-
-    private static func type(_ variable: Variable) -> String { FormatParity.conversion(of: "%" + variable.valueType) }
 
     static func entries(_ rules: [Rule], substitutions: [ByteKey: String]) throws -> [LegacyEntry] {
         try rules.map { rule in
             LegacyEntry(key: rule.key, node: try node(rule, substitution: substitutions[ByteKey(rule.key)]), comment: nil, blockComment: nil, sectionComment: nil)
         }
+    }
+
+    /// The texts of a variable that varies the whole string, as plain plural variations.
+    private static func plainTexts(_ variable: Variable, key: String) throws -> [String] {
+        try variable.cases.map { try catalogText($0.text, from: variable.argNum, catalogBase: 1, key: key) }
     }
 
     /// Writes a rule so that every token keeps reading its argument: as plain plural variations,
@@ -703,8 +730,7 @@ enum StringsDictFile {
         let translated = StringUnit.State.translated
         var node = LocalizationNode(raw: JSONObject())
         guard let substitution else {
-            for (category, text) in rule.variables[0].cases {
-                let value = try catalogText(text, from: rule.variables[0].argNum, catalogBase: 1, key: rule.key)
+            for (value, (category, _)) in zip(try plainTexts(rule.variables[0], key: rule.key), rule.variables[0].cases) {
                 node.setUnit(StringUnit(state: translated, value: value), at: ["variations", "plural", category])
             }
             return node

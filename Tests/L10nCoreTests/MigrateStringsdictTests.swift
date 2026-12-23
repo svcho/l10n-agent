@@ -156,6 +156,26 @@ import Testing
         #expect(flagged.isDisjoint(with: ["same", "flag", "flags", "padded", "source.words"]))
     }
 
+    /// The source language may have only a plain string.
+    @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
+    func plainSourceStringsSettleTheCountedArgument() throws {
+        let two = Self.plural("%1$d von %2$d", one: "Eins, %2$d")
+        let root = try expectSameFormatting(
+            [
+                "de": [
+                    "second": ["format": "%#@a@", "a": two], "both": ["format": "%#@a@", "a": two], "words": ["format": "%#@a@", "a": Self.plural("Viele", one: "Eine")],
+                    // Xcode overlooks the source's `% d` and takes `%d` for argument 1.
+                    "overlooked": ["format": "%2$#@a@", "a": Self.plural("%d von %d", one: "Eins")],
+                ]
+            ],
+            strings: ["second": "%2$d items", "both": "%d of %d", "words": "%d items", "overlooked": "% d. %d"])
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+        #expect(catalog.entry("second")?.localization("de")?.substitutions["a"]?.argNum == 1)
+        #expect(catalog.entry("overlooked")?.localization("de")?.substitutions["a"]?.argNum == 2)
+        #expect(catalog.entry("both")?.localization("de")?.substitutions.isEmpty == true)
+        #expect(catalog.entry("words")?.localization("de")?.substitutions.isEmpty == true)
+    }
+
     @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
     func migratedRulesFormatLikeTheLegacyFile() throws {
         let b = Self.plural("%d folders", one: "%d folder")
@@ -191,9 +211,10 @@ import Testing
     }
 
     /// Migrates locale → key → rule, compiles the catalog with Xcode and formats it and the
-    /// legacy files with the same arguments. Returns the project.
-    private func expectSameFormatting(_ languages: [String: [String: [String: Any]]]) throws -> URL {
-        let root = try TestSupport.makeProject([:])
+    /// legacy files with the same arguments. `strings` are plain English values. Returns the project.
+    private func expectSameFormatting(_ languages: [String: [String: [String: Any]]], strings: [String: String] = [:]) throws -> URL {
+        let english = strings.map { "\"\($0.key)\" = \"\($0.value)\";\n" }.sorted().joined()
+        let root = try TestSupport.makeProject(strings.isEmpty ? [:] : ["App/en.lproj/Localizable.strings": english])
         for (locale, rules) in languages {
             let plist = rules.mapValues { rule in
                 Dictionary(uniqueKeysWithValues: rule.map { ($0.key == "format" ? "NSStringLocalizedFormatKey" : $0.key, $0.value) })
@@ -202,7 +223,7 @@ import Testing
             try write(plist, to: root.appendingPathComponent("Old.bundle/\(locale).lproj/Localizable.stringsdict"))
         }
         let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
-        #expect(result.failed.isEmpty && result.tables.first?.keys == languages["en"]?.count)
+        #expect(result.failed.isEmpty && result.tables.first?.keys == languages.values.map(\.count).max())
 
         let compiled = root.appendingPathComponent("New.bundle")
         try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
