@@ -21,10 +21,26 @@ public struct XcodeSettings: Equatable, Sendable {
 
     struct Target: Equatable, Sendable {
         enum Kind: Sendable {
-            /// An app or extension: `Bundle.main` is its own.
             case app
+            case appExtension
+            /// A framework, library or resource bundle: `Bundle.main` is that of whatever loads it.
             case framework
-            case test
+            case unitTest
+            case uiTest
+
+            var hasMainBundle: Bool { self == .app || self == .appExtension }
+            var isTest: Bool { self == .unitTest || self == .uiTest }
+
+            init(productType: String) {
+                self =
+                    productType.contains("unit-test")
+                    ? .unitTest
+                    : productType.contains("ui-testing")
+                        ? .uiTest
+                        : productType.contains(".framework") || productType.contains(".library") || productType.hasSuffix(".bundle")
+                            ? .framework
+                            : productType.contains(".application") ? .app : .appExtension
+            }
         }
         var kind: Kind
         /// Files and synchronized folders the target compiles or copies.
@@ -40,6 +56,30 @@ public struct XcodeSettings: Equatable, Sendable {
                 url.deleteLastPathComponent()
             }
             return false
+        }
+    }
+
+    /// The targets whose code a file is. One the app compiles too is not code of its tests.
+    func owners(of file: URL) -> [Target] {
+        let compiling = targets.filter { $0.contains(file) }
+        return compiling.contains { !$0.kind.isTest } ? compiling.filter { !$0.kind.isTest } : compiling
+    }
+
+    /// The targets `Bundle.main` may belong to in code of `owners`; `nil` when it is none of them
+    /// (UI tests run in an app of their own). Which app loads a framework or hosts a test is not read.
+    func hosts(of owners: [Target]) -> [Target]? {
+        if owners.contains(where: { $0.kind == .uiTest }) { return nil }
+        if owners.allSatisfy({ $0.kind == .unitTest }), !owners.isEmpty { return targets.filter { $0.kind == .app } }
+        return targets.filter(\.kind.hasMainBundle)
+    }
+
+    /// Lets the targets that compile files through a symlink own the files it leads to.
+    mutating func follow(symlinks: [(link: String, destination: String)]) {
+        for (link, destination) in symlinks {
+            for index in targets.indices {
+                if targets[index].contains(URL(fileURLWithPath: link)) { targets[index].paths.insert(destination) }
+                for path in targets[index].paths where path.hasPrefix(link + "/") { targets[index].paths.insert(destination + path.dropFirst(link.count)) }
+            }
         }
     }
 
@@ -136,9 +176,8 @@ public struct XcodeSettings: Equatable, Sendable {
                 // A variant group (`Localizable.strings`) has files, but no path.
                 .flatMap { objects[$0]?["children"] as? [String] ?? [$0] }
             let folders = object["fileSystemSynchronizedGroups"] as? [String] ?? []
-            let isTest = product.contains("unit-test") || product.contains("ui-testing")
             var target = Target(
-                kind: isTest ? .test : product.contains("product-type.framework") ? .framework : .app, paths: Set((files + folders).compactMap { resolve($0)?.path }))
+                kind: Target.Kind(productType: product), paths: Set((files + folders).compactMap { resolve($0)?.path }))
             // Exceptions take files of a folder out of its targets, and add them to any other.
             for (group, value) in groups {
                 guard let folder = resolve(group) else { continue }
@@ -255,16 +294,24 @@ public struct Project: Sendable {
         var catalogs: [URL] = []
         var swiftFiles: [URL] = []
         var projects: [URL] = []
+        var symlinks: [(link: String, destination: String)] = []
 
         let enumerator = FileManager.default.enumerator(
             at: root,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: []
         )
         while let url = enumerator?.nextObject() as? URL {
             let name = url.lastPathComponent
             let relative = PathUtil.relative(url, to: root)
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let isDir = values?.isDirectory ?? false
+            if values?.isSymbolicLink == true {
+                let destination = url.resolvingSymlinksInPath().path
+                if destination.hasPrefix(resolvedRoot + "/") {
+                    symlinks.append((url.standardizedFileURL.path, root.path + destination.dropFirst(resolvedRoot.count)))
+                }
+            }
             if isDir {
                 if url.pathExtension == "xcodeproj" {
                     projects.append(url.standardizedFileURL)
@@ -294,12 +341,14 @@ public struct Project: Sendable {
         }
 
         let sortByPath: (URL, URL) -> Bool = { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+        var xcode = XcodeSettings.read(projects: projects.sorted(by: sortByPath))
+        xcode.follow(symlinks: symlinks)
         return Project(
             root: root,
             config: config,
             catalogURLs: catalogs.sorted(by: sortByPath),
             swiftFiles: swiftFiles.sorted(by: sortByPath),
-            xcode: XcodeSettings.read(projects: projects.sorted(by: sortByPath))
+            xcode: xcode
         )
     }
 
@@ -453,13 +502,16 @@ public struct Project: Sendable {
     }
 
     /// The catalogs a file may read a table from at runtime: also those its other targets bundle,
-    /// when an app shares it with a widget. An explicit route decides alone.
+    /// when an app shares it with a widget, and those of the apps that load a framework or host a
+    /// test, whose main bundle such code reads by default. An explicit route decides alone.
     func servingCatalogURLs(forTable table: String, file: URL) -> [URL] {
         let found = catalogURLs(forTable: table, file: file)
         guard routedCatalogDirectory(for: file) == nil else { return found }
         let others = catalogURLs.filter { $0.deletingPathExtension().lastPathComponent == table && !found.contains($0) }
         guard !others.isEmpty else { return found }
-        let owners = xcode.targets.filter { $0.contains(file) }
+        let code = xcode.owners(of: file)
+        var owners = xcode.targets.filter { $0.contains(file) }
+        if !code.allSatisfy(\.kind.hasMainBundle) { owners += xcode.hosts(of: code) ?? [] }
         return found + others.filter { catalog in owners.contains { $0.contains(catalog) } }
     }
 

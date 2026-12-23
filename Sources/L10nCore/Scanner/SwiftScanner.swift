@@ -179,6 +179,11 @@ public struct SwiftScanner {
         }
     }
 
+    private static func staticInteger(_ expression: ExprSyntax) -> Int? {
+        if let inner = selfBase(of: expression.withoutParentheses) { return staticInteger(inner) }
+        return expression.withoutParentheses.as(IntegerLiteralExprSyntax.self)?.representedLiteralValue
+    }
+
     /// Appends the static text `expression` starts with (literals, parentheses, casts, `+`) and
     /// returns whether that is all of it.
     private static func appendLeadingText(of expression: ExprSyntax, to text: inout String) -> Bool {
@@ -190,7 +195,7 @@ public struct SwiftScanner {
                         value.label == nil
                     else { return false }
                     // So is `"\(404) Not Found"`.
-                    if let number = value.expression.as(IntegerLiteralExprSyntax.self)?.representedLiteralValue {
+                    if let number = staticInteger(value.expression) {
                         text += String(number)
                     } else if !appendLeadingText(of: value.expression, to: &text) {
                         return false
@@ -1068,7 +1073,9 @@ private final class ScanVisitor: SyntaxVisitor {
             case "table", "tableName":
                 guard let name = value.asStaticText else { return true }
                 if !name.isEmpty { table = name }
-            case "bundle": bundle = value.trimmedDescription.filter { !$0.isWhitespace }
+            case "bundle":
+                bundle = value.trimmedDescription.filter { !$0.isWhitespace }
+                if bundle == "#bundle()" { bundle = "#bundle" }
             default: continue
             }
         }

@@ -519,8 +519,75 @@ struct RerunRegressionTests {
         }
     }
 
+    /// Two apps, a framework and tests of the second app; `Kit/Link` leads to `AppA`.
+    private func twoApps(testType: String = "bundle.unit-test", kitFiles: String = "B4", files: [String: String]) throws -> URL {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        let fixed = [
+            "App.xcodeproj/project.pbxproj": """
+            // !$*UTF8*$!
+            { objects = {
+              T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P1); };
+              T2 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P2); };
+              T3 = { isa = PBXNativeTarget; productType = "com.apple.product-type.\(testType)"; buildPhases = (P3); };
+              T4 = { isa = PBXNativeTarget; productType = "com.apple.product-type.framework"; buildPhases = (P4); };
+              F1 = { isa = PBXFileReference; path = AppA/Localizable.xcstrings; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+              F2 = { isa = PBXFileReference; path = AppB/Localizable.xcstrings; }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+              F3 = { isa = PBXFileReference; path = AppA/Tests/Smoke.swift; }; B3 = { isa = PBXBuildFile; fileRef = F3; };
+              F4 = { isa = PBXFileReference; path = Kit/Own.swift; }; B4 = { isa = PBXBuildFile; fileRef = F4; };
+              F5 = { isa = PBXFileReference; path = Kit/Link/Lookup.swift; }; B5 = { isa = PBXBuildFile; fileRef = F5; };
+              F6 = { isa = PBXFileReference; path = Kit/Localizable.xcstrings; }; B6 = { isa = PBXBuildFile; fileRef = F6; };
+              F7 = { isa = PBXFileReference; path = AppA/Lookup.swift; }; B7 = { isa = PBXBuildFile; fileRef = F7; };
+              P1 = { isa = PBXSourcesBuildPhase; files = (B1, B7); }; P2 = { isa = PBXSourcesBuildPhase; files = (B2); };
+              P3 = { isa = PBXSourcesBuildPhase; files = (B3); }; P4 = { isa = PBXSourcesBuildPhase; files = (\(kitFiles)); };
+            }; }
+            """,
+            "AppA/Localizable.xcstrings": catalog,
+        ]
+        return try TestSupport.makeProject(fixed.merging(files) { $1 })
+    }
+
+    @Test func mainBundlesOfUnknownHostsAreAmbiguous() throws {
+        let nested = #"let a = "\(String(localized: "home.sub"))""#
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        for (testType, files) in [
+            ("bundle.unit-test", ["AppA/Tests/Smoke.swift": nested]), ("bundle.ui-testing", ["AppA/Tests/Smoke.swift": nested]),
+            ("bundle.unit-test", ["Kit/Own.swift": nested, ".l10n-agent.yml": "catalogRoutes:\n  - files: \"Kit/**\"\n    catalog: AppA/Localizable.xcstrings\n"]),
+        ] {
+            let root = try twoApps(testType: testType, files: files)
+            #expect(!(try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty), "\(files)")
+        }
+        // A framework lookup may read the key of either app, also next to a catalog of its own.
+        for (code, kitFiles, isRenamed) in [(nested, "B4, B6", false), ("", "B4", true)] {
+            let root = try twoApps(kitFiles: kitFiles, files: ["Kit/Own.swift": code, "Kit/Localizable.xcstrings": catalog])
+            let project = try Project.discover(root: root)
+            let rename = try KeysCommand.rename(project: project, from: "home.sub", to: "home.new", catalog: "AppA/Localizable.xcstrings", updateCode: true)
+            #expect(rename.rejected.isEmpty == isRenamed, "\(kitFiles)")
+        }
+        // Code of a framework or test with a catalog of its own reads the app's by default.
+        let root = try twoApps(kitFiles: "B4, B6", files: ["Kit/Own.swift": nested, "Kit/Localizable.xcstrings": TestSupport.catalogJSON([:])])
+        #expect(!(try KeysCommand.remove(project: try Project.discover(root: root), keys: ["home.sub"]).rejected.isEmpty))
+    }
+
+    @Test func filesCompiledThroughASymlinkBelongToThatTargetToo() throws {
+        for (kitFiles, isRenamed) in [("B4", true), ("B5, B6", false)] {
+            let root = try twoApps(
+                kitFiles: kitFiles,
+                files: [
+                    "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub", bundle: #bundle()))""#,
+                    "Kit/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                ])
+            try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("Kit/Link").path, withDestinationPath: "../AppA")
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "AppA/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(kitFiles)")
+        }
+    }
+
     @Test func numbersInsideInterpolationsAreText() {
-        for (literal, isUse) in [(#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\(4 + 4) Not Found""#, false), (#""\(405) Not Found""#, false)] {
+        for (literal, isUse) in [
+            (#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\((404)) Not Found""#, true), (#""\((404).self) Not Found""#, true),
+            (#""\(4 + 4) Not Found""#, false), (#""\(405) Not Found""#, false),
+        ] {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = NSLocalizedString(\(literal), comment: \"\")")
             #expect(uses.mayUse("404 Not Found") == isUse, "\(literal)")
@@ -541,6 +608,8 @@ struct RerunRegressionTests {
             (#".target(name: "G", exclude: ["B"]), .target(name: "B", path: "Sources/G/" + "B")"#, "B", false, false),
             (#".target(name: "A", path: "Sources/G", sources: ["A"]), .target(name: "B", path: "Sources/G", sources: ["B"])"#, "B", true, false),
             (#".target(name: "A", path: "Sources/G", sources: ["A"]), .target(name: "B", path: "Sources/G", sources: ["B"])"#, "B", false, false),
+            (#".target(name: a, path: "Sources/G", sources: ["A"]), .target(name: b, path: "Sources/G", sources: ["B"])"#, "B", true, false),
+            (#".target(name: "G"), .target(name: "A", path: "Sources/G/A", exclude: ["F"])"#, "A/F", true, false),
             (#".target(name: "G"), .target(name: "Other", dependencies: [.target(name: "G")])"#, "B", false, true),
         ] {
             let root = try TestSupport.makeProject([

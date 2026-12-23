@@ -7,17 +7,13 @@ final class ModuleResolver {
     func module(of file: URL, table: String, project: Project) -> SwiftScanner.Module {
         if isUnderPackage(file, project: project) { return packageModule(of: file, table: table, project: project) }
         let targets = project.xcode.targets
-        let compiling = targets.filter { $0.contains(file) }
-        // A file of the app that tests compile too is code of the app.
-        let owners = compiling.contains { $0.kind != .test } ? compiling.filter { $0.kind != .test } : compiling
-        let isAppCode = owners.allSatisfy { $0.kind == .app }
+        let owners = project.xcode.owners(of: file)
+        let isAppCode = owners.allSatisfy(\.kind.hasMainBundle)
 
-        /// Whose bundles have the catalog. `Bundle.main` is the app's in framework and test code.
+        /// Whose bundles have the catalog.
         func module(reading catalog: URL) -> SwiftScanner.Module {
-            let users = targets.filter { $0.contains(catalog) }
-            let isOwn = owners.allSatisfy { $0.contains(catalog) }
-            let isApps = users.isEmpty || users.contains { $0.kind == .app }
-            return isOwn ? (isApps ? .app : .framework) : (isApps ? .withAppCatalog : .unresolved)
+            let isMain = isInMainBundle(catalog, of: owners, project: project)
+            return owners.allSatisfy { $0.contains(catalog) } ? (isMain ? .app : .framework) : (isMain ? .withAppCatalog : .unresolved)
         }
         if let route = project.routedCatalogDirectory(for: file) {
             // Other tables in the folder may belong to other targets.
@@ -39,12 +35,20 @@ final class ModuleResolver {
         let isForeign = catalogs.contains { catalog in
             let users = targets.filter { $0.contains(catalog) }
             guard !users.isEmpty else { return false }
-            if owners.isEmpty { return users.allSatisfy { $0.kind != .app } }
+            if owners.isEmpty { return !users.contains(where: \.kind.hasMainBundle) }
             // A widget that compiles `Shared.swift` too may have a `Localizable` of its own, or none
             // and show the key itself.
             return !owners.allSatisfy { $0.contains(catalog) }
         }
         return isForeign ? .unresolved : .app
+    }
+
+    /// Whether `Bundle.main` surely has the catalog in code of `owners`, or of a package: all apps
+    /// that may run it bundle the catalog, or the project has just one and does not tell.
+    private func isInMainBundle(_ catalog: URL, of owners: [XcodeSettings.Target], project: Project) -> Bool {
+        guard let hosts = project.xcode.hosts(of: owners) else { return false }
+        if !project.xcode.targets.contains(where: { $0.contains(catalog) }) { return hosts.count <= 1 }
+        return !hosts.isEmpty && hosts.allSatisfy { $0.contains(catalog) }
     }
 
     /// A package reads only the catalogs of its target, or the app's by a route.
@@ -53,8 +57,7 @@ final class ModuleResolver {
         if let route = project.routedCatalogDirectory(for: file) {
             let catalog = route.appendingPathComponent("\(table).xcstrings")
             guard isUnderPackage(catalog, project: project) else {
-                let users = project.xcode.targets.filter { $0.contains(catalog) }
-                return users.isEmpty || users.contains { $0.kind == .app } ? .withAppCatalog : .unresolved
+                return isInMainBundle(catalog, of: [], project: project) ? .withAppCatalog : .unresolved
             }
             return owner?.targets.count == 1 && owner == packageOwner(of: catalog, project: project) ? .package : .unresolved
         }
@@ -82,20 +85,21 @@ final class ModuleResolver {
     private struct PackageOwner: Equatable {
         var manifest: URL
         var folder: [Substring] = []
-        /// Several when they share the folder and split it by `sources:`; none when the manifest names none.
-        var targets: Set<String?> = []
+        /// Several when their folders overlap and they split them by `sources:`, `resources:` or
+        /// `exclude:`; none when the manifest names none.
+        var targets: Set<String> = []
     }
 
-    /// The targets whose folder in the manifest holds `file`, the deepest one; `nil` when the
-    /// manifest computes a folder, which may be this one.
+    /// The targets whose folder in the manifest holds `file`; `nil` when the manifest computes a
+    /// name or folder, which may be this one.
     private func packageOwner(of file: URL, project: Project) -> PackageOwner? {
         guard let manifest = PackageTarget.manifest(containing: file, root: project.root) else { return nil }
         let folders = folders(manifest: manifest)
-        guard folders.allSatisfy({ $0.path != nil }) else { return nil }
+        guard folders.allSatisfy({ $0.path != nil && $0.target != nil }) else { return nil }
         let path = String(file.standardizedFileURL.path.dropFirst(manifest.deletingLastPathComponent().path.count + 1))
         let holding = folders.filter { $0.contains(path) }
         guard let deepest = holding.map(\.components).max(by: { $0.count < $1.count }) else { return PackageOwner(manifest: manifest) }
-        return PackageOwner(manifest: manifest, folder: deepest, targets: Set(holding.filter { $0.components == deepest }.map(\.target)))
+        return PackageOwner(manifest: manifest, folder: deepest, targets: Set(holding.compactMap(\.target)))
     }
 
     private func folders(manifest: URL) -> [PackageTarget.Folder] {
