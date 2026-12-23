@@ -78,14 +78,7 @@ struct LLMKeyNamerTests {
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "settings.dark_mode": TestSupport.manual("Dark Mode")
             ]),
-            "App/SettingsView.swift": """
-            import SwiftUI
-            struct SettingsView: View {
-                var body: some View {
-                    Text("Appearance")
-                }
-            }
-            """,
+            "App/SettingsView.swift": #"struct SettingsView: View { var body: some View { Text("Appearance") } }"#,
         ])
         let project = try Project.discover(root: root)
         let fixer = Fixer(project: project)
@@ -107,6 +100,11 @@ struct LLMKeyNamerTests {
         #expect(applied.skipped.isEmpty)
     }
 
+    private func sampleProjectSettings() throws -> String {
+        let path = TestSupport.fixturesURL.appendingPathComponent("SampleApp/SampleApp.xcodeproj/project.pbxproj")
+        return try String(contentsOf: path, encoding: .utf8)
+    }
+
     @Test func honorsPerFileUsesSymbolsAndCatalogScoping() async throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": """
@@ -114,38 +112,7 @@ struct LLMKeyNamerTests {
             keys:
               minDepth: 1
             """,
-            "Demo.xcodeproj/project.pbxproj": """
-            // !$*UTF8*$!
-            {
-                archiveVersion = 1;
-                classes = {};
-                objectVersion = 56;
-                objects = {
-                    BUILD = {
-                        isa = XCBuildConfiguration;
-                        name = Debug;
-                        buildSettings = {
-                            STRING_CATALOG_GENERATE_SYMBOLS = YES;
-                        };
-                    };
-                    LIST = {
-                        isa = XCConfigurationList;
-                        buildConfigurations = (BUILD);
-                    };
-                    APP = {
-                        isa = PBXNativeTarget;
-                        name = Demo;
-                        productType = "com.apple.product-type.application";
-                        buildConfigurationList = LIST;
-                    };
-                    ROOT = {
-                        isa = PBXProject;
-                        targets = (APP);
-                    };
-                };
-                rootObject = ROOT;
-            }
-            """,
+            "Demo.xcodeproj/project.pbxproj": try sampleProjectSettings(),
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "home_title": TestSupport.manual("Home")
             ]),
@@ -161,23 +128,9 @@ struct LLMKeyNamerTests {
                 }
             }
             """,
-            "Packages/Kit/Package.swift": """
-            // swift-tools-version: 6.0
-            import PackageDescription
-            let package = Package(
-                name: "Kit",
-                targets: [.target(name: "Kit", resources: [.process("Resources")])]
-            )
-            """,
+            "Packages/Kit/Package.swift": "",
             "Packages/Kit/Sources/Kit/Resources/Localizable.xcstrings": TestSupport.catalogJSON([:]),
-            "Packages/Kit/Sources/Kit/KitView.swift": """
-            import SwiftUI
-            struct KitView: View {
-                var body: some View {
-                    Text("Widget")
-                }
-            }
-            """,
+            "Packages/Kit/Sources/Kit/KitView.swift": #"struct KitView: View { var body: some View { Text("Widget") } }"#,
         ])
         let project = try Project.discover(root: root)
         let fixer = Fixer(project: project)
@@ -219,63 +172,11 @@ struct LLMKeyNamerTests {
               - files: "**"
                 catalog: App/Localizable.xcstrings
             """,
-            "Demo.xcodeproj/project.pbxproj": """
-            // !$*UTF8*$!
-            {
-                archiveVersion = 1;
-                classes = {};
-                objectVersion = 56;
-                objects = {
-                    BUILD = {
-                        isa = XCBuildConfiguration;
-                        name = Debug;
-                        buildSettings = {
-                            STRING_CATALOG_GENERATE_SYMBOLS = YES;
-                        };
-                    };
-                    LIST = {
-                        isa = XCConfigurationList;
-                        buildConfigurations = (BUILD);
-                    };
-                    APP = {
-                        isa = PBXNativeTarget;
-                        name = Demo;
-                        productType = "com.apple.product-type.application";
-                        buildConfigurationList = LIST;
-                    };
-                    ROOT = {
-                        isa = PBXProject;
-                        targets = (APP);
-                    };
-                };
-                rootObject = ROOT;
-            }
-            """,
+            "Demo.xcodeproj/project.pbxproj": try sampleProjectSettings(),
             "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
-            "App/AppView.swift": """
-            import SwiftUI
-            struct AppView: View {
-                var body: some View {
-                    Text("Account summary")
-                }
-            }
-            """,
-            "Packages/Kit/Package.swift": """
-            // swift-tools-version: 6.0
-            import PackageDescription
-            let package = Package(
-                name: "Kit",
-                targets: [.target(name: "Kit")]
-            )
-            """,
-            "Packages/Kit/Sources/Kit/KitView.swift": """
-            import SwiftUI
-            struct KitView: View {
-                var body: some View {
-                    Text("Widget caption")
-                }
-            }
-            """,
+            "App/AppView.swift": #"struct AppView: View { var body: some View { Text("Account summary") } }"#,
+            "Packages/Kit/Package.swift": "",
+            "Packages/Kit/Sources/Kit/KitView.swift": #"struct KitView: View { var body: some View { Text("Widget caption") } }"#,
         ])
         let project = try Project.discover(root: root)
         let fixer = Fixer(project: project)
@@ -313,14 +214,7 @@ struct LLMKeyNamerTests {
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "settings.exportArchive.button": TestSupport.manual("Export archive")
             ]),
-            "App/SettingsView.swift": """
-            import SwiftUI
-            struct SettingsView: View {
-                var body: some View {
-                    Button("Export archive") {}
-                }
-            }
-            """,
+            "App/SettingsView.swift": #"struct SettingsView: View { var body: some View { Button("Export archive") {} } }"#,
             "App/ProfileView.swift": """
             import SwiftUI
             struct ProfileView: View {
@@ -332,14 +226,7 @@ struct LLMKeyNamerTests {
                 }
             }
             """,
-            "App/SummaryView.swift": """
-            import SwiftUI
-            struct SummaryView: View {
-                var body: some View {
-                    Button("Export archive") {}
-                }
-            }
-            """,
+            "App/SummaryView.swift": #"struct SummaryView: View { var body: some View { Button("Export archive") {} } }"#,
         ])
         let project = try Project.discover(root: root)
         let fixer = Fixer(project: project)
@@ -401,77 +288,29 @@ struct LLMKeyNamerTests {
         #expect(SymbolNaming.manualKeySymbolIssue(for: nfdKey, in: catalog) == .collision(existingKey: nfcKey))
         #expect(SymbolNaming.manualKeySymbolIssue(for: nfdKey, in: nil, additionalKeys: [ByteKey(nfcKey)]) == .collision(existingKey: nfcKey))
 
+        // A Swift dictionary would collapse the two canonically equivalent spellings.
         let bothKeysCatalog = """
-            {
-              "sourceLanguage" : "en",
-              "strings" : {
-                "\(nfcKey)" : {
-                  "extractionState" : "manual",
-                  "localizations" : {
-                    "en" : {
-                      "stringUnit" : {
-                        "state" : "translated",
-                        "value" : "Coffee"
-                      }
-                    }
-                  }
-                },
-                "\(nfdKey)" : {
-                  "extractionState" : "manual",
-                  "localizations" : {
-                    "en" : {
-                      "stringUnit" : {
-                        "state" : "translated",
-                        "value" : "Espresso"
-                      }
-                    }
-                  }
-                }
-              },
-              "version" : "1.1"
-            }
+            {"sourceLanguage":"en","version":"1.1","strings":{
+                "\(nfcKey)":{"extractionState":"manual","localizations":{"en":{"stringUnit":{"state":"translated","value":"Coffee"}}}},
+                "\(nfdKey)":{"extractionState":"manual","localizations":{"en":{"stringUnit":{"state":"translated","value":"Espresso"}}}}
+            }}
             """
-
-        // With symbols enabled, reusing an existing manual NFD key when NFC also exists
-        // must be rejected as a symbol collision by Fixer.prepare.
-        let symbolsRoot = try TestSupport.makeProject([
-            ".l10n-agent.yml": "codeStyle: symbols\n",
-            "App/Localizable.xcstrings": bothKeysCatalog,
-            "App/ProfileView.swift": """
-            import SwiftUI
-            struct ProfileView: View {
-                var body: some View {
-                    Text("Espresso")
-                }
+        for style in ["symbols", "literal"] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": "codeStyle: \(style)\n",
+                "App/Localizable.xcstrings": bothKeysCatalog,
+                "App/ProfileView.swift": #"Text("Espresso")"#,
+            ])
+            let fixer = Fixer(project: try Project.discover(root: root))
+            var plan = try fixer.plan()
+            try #require(plan.items.count == 1)
+            plan.items[0].key = nfdKey
+            let result = try fixer.apply(plan)
+            if style == "symbols" {
+                #expect(result.skipped[plan.items[0].id]?.contains("same Swift symbol") == true)
+            } else {
+                #expect(result.applied == [plan.items[0].id])
             }
-            """,
-        ])
-        let symbolsProject = try Project.discover(root: symbolsRoot)
-        let symbolsFixer = Fixer(project: symbolsProject)
-        var symbolsPlan = try symbolsFixer.plan()
-        #expect(symbolsPlan.items.count == 1)
-        symbolsPlan.items[0].key = nfdKey
-        let preparedSymbols = try symbolsFixer.prepare(symbolsPlan, includeReview: false)
-        #expect(preparedSymbols.skipped[0]?.contains("same Swift symbol") == true)
-
-        // With literal style (no symbols), NFC and NFD are distinct ByteKeys and both are allowed.
-        let literalRoot = try TestSupport.makeProject([
-            ".l10n-agent.yml": "codeStyle: literal\n",
-            "App/Localizable.xcstrings": bothKeysCatalog,
-            "App/ProfileView.swift": """
-            import SwiftUI
-            struct ProfileView: View {
-                var body: some View {
-                    Text("Espresso")
-                }
-            }
-            """,
-        ])
-        let literalProject = try Project.discover(root: literalRoot)
-        let literalFixer = Fixer(project: literalProject)
-        var literalPlan = try literalFixer.plan()
-        literalPlan.items[0].key = nfdKey
-        let literalResult = try literalFixer.apply(literalPlan)
-        #expect(literalResult.skipped.isEmpty, "\(literalResult.skipped)")
+        }
     }
 }

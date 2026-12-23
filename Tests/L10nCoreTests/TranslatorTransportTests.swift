@@ -39,15 +39,19 @@ struct TranslatorTransportTests {
         #expect(message?.contains("NSURLErrorDomain") == false)
     }
 
-    @Test func doctorProbesAnOpenAIServerWithAnExplicitModel() async throws {
+    @Test(arguments: [true, false])
+    func doctorProbesAnOpenAIServerWithAnExplicitModel(running: Bool) async throws {
+        let url = running ? try OneShotServer().url : closed
         let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\ntranslator:\n  provider: openai\n  baseURL: http://127.0.0.1:1\n  model: m\n",
+            ".l10n-agent.yml": "locales: [de]\ntranslator:\n  provider: openai\n  baseURL: \(url.absoluteString)\n  model: m\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
         ])
         let report = await DoctorCommand.run(project: try Project.discover(root: root))
         let translator = try #require(report.checks.first { $0.name == "translator" })
-        #expect(translator.status == .warning)
-        #expect(translator.detail.contains("No OpenAI-compatible server is reachable at http://127.0.0.1:1."))
+        #expect(translator.status == (running ? .ok : .warning), "\(translator.detail)")
+        if !running {
+            #expect(translator.detail.contains("No OpenAI-compatible server is reachable at \(closed.absoluteString)."))
+        }
     }
 
     @Test func redirectsAreNeverFollowed() async throws {
@@ -66,15 +70,23 @@ struct TranslatorTransportTests {
         try await HTTP.probe(server.url.appendingPathComponent("v1/models"), timeout: 2, unreachable: "unreachable")
     }
 
-    @Test func doctorAcceptsAServerWithoutAModelList() async throws {
-        let server = try OneShotServer()
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\ntranslator:\n  provider: openai\n  baseURL: \(server.url.absoluteString)\n  model: m\n",
-            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
-        ])
-        let report = await DoctorCommand.run(project: try Project.discover(root: root))
-        let translator = try #require(report.checks.first { $0.name == "translator" })
-        #expect(translator.status == .ok, "\(translator.detail)")
+    @Test func chatTimeoutNamesTheConfigKnobs() async throws {
+        let server = try SilentServer()
+        let model = OpenAICompatibleChatModel(baseURL: server.url, model: "m", temperature: 0, timeout: 1)
+        let message = await translatorMessage { _ = try await model.complete(system: "s", user: "u") }
+        #expect(message == "\(server.url.absoluteString) did not answer within 1 seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
+    }
+
+    @Test func listingTimeoutIsNotReportedAsUnreachable() async throws {
+        let server = try SilentServer()
+        let message = await translatorMessage { _ = try await OllamaChatModel.installedModels(baseURL: server.url, timeout: 1) }
+        #expect(message == "\(server.url.absoluteString) did not list its models within 1 seconds. Is it overloaded or still starting?")
+    }
+
+    @Test func endpointDropsPathAndKeepsIPv6Brackets() {
+        #expect(HTTP.endpoint(URL(string: "http://localhost:11434/api/tags")!) == "http://localhost:11434")
+        #expect(HTTP.endpoint(URL(string: "http://[::1]:1234/v1/models?x=1")!) == "http://[::1]:1234")
+        #expect(HTTP.endpoint(URL(string: "https://user:pw@example.com/v1")!) == "https://example.com")
     }
 }
 
@@ -133,38 +145,5 @@ struct OneShotServer {
             }
             close(listener.fd)
         }
-    }
-}
-
-@Suite("Translator timeouts")
-struct TranslatorTimeoutTests {
-    @Test func chatTimeoutNamesTheConfigKnobs() async throws {
-        let server = try SilentServer()
-        let model = OpenAICompatibleChatModel(baseURL: server.url, model: "m", temperature: 0, timeout: 1)
-        do {
-            _ = try await model.complete(system: "s", user: "u")
-            Issue.record("expected a timeout")
-        } catch let L10nError.translator(message) {
-            #expect(message == "\(server.url.absoluteString) did not answer within 1 seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
-        }
-    }
-
-    @Test func listingTimeoutIsNotReportedAsUnreachable() async throws {
-        let server = try SilentServer()
-        do {
-            _ = try await OllamaChatModel.installedModels(baseURL: server.url, timeout: 1)
-            Issue.record("expected a timeout")
-        } catch let L10nError.translator(message) {
-            #expect(message == "\(server.url.absoluteString) did not list its models within 1 seconds. Is it overloaded or still starting?")
-        }
-    }
-}
-
-@Suite("Translator endpoint text")
-struct TranslatorEndpointTests {
-    @Test func endpointDropsPathAndKeepsIPv6Brackets() {
-        #expect(HTTP.endpoint(URL(string: "http://localhost:11434/api/tags")!) == "http://localhost:11434")
-        #expect(HTTP.endpoint(URL(string: "http://[::1]:1234/v1/models?x=1")!) == "http://[::1]:1234")
-        #expect(HTTP.endpoint(URL(string: "https://user:pw@example.com/v1")!) == "https://example.com")
     }
 }

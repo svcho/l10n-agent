@@ -43,7 +43,6 @@ let package = Package(
             name: "L10nCoreTests",
             dependencies: [
                 "L10nCore",
-                .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
             ],
             resources: [.copy("Fixtures")]

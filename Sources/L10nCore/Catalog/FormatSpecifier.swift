@@ -201,19 +201,14 @@ public enum FormatSpecifier {
 
     private static func parseArgument(_ string: String, from start: String.Index) -> (position: Int?, type: FormatToken.ArgumentType, end: String.Index, stars: [Int?])? {
         var index = start
-        var position: Int?
-
-        // Optional n$
-        var digits = ""
-        var probe = index
-        while probe < string.endIndex, string[probe].isASCII, string[probe].isNumber {
-            digits.append(string[probe])
-            probe = string.index(after: probe)
+        // Both the value and each * width or precision can have an n$ position.
+        func consumePosition() -> Int? {
+            let digits = string[index...].prefix { $0.isASCII && $0.isNumber }
+            guard !digits.isEmpty, digits.endIndex < string.endIndex, string[digits.endIndex] == "$" else { return nil }
+            index = string.index(after: digits.endIndex)
+            return Int(digits)
         }
-        if !digits.isEmpty, probe < string.endIndex, string[probe] == "$" {
-            position = Int(digits)
-            index = string.index(after: probe)
-        }
+        let position = consumePosition()
 
         // Flags
         var hasSpaceFlag = false
@@ -226,18 +221,7 @@ public enum FormatSpecifier {
         func consumeNumberOrStar() {
             if index < string.endIndex, string[index] == "*" {
                 index = string.index(after: index)
-                var digits = ""
-                var probe = index
-                while probe < string.endIndex, string[probe].isASCII, string[probe].isNumber {
-                    digits.append(string[probe])
-                    probe = string.index(after: probe)
-                }
-                if !digits.isEmpty, probe < string.endIndex, string[probe] == "$" {
-                    stars.append(Int(digits))
-                    index = string.index(after: probe)
-                } else {
-                    stars.append(nil)
-                }
+                stars.append(consumePosition())
                 return
             }
             while index < string.endIndex, string[index].isASCII, string[index].isNumber {

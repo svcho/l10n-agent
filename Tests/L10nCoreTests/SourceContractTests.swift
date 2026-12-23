@@ -1,5 +1,4 @@
 import Foundation
-import SwiftParser
 import SwiftSyntax
 import Testing
 
@@ -139,7 +138,7 @@ private struct SourceRules {
     let allowsStdout: Bool
 
     func check(_ source: String) -> [String] {
-        let tree = Parser.parse(source: source)
+        let tree = SwiftScanner.parse(source)
         let visitor = SourceRuleVisitor(rules: self, locations: SourceLocationConverter(fileName: path, tree: tree))
         visitor.walk(tree)
         return visitor.findings
@@ -168,10 +167,9 @@ private final class SourceRuleVisitor: SyntaxVisitor {
                 guard clause.poundKeyword.text == "#if" || clause.poundKeyword.text == "#elseif",
                     let condition = clause.condition
                 else { return false }
-                // The clause guards the import only if its condition implies canImport(FoundationModels):
-                // `a && b` implies it when either operand does; `a || b` only when both do.
-                var parser = ConditionParser(tokens: condition.tokens(viewMode: .sourceAccurate).map(\.text))
-                return parser.parseOr()
+                return SwiftScanner.requires(condition) {
+                    $0.tokens(viewMode: .sourceAccurate).map(\.text) == ["canImport", "(", "FoundationModels", ")"]
+                }
             }
             if !guarded {
                 report(node, "import FoundationModels under #if canImport(FoundationModels)")
@@ -242,67 +240,4 @@ private final class SourceRuleVisitor: SyntaxVisitor {
         let line = locations.location(for: node.positionAfterSkippingLeadingTrivia).line
         findings.append("\(rules.path):\(line): \(message)")
     }
-}
-
-/// Evaluates whether a #if condition token stream implies `canImport(FoundationModels)`.
-/// Leaf: the exact token sequence canImport ( FoundationModels ). `&&` distributes as OR of
-/// implications, `||` as AND, `!` and unknown leaves are not implications.
-private struct ConditionParser {
-    let tokens: [String]
-    var index = 0
-
-    mutating func parseOr() -> Bool {
-        var result = parseAnd()
-        while peek() == "||" {
-            index += 1
-            let rhs = parseAnd()
-            result = result && rhs
-        }
-        return result
-    }
-
-    mutating func parseAnd() -> Bool {
-        var result = parseUnary()
-        while peek() == "&&" {
-            index += 1
-            let rhs = parseUnary()
-            result = result || rhs
-        }
-        return result
-    }
-
-    mutating func parseUnary() -> Bool {
-        if peek() == "!" {
-            index += 1
-            _ = parseUnary()
-            return false
-        }
-        if peek() == "(" {
-            index += 1
-            let inner = parseOr()
-            if peek() == ")" { index += 1 }
-            return inner
-        }
-        return parseLeaf()
-    }
-
-    mutating func parseLeaf() -> Bool {
-        let start = index
-        var depth = 0
-        while index < tokens.count {
-            let token = tokens[index]
-            if token == "(" {
-                depth += 1
-            } else if token == ")" {
-                if depth == 0 { break }  // closes an enclosing group
-                depth -= 1
-            } else if depth == 0, token == "&&" || token == "||" {
-                break
-            }
-            index += 1
-        }
-        return Array(tokens[start..<index]) == ["canImport", "(", "FoundationModels", ")"]
-    }
-
-    func peek() -> String? { index < tokens.count ? tokens[index] : nil }
 }

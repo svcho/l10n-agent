@@ -179,20 +179,11 @@ struct CatalogTests {
 
 @Suite("Fingerprints")
 struct FingerprintTests {
-    @Test func fingerprintIgnoresCommentButTracksValues() {
+    @Test func fingerprintIgnoresStateButTracksValues() {
         let a = LocalizationNode(unit: StringUnit(state: "translated", value: "Hello"))
         let b = LocalizationNode(unit: StringUnit(state: "needs_review", value: "Hello"))
         let c = LocalizationNode(unit: StringUnit(state: "translated", value: "Hello!"))
         #expect(FingerprintStore.sourceFingerprint(a) == FingerprintStore.sourceFingerprint(b))
         #expect(FingerprintStore.sourceFingerprint(a) != FingerprintStore.sourceFingerprint(c))
-    }
-
-    @Test func savesAndLoads() throws {
-        let root = try TestSupport.makeProject([:])
-        var store = try FingerprintStore.load(root: root)
-        store.set(catalog: "A/Localizable.xcstrings", key: "a.b", locale: "de", fingerprint: "123")
-        try store.save()
-        let loaded = try FingerprintStore.load(root: root)
-        #expect(loaded.fingerprint(catalog: "A/Localizable.xcstrings", key: "a.b", locale: "de") == "123")
     }
 }

@@ -24,15 +24,10 @@ struct RepoContractTests {
 
     /// Copies a repo script into a scratch git repository with the given files.
     private func scratchRepo(script: String, files: [String: String]) throws -> URL {
-        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("contract-\(UUID().uuidString)")
+        let repo = try TestSupport.makeProject(files)
         let target = repo.appendingPathComponent(script)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: Self.repoRoot.appendingPathComponent(script), to: target)
-        for (path, content) in files {
-            let url = repo.appendingPathComponent(path)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try content.write(to: url, atomically: true, encoding: .utf8)
-        }
         #expect(TestSupport.shell(["git", "init", "-q"], cwd: repo).0 == 0)
         return repo
     }
@@ -113,10 +108,10 @@ struct RepoContractTests {
         #expect(TestSupport.shell(["git", "sparse-checkout", "disable"], cwd: repo).0 == 0)
 
         // A hooks dir inside the worktree would be sparse-excludable; the installer refuses it.
-        let inside = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"],
-            cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": repo.appendingPathComponent("rel-hooks").path])
+        func install(at path: String) -> (Int32, String) {
+            TestSupport.shell(["bash", "scripts/install-hooks.sh"], cwd: repo, environment: ["L10N_AGENT_HOOKS_DIR": path])
+        }
+        let inside = install(at: repo.appendingPathComponent("rel-hooks").path)
         #expect(inside.0 != 0 && inside.1.contains("outside the worktree"), "\(inside.1)")
         // The refusal happens before git config, so the installed path is unchanged.
         let after = TestSupport.shell(["git", "config", "core.hooksPath"], cwd: repo).1.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,32 +119,24 @@ struct RepoContractTests {
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("rel-hooks").path))
 
         // A nested path that does not exist yet, and a symlink pointing into the worktree, are refused too.
-        let nested = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": repo.appendingPathComponent("a/b/hooks").path])
+        let nested = install(at: repo.appendingPathComponent("a/b/hooks").path)
         #expect(nested.0 != 0 && nested.1.contains("outside the worktree"), "\(nested.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("a").path))
         let link = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-link-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: link) }
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: repo)
-        let viaLink = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": link.appendingPathComponent("new/hooks").path])
+        let viaLink = install(at: link.appendingPathComponent("new/hooks").path)
         #expect(viaLink.0 != 0 && viaLink.1.contains("outside the worktree"), "\(viaLink.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("new").path))
         // `..` through a missing directory, and a case-different spelling of the worktree, are refused.
         let parent = repo.deletingLastPathComponent().path
-        let dotdot = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": "\(parent)/l10n-missing-\(UUID().uuidString)/../\(repo.lastPathComponent)/new/hooks"])
+        let dotdot = install(at: "\(parent)/l10n-missing-\(UUID().uuidString)/../\(repo.lastPathComponent)/new/hooks")
         #expect(dotdot.0 != 0 && dotdot.1.contains(".."), "\(dotdot.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("new").path))
         let upperPath = "\(parent)/\(repo.lastPathComponent.uppercased())"
         // Only meaningful on a case-insensitive volume, where the uppercase spelling is the worktree itself.
         if FileManager.default.fileExists(atPath: upperPath) {
-            let upper = TestSupport.shell(
-                ["bash", "scripts/install-hooks.sh"], cwd: repo,
-                environment: ["L10N_AGENT_HOOKS_DIR": "\(upperPath)/alt/hooks"])
+            let upper = install(at: "\(upperPath)/alt/hooks")
             #expect(upper.0 != 0 && upper.1.contains("outside the worktree"), "\(upper.1)")
         }
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("alt").path))
@@ -158,17 +145,13 @@ struct RepoContractTests {
         defer { try? FileManager.default.removeItem(at: outside) }
         try FileManager.default.createDirectory(at: outside.appendingPathComponent("child"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: repo.appendingPathComponent("escape"), withDestinationURL: outside.appendingPathComponent("child"))
-        let escaped = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": repo.path + "/escape/hooks"])
+        let escaped = install(at: repo.path + "/escape/hooks")
         #expect(escaped.0 == 0, "a symlink leaving the worktree is a legitimate outside dir: \(escaped.1)")
         #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("child/hooks/pre-push").path))
         // `..` in the part that exists is legitimate: a sibling of the worktree is outside it.
         let sibling = repo.deletingLastPathComponent().appendingPathComponent("l10n-sib-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: sibling) }
-        let dotdotOK = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": "../\(sibling.lastPathComponent)/hooks"])
+        let dotdotOK = install(at: "../\(sibling.lastPathComponent)/hooks")
         #expect(dotdotOK.0 == 0, "\(dotdotOK.1)")
         #expect(FileManager.default.fileExists(atPath: sibling.appendingPathComponent("hooks/pre-push").path))
         // A symlink whose physical target name ends in a newline must not be silently truncated into the worktree.
@@ -177,9 +160,7 @@ struct RepoContractTests {
         let sneakyLink = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-nl-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: sneakyLink) }
         try FileManager.default.createSymbolicLink(at: sneakyLink, withDestinationURL: sneaky)
-        let newline = TestSupport.shell(
-            ["bash", "scripts/install-hooks.sh"], cwd: repo,
-            environment: ["L10N_AGENT_HOOKS_DIR": sneakyLink.path + "/hooks"])
+        let newline = install(at: sneakyLink.path + "/hooks")
         #expect(newline.0 != 0 && newline.1.contains("newline"), "\(newline.1)")
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("sub/hooks").path))
     }

@@ -38,12 +38,54 @@ enum TestSupport {
         ["stringUnit": ["state": state, "value": value]]
     }
 
+    static func counted(_ value: String, index: Int = 2, format: String = "lld", forms: [String: String]) -> [String: Any] {
+        substitution("COUNT", forms: forms, argument: index, format: format, node: unit(value))
+    }
+
     static func manual(_ value: String, comment: String? = "A comment", translations: [String: [String: Any]] = [:]) -> [String: Any] {
         var localizations: [String: Any] = ["en": unit(value)]
         for (locale, node) in translations { localizations[locale] = node }
         var entry: [String: Any] = ["extractionState": "manual", "localizations": localizations]
         if let comment { entry["comment"] = comment }
         return entry
+    }
+
+    static func literalApp(file: String, source: String) throws -> URL {
+        try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+            file: source,
+        ])
+    }
+
+    static func project(_ entries: [String: Any], locales: String = "de", config: String = "") throws -> Project {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [\(locales)]\n\(config)",
+            "L.xcstrings": TestSupport.catalogJSON(entries),
+        ])
+        return try Project.discover(root: root)
+    }
+
+    static func entry(_ localizations: [String: [String: Any]], manual: Bool = true) -> [String: Any] {
+        var entry: [String: Any] = ["localizations": localizations]
+        if manual {
+            entry["extractionState"] = "manual"
+            entry["comment"] = "A comment"
+        }
+        return entry
+    }
+
+    static func variation(_ kind: String, _ forms: [String: String], state: String = "translated") -> [String: Any] {
+        ["variations": [kind: forms.mapValues { TestSupport.unit($0, state: state) }]]
+    }
+
+    static func substitution(_ name: String, forms: [String: String], argument: Int = 1, format: String = "lld", node: [String: Any] = [:]) -> [String: Any] {
+        var substitution = variation("plural", forms)
+        substitution["argNum"] = argument
+        substitution["formatSpecifier"] = format
+        var node = node
+        node["substitutions"] = [name: substitution]
+        return node
     }
 
     /// Runs a tool and returns (status, stdout+stderr). Inherited GIT_* variables are cleared so

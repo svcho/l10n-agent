@@ -40,6 +40,26 @@ public struct SwiftScanner {
         return text.contains("generated") && (text.contains("do not edit") || text.contains("don't edit") || text.contains("do not modify"))
     }
 
+    static func parse(_ source: String) -> Syntax {
+        OperatorTable.standardOperators.foldAll(Parser.parse(source: source)) { _ in }
+    }
+
+    /// For a folded #if condition, either side of && can establish a requirement,
+    /// while both sides of || must establish it. Negated and unknown leaves do not.
+    static func requires(_ condition: ExprSyntax, matching predicate: (ExprSyntax) -> Bool) -> Bool {
+        if let tuple = condition.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression {
+            return requires(inner, matching: predicate)
+        }
+        if let infix = condition.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self) {
+            switch op.operator.text {
+            case "&&": return requires(infix.leftOperand, matching: predicate) || requires(infix.rightOperand, matching: predicate)
+            case "||": return requires(infix.leftOperand, matching: predicate) && requires(infix.rightOperand, matching: predicate)
+            default: return false
+            }
+        }
+        return predicate(condition)
+    }
+
     /// Bytes between the quotes of `"plain"` (no pounds, no interpolation, one line).
     static func contentRange(of literal: StringLiteralExprSyntax) -> ByteRange? {
         guard literal.openingPounds == nil, literal.openingQuote.tokenKind == .stringQuote, literal.segments.count == 1,
@@ -56,8 +76,7 @@ public struct SwiftScanner {
     /// `includeSkipped` also scans test and generated files (to find every use of a key).
     public func scan(source: String, path: String, includeSkipped: Bool = false) -> [StringSite] {
         if !includeSkipped, Self.isSkipped(path: path, source: source) { return [] }
-        let parsed = Parser.parse(source: source)
-        let tree = OperatorTable.standardOperators.foldAll(parsed) { _ in }
+        let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
         let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index)
         visitor.walk(tree)
@@ -84,29 +103,12 @@ private final class ScanVisitor: SyntaxVisitor {
     // MARK: Skipped regions
 
     override func visit(_ node: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
-        if let condition = node.condition, node.poundKeyword.tokenKind != .poundElse, Self.requiresDebug(condition) {
+        if let condition = node.condition, node.poundKeyword.tokenKind != .poundElse,
+            SwiftScanner.requires(condition, matching: { $0.as(DeclReferenceExprSyntax.self)?.baseName.text == "DEBUG" })
+        {
             return .skipChildren
         }
         return .visitChildren
-    }
-
-    /// `true` only when the condition can hold in debug builds alone: `DEBUG`,
-    /// `DEBUG && X`, `(DEBUG)`, or `A || B` where both sides require `DEBUG`.
-    static func requiresDebug(_ condition: ExprSyntax) -> Bool {
-        if let reference = condition.as(DeclReferenceExprSyntax.self) {
-            return reference.baseName.text == "DEBUG"
-        }
-        if let tuple = condition.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression {
-            return requiresDebug(inner)
-        }
-        if let infix = condition.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self) {
-            switch op.operator.text {
-            case "&&": return requiresDebug(infix.leftOperand) || requiresDebug(infix.rightOperand)
-            case "||": return requiresDebug(infix.leftOperand) && requiresDebug(infix.rightOperand)
-            default: return false
-            }
-        }
-        return false
     }
 
     override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {

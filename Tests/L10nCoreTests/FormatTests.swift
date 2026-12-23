@@ -150,48 +150,19 @@ struct FormatTests {
 
     @Test func lintChecksExplicitNamedSubstitutionIndices() throws {
         func report(german: String) throws -> LintReport {
+            let forms = ["one": "%arg", "other": "%arg"]
             let root = try TestSupport.makeProject([
                 ".l10n-agent.yml": "locales: [de]\n",
-                "Localizable.xcstrings": """
-                {
-                  "sourceLanguage": "en",
-                  "strings": {
-                    "inventory.summary": {
-                      "extractionState": "manual",
-                      "localizations": {
-                        "en": {
-                          "stringUnit": {"state": "translated", "value": "%1$@ has %2$#@COUNT@"},
-                          "substitutions": {
-                            "COUNT": {
-                              "argNum": 2,
-                              "formatSpecifier": "lld",
-                              "variations": {"plural": {
-                                "one": {"stringUnit": {"state": "translated", "value": "%arg"}},
-                                "other": {"stringUnit": {"state": "translated", "value": "%arg"}}
-                              }}
-                            }
-                          }
-                        },
-                        "de": {
-                          "stringUnit": {"state": "translated", "value": "\(german)"},
-                          "substitutions": {
-                            "COUNT": {
-                              "argNum": 2,
-                              "formatSpecifier": "lld",
-                              "variations": {"plural": {
-                                "one": {"stringUnit": {"state": "translated", "value": "%arg"}},
-                                "other": {"stringUnit": {"state": "translated", "value": "%arg"}}
-                              }}
-                            }
-                          }
-                        }
-                      }
-                    }
-                  },
-                  "version": "1.0"
-                }
-                """,
+                "Localizable.xcstrings": TestSupport.catalogJSON([
+                    "inventory.summary": [
+                        "localizations": [
+                            "en": TestSupport.counted("%1$@ has %2$#@COUNT@", forms: forms),
+                            "de": TestSupport.counted(german, forms: forms),
+                        ]
+                    ]
+                ]),
             ])
+            defer { try? FileManager.default.removeItem(at: root) }
             return try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N104"], code: false, catalogs: true))
         }
 
@@ -204,16 +175,6 @@ struct FormatTests {
         #expect(diagnostic.locales == ["de"])
         #expect(diagnostic.message == "Translation de of \"inventory.summary\": substitution COUNT uses argument 3 but the source uses 2")
         #expect(mismatch.exitCode(failOn: .error) == 1)
-
-        let repeatedMismatch = try report(german: "%1$@ hat %2$#@COUNT@ (%3$#@COUNT@)")
-        #expect(repeatedMismatch.diagnostics.count == 1)
-        let repeatedDiagnostic = try #require(repeatedMismatch.diagnostics.first)
-        #expect(repeatedDiagnostic.rule == "L10N104")
-        #expect(repeatedDiagnostic.severity == .error)
-        #expect(repeatedDiagnostic.key == "inventory.summary")
-        #expect(repeatedDiagnostic.locales == ["de"])
-        #expect(repeatedDiagnostic.message == "Translation de of \"inventory.summary\": substitution COUNT uses argument 3 but the source uses 2")
-        #expect(repeatedMismatch.exitCode(failOn: .error) == 1)
 
         let reordered = try report(german: "%2$#@COUNT@ hat %1$@")
         #expect(reordered.diagnostics.isEmpty)

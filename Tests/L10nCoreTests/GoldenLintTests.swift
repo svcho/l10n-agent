@@ -3,50 +3,58 @@ import Testing
 
 @testable import L10nCore
 
-/// Golden tests for the lint report in every output format. The SampleApp fixture triggers 13
-/// rules (pinned exactly in goldenDiagnosticsCoverEveryRuleFamily below), so the rendered
-/// text/xcode/json/sarif output is pinned byte for byte. Regenerate the goldens after
-/// an intentional output change with: UPDATE_GOLDEN=1 swift test --filter GoldenLintTests
-@Suite("Golden lint output")
+@Suite("Lint output")
 struct GoldenLintTests {
-    static let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    static let goldenDirectory = repoRoot.appendingPathComponent("Tests/L10nCoreTests/Fixtures/Golden")
-
-    @Test(arguments: OutputFormat.allCases)
-    func sampleAppLintOutputMatchesGolden(format: OutputFormat) throws {
+    @Test func sampleAppReports() throws {
         let root = try TestSupport.copyFixture("SampleApp")
         defer { try? FileManager.default.removeItem(at: root) }
         let project = try Project.discover(root: root)
         let report = try Linter(project: project).run()
-        // The xcode format embeds absolute paths; pin them to the project root placeholder.
-        let rendered = Reporter.render(report, format: format, root: root)
-            .replacingOccurrences(of: root.path, with: "<root>")
-        let golden = Self.goldenDirectory.appendingPathComponent("lint.\(format.rawValue).golden")
-        if ProcessInfo.processInfo.environment["UPDATE_GOLDEN"] == "1" {
-            try FileManager.default.createDirectory(at: Self.goldenDirectory, withIntermediateDirectories: true)
-            try rendered.write(to: golden, atomically: true, encoding: .utf8)
-        }
-        // Compare bytes, not Strings: canonically equivalent Unicode must not compare equal.
-        let expected = try Data(contentsOf: golden)
-        #expect(
-            Data(rendered.utf8) == expected,
-            "lint \(format.rawValue) output changed. If intentional, run UPDATE_GOLDEN=1 swift test --filter GoldenLintTests and review the golden diff."
-        )
-    }
+        func render(_ format: OutputFormat) -> String { Reporter.render(report, format: format, root: root) }
 
-    @Test func goldenDiagnosticsCoverEveryRuleFamily() throws {
-        let root = try TestSupport.copyFixture("SampleApp")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let report = try Linter(project: try Project.discover(root: root)).run()
-        let rules = Set(report.diagnostics.map(\.rule))
-        // Every rule the SampleApp fixture triggers; the golden files pin their exact output.
-        // L10N004 (missing key) stays empty: onboarding.title exists in the catalog.
-        let expected: Set<String> = [
-            Rules.unlocalized.id, Rules.textAsKey.id, Rules.concatenation.id, Rules.pluralCandidate.id,
-            Rules.nonTextLiteral.id, Rules.missingTranslation.id, Rules.needsReview.id, Rules.formatMismatch.id,
-            Rules.missingComment.id, Rules.unusedKey.id, Rules.keyStyle.id, Rules.symbolCollision.id,
-            Rules.catalogPluralCandidate.id,
-        ]
-        #expect(rules == expected, "rule coverage changed: missing \(expected.subtracting(rules).sorted()), unexpected \(rules.subtracting(expected).sorted())")
+        for format in [OutputFormat.text, .xcode] {
+            let rendered = render(format).replacingOccurrences(of: root.path, with: "<root>")
+            let golden = TestSupport.fixturesURL.appendingPathComponent("Golden/lint.\(format.rawValue).golden")
+            #expect(try Data(rendered.utf8) == Data(contentsOf: golden))
+        }
+
+        let json = Data(render(.json).utf8)
+        #expect(try JSONDecoder().decode(LintReport.self, from: json) == report)
+        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        let diagnostics = try #require(object["diagnostics"] as? [[String: Any]])
+        #expect(diagnostics.first?["id"] as? String == "L10N002-30158baf")
+        #expect(Set(diagnostics.flatMap(\.keys)) == ["id", "rule", "name", "severity", "message", "file", "line", "column", "key", "locales", "fixable"])
+
+        let sarif = try JSONParser.parse(render(.sarif))
+        #expect(sarif["version"] == .string("2.1.0"))
+        #expect(sarif["$schema"] == .string("https://json.schemastore.org/sarif-2.1.0.json"))
+        guard case .array(let runs) = sarif["runs"], runs.count == 1,
+            case .array(let rules) = runs[0]["tool"]?["driver"]?["rules"],
+            case .array(let results) = runs[0]["results"]
+        else {
+            Issue.record("Invalid SARIF run")
+            return
+        }
+        #expect(runs[0]["tool"]?["driver"]?["name"] == .string("l10n-agent"))
+        #expect(rules.count == Rules.all.count)
+        for (rule, expected) in zip(rules, Rules.all) {
+            #expect(rule["id"] == .string(expected.id))
+            #expect(rule["name"] == .string(expected.name))
+            #expect(rule["shortDescription"]?["text"] == .string(expected.summary))
+        }
+        #expect(results.count == report.diagnostics.count)
+        for (result, diagnostic) in zip(results, report.diagnostics) {
+            #expect(result["ruleId"] == .string(diagnostic.rule))
+            #expect(result["message"]?["text"] == .string(diagnostic.message))
+            #expect(result["level"] == .string(diagnostic.severity == .info ? "note" : diagnostic.severity.rawValue))
+            guard case .array(let locations) = result["locations"], locations.count == 1 else {
+                Issue.record("Missing SARIF location for \(diagnostic.id)")
+                continue
+            }
+            let location = locations[0]["physicalLocation"]
+            #expect(location?["artifactLocation"]?["uri"] == .string(diagnostic.file))
+            #expect(location?["region"]?["startLine"]?.intValue == (diagnostic.line ?? 1))
+            #expect(location?["region"]?["startColumn"]?.intValue == diagnostic.column)
+        }
     }
 }

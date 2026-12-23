@@ -5,39 +5,12 @@ import Testing
 
 @Suite("Linter")
 struct LinterTests {
-    @Test func sampleAppFindings() throws {
-        let project = try Project.discover(root: try TestSupport.copyFixture("SampleApp"))
+    @Test func sampleAppProjectSettings() throws {
+        let project = try Project.discover(root: TestSupport.fixturesURL.appendingPathComponent("SampleApp"))
         #expect(project.xcode.knownRegions == ["en", "Base", "de", "ja", "pl"])
         #expect(project.xcode.generatesSymbols)
         #expect(project.usesSymbols)
         #expect(project.targetLocales(catalogs: try project.loadCatalogs()) == ["de", "ja", "pl"])
-
-        let report = try Linter(project: project).run()
-        func findings(_ rule: RuleInfo) -> [Diagnostic] { report.diagnostics.filter { $0.rule == rule.id } }
-
-        // Code
-        #expect(findings(Rules.unlocalized).count == 10)
-        #expect(findings(Rules.textAsKey).count == 12)
-        #expect(findings(Rules.concatenation).count == 1)
-        #expect(findings(Rules.pluralCandidate).count == 1)
-        #expect(findings(Rules.missingKey).isEmpty, "onboarding.title exists")
-        #expect(!report.diagnostics.contains { $0.message.contains("Logged out") }, "inline ignore")
-        #expect(!report.diagnostics.contains { $0.message.contains("Debug menu") }, "#if DEBUG")
-        #expect(!report.diagnostics.contains { $0.message.contains("Preview Name") })
-
-        // Catalog
-        let format = findings(Rules.formatMismatch)
-        #expect(format.count == 1)
-        #expect(format.first?.locales == ["ja"])
-        #expect(findings(Rules.missingTranslation).first { $0.key == "inbox.unread" }?.locales == ["de", "ja", "pl"])
-        #expect(findings(Rules.needsReview).map(\.key) == ["files.shared"])
-        #expect(
-            findings(Rules.unusedKey).map(\.key) == ["files.shared", "inbox.unread", "old.unused", "settings.dark_mode", "settings.darkMode"],
-            "stale, plus manual keys no Swift file references")
-        #expect(Set(findings(Rules.symbolCollision).compactMap(\.key)) == ["settings.darkMode", "settings.dark_mode"])
-        #expect(findings(Rules.keyStyle).map(\.key) == ["settings.dark_mode"])
-        #expect(report.summary.errors == 3)
-        #expect(findings(Rules.formatMismatch).first?.line == 4)
     }
 
     @Test func ruleConfigurationAndSuppression() throws {
@@ -98,18 +71,6 @@ struct LinterTests {
         #expect(try Linter(project: try Project.discover(root: root)).run().diagnostics.allSatisfy { $0.rule != Rules.staleTranslation.id })
     }
 
-    @Test func reportersRender() throws {
-        let project = try Project.discover(root: try TestSupport.copyFixture("SampleApp"))
-        let report = try Linter(project: project).run(LintOptions(rules: ["L10N104"]))
-        let xcode = Reporter.render(report, format: .xcode, root: project.root)
-        #expect(xcode.contains("Localizable.xcstrings:4:5: error: Translation ja of \"files.shared\""))
-        #expect(xcode.hasSuffix("[L10N104]"))
-        let sarif = try JSONParser.parse(Reporter.render(report, format: .sarif, root: project.root))
-        #expect(sarif["version"]?.stringValue == "2.1.0")
-        let json = try JSONDecoder().decode(LintReport.self, from: Data(Reporter.render(report, format: .json, root: project.root).utf8))
-        #expect(json == report)
-    }
-
     /// A config that lists a locale twice trapped `status` on a duplicate dictionary key and
     /// doubled the locales in `lint` and `doctor`. It counts once, in first-occurrence order.
     @Test func repeatedConfiguredLocalesCountOnce() throws {
@@ -155,17 +116,8 @@ struct LinterTests {
             """,
             "Localizable.xcstrings": TestSupport.catalogJSON([
                 "inbox.items": [
-                    "extractionState": "manual",
-                    "comment": "Item count",
                     "localizations": [
-                        "en": [
-                            "variations": [
-                                "plural": [
-                                    "one": TestSupport.unit("%lld item"),
-                                    "other": TestSupport.unit("%lld items"),
-                                ]
-                            ]
-                        ],
+                        "en": ["variations": ["plural": ["one": TestSupport.unit("%lld item"), "other": TestSupport.unit("%lld items")]]],
                         "pl": [
                             "variations": [
                                 "plural": [
@@ -175,63 +127,19 @@ struct LinterTests {
                                 ]
                             ]
                         ],
-                    ],
+                    ]
                 ],
                 "account.notice": [
-                    "extractionState": "manual",
-                    "comment": "Account notice",
                     "localizations": [
-                        "en": [
-                            "variations": [
-                                "device": [
-                                    "iphone": TestSupport.unit("Open Account on iPhone"),
-                                    "mac": TestSupport.unit("Open Account on Mac"),
-                                ]
-                            ]
-                        ],
-                        "de": [
-                            "variations": [
-                                "device": [
-                                    "iphone": TestSupport.unit("Open Account on iPhone")
-                                ]
-                            ]
-                        ],
-                    ],
+                        "en": ["variations": ["device": ["iphone": TestSupport.unit("Open Account on iPhone"), "mac": TestSupport.unit("Open Account on Mac")]]],
+                        "de": ["variations": ["device": ["iphone": TestSupport.unit("Open Account on iPhone")]]],
+                    ]
                 ],
                 "shared.files": [
-                    "extractionState": "manual",
-                    "comment": "Shared files",
                     "localizations": [
-                        "en": [
-                            "stringUnit": ["state": "translated", "value": "%1$@ shared %2$#@COUNT@"],
-                            "substitutions": [
-                                "COUNT": [
-                                    "argNum": 2,
-                                    "formatSpecifier": "lld",
-                                    "variations": [
-                                        "plural": [
-                                            "one": TestSupport.unit("%arg file"),
-                                            "other": TestSupport.unit("%arg files"),
-                                        ]
-                                    ],
-                                ]
-                            ],
-                        ],
-                        "de": [
-                            "stringUnit": ["state": "translated", "value": "%1$@ hat %2$#@COUNT@ geteilt"],
-                            "substitutions": [
-                                "COUNT": [
-                                    "argNum": 1,
-                                    "formatSpecifier": "d",
-                                    "variations": [
-                                        "plural": [
-                                            "one": TestSupport.unit("%arg Datei")
-                                        ]
-                                    ],
-                                ]
-                            ],
-                        ],
-                    ],
+                        "en": TestSupport.counted("%1$@ shared %2$#@COUNT@", forms: ["one": "%arg file", "other": "%arg files"]),
+                        "de": TestSupport.counted("%1$@ hat %2$#@COUNT@ geteilt", index: 1, format: "d", forms: ["one": "%arg Datei"]),
+                    ]
                 ],
                 "empty.only": TestSupport.manual(
                     "Open Account %lld",

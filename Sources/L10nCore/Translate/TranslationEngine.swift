@@ -711,7 +711,7 @@ public final class TranslationEngine: @unchecked Sendable {
                         stillPending.append(unit)
                         continue
                     }
-                    switch validate(raw, for: unit) {
+                    switch validate(raw, for: unit, input: .model) {
                     case .success(let result):
                         if let glossaryProblem = glossaryProblem(result, unit: unit) {
                             if isLastAttempt {
@@ -795,132 +795,95 @@ public final class TranslationEngine: @unchecked Sendable {
         var description: String { message }
     }
 
-    func validate(_ raw: UnitResult, for unit: TranslationUnit) -> Result<UnitResult, Problem> {
+    enum TranslationInput { case model, provided }
+
+    func validate(_ raw: UnitResult, for unit: TranslationUnit, input: TranslationInput) -> Result<UnitResult, Problem> {
         switch (raw, unit.sourceForms) {
         case (.text(let text), nil):
             guard let source = unit.source else { return .failure(Problem(message: "internal: missing source")) }
-            let restored: String
-            do {
-                restored = try Self.restore(text, source: source)
-            } catch {
-                return .failure(Problem(message: "\(error)"))
-            }
-            if let problem = FormatParity.problem(source: source, target: restored) {
-                return .failure(Problem(message: "Placeholder problem: \(problem). Keep every ⟦…⟧ token exactly once."))
-            }
-            if let problem = FormatParity.wrapperProblem(source: source, target: restored) {
-                return .failure(Problem(message: "The translation \(problem); return only the translated text."))
-            }
-            return .success(.text(restored))
-        case (.forms(let forms), let sourceForms?):
-            let categories = unit.categories ?? ["one", "other"]
-            var restoredForms: [String: String] = [:]
-            for category in categories {
-                // Each form is restored and checked against its own source form; categories
-                // the source lacks (e.g. Polish "few") use the source "other".
-                let reference = sourceForms[category] ?? sourceForms["other"] ?? sourceForms.values.first ?? ""
-                guard let text = forms[category] else {
-                    return .failure(Problem(message: "Missing plural form \"\(category)\". Return forms for exactly: \(categories.joined(separator: ", "))."))
-                }
-                do {
-                    restoredForms[category] = try Self.restore(text, source: reference)
-                } catch {
-                    return .failure(Problem(message: "Form \(category): \(error)"))
-                }
-                let restored = restoredForms[category]!
-                if let problem = FormatParity.wrapperProblem(source: reference, target: restored) {
-                    return .failure(Problem(message: "Form \(category) \(problem); return only the translated text."))
-                }
-                // "other" covers arbitrary counts and must keep every argument; other
-                // categories may drop the count ("One file") but must not hard-code it.
-                if let problem = FormatParity.problem(source: reference, target: restored, allowsOmission: category != "other") {
-                    return .failure(Problem(message: "Form \(category): \(problem). Keep the ⟦…⟧ tokens."))
-                }
-                let omitsArgument = FormatSpecifier.argumentSignature(of: restored).count < FormatSpecifier.argumentSignature(of: reference).count
-                if omitsArgument, text.contains(where: { $0.isASCII && $0.isNumber }), !reference.contains(where: { $0.isASCII && $0.isNumber }) {
-                    return .failure(Problem(message: "Form \(category): use the ⟦…⟧ token for the count instead of a literal number."))
-                }
-            }
-            return .success(.forms(restoredForms))
-        case (.text, .some):
-            return .failure(Problem(message: "This item needs \"forms\" for: \((unit.categories ?? []).joined(separator: ", "))."))
-        case (.forms, nil):
-            return .failure(Problem(message: "This item needs a single \"text\"."))
-        }
-    }
-
-    static func restore(_ text: String, source: String) throws -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw Problem(message: "Empty translation.") }
-        // Keep intentional leading/trailing whitespace from the source.
-        let leading = String(source.prefix { $0.isWhitespace })
-        let trailing = String(source.reversed().prefix { $0.isWhitespace }.reversed())
-        do {
-            return leading + (try MaskedText(source: source).unmask(trimmed)) + trailing
-        } catch let error as MaskedText.UnmaskError {
-            throw Problem(message: error.description)
-        }
-    }
-
-    /// Validates a translation supplied by a caller (`set-translation`, `l10n_set_translations`).
-    /// Unlike model replies these are not masked: the caller's specifiers are kept exactly as
-    /// written and checked against the source, never replaced by the source's.
-    func validateProvided(_ raw: UnitResult, for unit: TranslationUnit) -> Result<UnitResult, Problem> {
-        switch (raw, unit.sourceForms) {
-        case (.text(let text), nil):
-            guard let source = unit.source else { return .failure(Problem(message: "internal: missing source")) }
-            return Self.checkProvided(text, reference: source, allowsOmission: false).map(UnitResult.text)
+            return Self.validateValue(text, source: source, input: input, category: nil).map(UnitResult.text)
         case (.forms(let forms), let sourceForms?):
             let categories = unit.categories ?? ["one", "other"]
             var checked: [String: String] = [:]
             for category in categories {
-                let reference = sourceForms[category] ?? sourceForms["other"] ?? sourceForms.values.first ?? ""
                 guard let text = forms[category] else {
-                    return .failure(Problem(message: "Missing plural form \"\(category)\". Provide forms for: \(categories.joined(separator: ", "))."))
+                    let hint = input == .model ? "Return forms for exactly" : "Provide forms for"
+                    return .failure(Problem(message: "Missing plural form \"\(category)\". \(hint): \(categories.joined(separator: ", "))."))
                 }
-                switch Self.checkProvided(text, reference: reference, allowsOmission: category != "other") {
-                case .failure(let problem):
-                    return .failure(Problem(message: "Form \(category): \(problem.message)"))
-                case .success(let value):
-                    // Categories other than "other" may drop the count ("One file") but must
-                    // not hard-code it.
-                    let omitsArgument = FormatSpecifier.argumentSignature(of: value).count < FormatSpecifier.argumentSignature(of: reference).count
-                    if omitsArgument, Self.hasDigitOutsideTokens(value), !Self.hasDigitOutsideTokens(reference) {
-                        return .failure(Problem(message: "Form \(category): use a format specifier for the count instead of a literal number."))
-                    }
-                    checked[category] = value
+                // Restore each form against its own source, falling back only for absent categories.
+                let source = sourceForms[category] ?? sourceForms["other"] ?? sourceForms.values.first ?? ""
+                switch Self.validateValue(text, source: source, input: input, category: category) {
+                case .failure(let problem): return .failure(problem)
+                case .success(let value): checked[category] = value
                 }
             }
             return .success(.forms(checked))
         case (.text, .some):
-            return .failure(Problem(message: "This key varies by plural; provide forms for: \((unit.categories ?? []).joined(separator: ", "))."))
+            let hint = input == .model ? "This item needs \"forms\" for" : "This key varies by plural; provide forms for"
+            return .failure(Problem(message: "\(hint): \((unit.categories ?? []).joined(separator: ", "))."))
         case (.forms, nil):
-            return .failure(Problem(message: "This key has a single value; provide a value instead of plural forms."))
+            let hint = input == .model ? "This item needs a single \"text\"." : "This key has a single value; provide a value instead of plural forms."
+            return .failure(Problem(message: hint))
         }
     }
 
-    /// Checks one provided value against its source value. Leading and trailing whitespace
-    /// comes from the source (as for model output), and a `%` that is not part of a specifier
-    /// is written as `%%` when the source has specifiers, so prose such as "100% sicher"
-    /// cannot turn into a `% s` conversion at runtime.
-    static func checkProvided(_ text: String, reference: String, allowsOmission: Bool) -> Result<String, Problem> {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .failure(Problem(message: "Empty translation.")) }
-        let leading = String(reference.prefix { $0.isWhitespace })
-        let trailing = String(reference.reversed().prefix { $0.isWhitespace }.reversed())
-        let body = FormatSpecifier.tokens(in: reference).isEmpty ? trimmed : escapeRawPercents(trimmed)
-        let value = leading + body + trailing
-        if let problem = FormatParity.problem(source: reference, target: value, allowsOmission: allowsOmission)
-            ?? FormatParity.useProblem(source: reference, target: value, allowsOmission: allowsOmission)
-        {
-            return .failure(
-                Problem(
-                    message:
-                        "Placeholder problem: \(problem). Keep each argument's conversion and length as in the source; flags, width and precision may change, and positional forms such as %2$@ may reorder arguments."
-                ))
+    private static func validateValue(_ text: String, source: String, input: TranslationInput, category: String?) -> Result<String, Problem> {
+        func failure(_ message: String) -> Result<String, Problem> {
+            .failure(Problem(message: (category.map { "Form \($0): " } ?? "") + message))
         }
-        if let problem = FormatParity.wrapperProblem(source: reference, target: value) {
-            return .failure(Problem(message: "The translation \(problem); provide only the translated text."))
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return failure("Empty translation.") }
+        let body: String
+        switch input {
+        case .model:
+            do {
+                body = try MaskedText(source: source).unmask(trimmed)
+            } catch {
+                return failure("\(error)")
+            }
+        case .provided:
+            // Keep the caller's specifiers verbatim. Escape stray percent signs in formatted strings.
+            body = FormatSpecifier.tokens(in: source).isEmpty ? trimmed : escapeRawPercents(trimmed)
+        }
+        let leading = String(source.prefix { $0.isWhitespace })
+        let trailing = String(source.reversed().prefix { $0.isWhitespace }.reversed())
+        let value = leading + body + trailing
+
+        // Plain strings and "other" must retain every argument. Model plural replies
+        // report wrapper errors first so the retry gets the same correction prompt.
+        let allowsOmission = category != nil && category != "other"
+        var wrapper: String? { FormatParity.wrapperProblem(source: source, target: value) }
+        if input == .model, let category, let wrapper {
+            return .failure(Problem(message: "Form \(category) \(wrapper); return only the translated text."))
+        }
+        let parity = FormatParity.problem(source: source, target: value, allowsOmission: allowsOmission)
+        switch input {
+        case .model:
+            if let parity {
+                return failure(category == nil ? "Placeholder problem: \(parity). Keep every ⟦…⟧ token exactly once." : "\(parity). Keep the ⟦…⟧ tokens.")
+            }
+            if category == nil, let wrapper { return failure("The translation \(wrapper); return only the translated text.") }
+        case .provided:
+            if let problem = parity ?? FormatParity.useProblem(source: source, target: value, allowsOmission: allowsOmission) {
+                return failure(
+                    "Placeholder problem: \(problem). Keep each argument's conversion and length as in the source; flags, width and precision may change, and positional forms such as %2$@ may reorder arguments."
+                )
+            }
+            if let wrapper { return failure("The translation \(wrapper); provide only the translated text.") }
+        }
+
+        // A plural may omit the count, but cannot replace it with a literal number.
+        if category != nil, FormatSpecifier.argumentSignature(of: value).count < FormatSpecifier.argumentSignature(of: source).count {
+            switch input {
+            case .model:
+                if text.contains(where: { $0.isASCII && $0.isNumber }), !source.contains(where: { $0.isASCII && $0.isNumber }) {
+                    return failure("use the ⟦…⟧ token for the count instead of a literal number.")
+                }
+            case .provided:
+                if hasDigitOutsideTokens(value), !hasDigitOutsideTokens(source) {
+                    return failure("use a format specifier for the count instead of a literal number.")
+                }
+            }
         }
         return .success(value)
     }
@@ -1362,7 +1325,7 @@ public final class TranslationEngine: @unchecked Sendable {
                     report.failed.append(TranslationIssue(catalog: path, key: item.key, locale: item.locale, reason: "provide value or forms"))
                     continue
                 }
-                switch validateProvided(raw, for: unit) {
+                switch validate(raw, for: unit, input: .provided) {
                 case .success(let result):
                     if replacesApproved, var replaced = loaded.catalogs[path], var target = replaced.entry(item.key) {
                         // Demote the approved value so the write below may replace it.

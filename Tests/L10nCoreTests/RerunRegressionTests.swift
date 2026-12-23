@@ -10,7 +10,6 @@ struct RerunRegressionTests {
         try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: rules)).diagnostics
     }
 
-    // R1
     @Test func unusedKeysAreCountedPerTarget() throws {
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON(["common.em.dash": TestSupport.manual("—")]),
@@ -21,22 +20,13 @@ struct RerunRegressionTests {
         #expect(try lint(root, rules: ["L10N106"]).map(\.file) == ["Widget/Localizable.xcstrings"])
     }
 
-    @Test func keysHeldBySharedPackagesCountForEveryCatalog() throws {
-        let root = try TestSupport.makeProject([
-            "App/Localizable.xcstrings": TestSupport.catalogJSON(["color.name.blue": TestSupport.manual("Blue")]),
-            "App/Edit.swift": "func f(name: String) -> String { NSLocalizedString(name, comment: \"Color\") }\n",
-            "Shared/Package.swift": "// swift-tools-version: 6.0\n",
-            "Shared/Sources/Shared/Colors.swift": "let colors = [(\"#0055CC\", \"color.name.blue\")]\n",
-        ])
-        #expect(try lint(root, rules: ["L10N106"]).isEmpty)
-    }
-
     @Test func renameRefusesKeysUsedAsPlainOrBuiltStrings() throws {
         let files = [
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "color.name.blue": TestSupport.manual("Blue", translations: ["de": TestSupport.unit("Blau")]),
                 "onboarding.step1": TestSupport.manual("Welcome", translations: ["de": TestSupport.unit("Willkommen")]),
             ]),
+            "Widget/Localizable.xcstrings": TestSupport.catalogJSON(["color.name.blue": TestSupport.manual("Blue")]),
             "App/Edit.swift": """
             func f(name: String) -> String { NSLocalizedString(name, comment: "Color") }
             func step(_ n: Int) -> String { NSLocalizedString("onboarding.step\\(n)", comment: "") }
@@ -46,18 +36,19 @@ struct RerunRegressionTests {
         ]
         let root = try TestSupport.makeProject(files)
         let project = try Project.discover(root: root)
-        let data = try KeysCommand.rename(project: project, from: "color.name.blue", to: "color.name.azure", updateCode: true)
+        #expect(try lint(root, rules: ["L10N106"]).isEmpty, "the shared package keeps the key live in both targets")
+        let data = try KeysCommand.rename(project: project, from: "color.name.blue", to: "color.name.azure", catalog: "App/Localizable.xcstrings", updateCode: true)
         #expect(data.renamed.isEmpty)
         #expect(data.rejected["color.name.blue"]?.contains("Shared/Sources/Shared/Colors.swift:1") == true)
         let built = try KeysCommand.rename(project: project, from: "onboarding.step1", to: "onboarding.welcome", updateCode: true)
         #expect(built.rejected["onboarding.step1"]?.contains("App/Edit.swift:2") == true)
         // The translations stay, and remove still sees the key as used.
-        #expect(try KeysCommand.remove(project: try Project.discover(root: root), keys: ["color.name.blue", "onboarding.step1"]).removed.isEmpty)
+        #expect(
+            try KeysCommand.remove(project: try Project.discover(root: root), keys: ["color.name.blue", "onboarding.step1"], catalog: "App/Localizable.xcstrings").removed.isEmpty)
         let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
         #expect(catalog.entry("color.name.blue")?.localization("de")?.stringUnit?.value == "Blau")
     }
 
-    // R2
     @Test func bulkRemovalPreservesRequestOrderAndRejectsRepeats() throws {
         let keys = (0..<40).map { "item.\($0)" }
         let root = try TestSupport.makeProject([
@@ -133,27 +124,16 @@ struct RerunRegressionTests {
         #expect(refused.renamed.isEmpty)
         #expect(refused.rejected.values.first?.contains("2 reference(s) in code") == true)
 
-        let fresh = try TestSupport.makeProject([
-            ".l10n-agent.yml": "codeStyle: symbols\n",
-            "App/Localizable.xcstrings": TestSupport.catalogJSON(["deeplink.message.and_more": TestSupport.manual("and more", translations: ["de": TestSupport.unit("und mehr")])]),
-            ".l10n-agent/fingerprints.json": #"{"catalogs":{"App/Localizable.xcstrings":{"deeplink.message.and_more":{"de":"abc"}}},"version":1}"#,
-            "App/V.swift": """
-            import SwiftUI
-            func f() -> String { NSLocalizedString("deeplink.message.and_more", comment: "") }
-            struct V: View { var body: some View { Text(.deeplinkMessageAndMore) } }
-            """,
-        ])
-        let renamed = try KeysCommand.rename(project: try Project.discover(root: fresh), from: "deeplink.message.and_more", to: "deeplink.message.andMore", updateCode: true)
+        let renamed = try KeysCommand.rename(project: project, from: "deeplink.message.and_more", to: "deeplink.message.andMore", updateCode: true)
         #expect(renamed.filesChanged == ["App/V.swift"])
-        let code = try String(contentsOf: fresh.appendingPathComponent("App/V.swift"), encoding: .utf8)
+        let code = try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8)
         #expect(code.contains("NSLocalizedString(\"deeplink.message.andMore\"") && code.contains("Text(.deeplinkMessageAndMore)"))
-        let catalog = try StringCatalog.load(fresh.appendingPathComponent("App/Localizable.xcstrings"))
+        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
         #expect(catalog.entry("deeplink.message.andMore")?.localization("de")?.stringUnit == StringUnit(state: "translated", value: "und mehr"))
         #expect(catalog.entry("deeplink.message.and_more") == nil)
-        #expect(try FingerprintStore.load(root: fresh).fingerprint(catalog: "App/Localizable.xcstrings", key: "deeplink.message.andMore", locale: "de") == "abc")
+        #expect(try FingerprintStore.load(root: root).fingerprint(catalog: "App/Localizable.xcstrings", key: "deeplink.message.andMore", locale: "de") == "abc")
     }
 
-    // R3
     @Test func errorMessagesUseTheErrorScopeAndWholePhrases() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\n",
@@ -165,11 +145,18 @@ struct RerunRegressionTests {
             "App/AppDelegate.swift": """
             final class AppDelegate {
                 func currentModelContext() throws {
-                    throw NSError(domain: "app", code: 1, userInfo: [NSLocalizedDescriptionKey: "Model container not yet initialized"])
+                    throw NSError(domain: "app", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "Model container not yet initialized", "debug": "internal detail here",
+                    ])
+                }
+                func networkError() -> NSError {
+                    NSError(domain: "app", code: 1, userInfo: [NSLocalizedDescriptionKey: "error.network"])
                 }
             }
             """,
         ])
+        let diagnostics = try lint(root, rules: ["L10N001"])
+        #expect(diagnostics.contains { $0.message.contains("is a catalog key") })
         let plan = try Fixer(project: try Project.discover(root: root)).plan()
         #expect(plan.items.map(\.key) == ["error.modelContainerNotInitialized.message"], "the negation is kept")
         // R11: whether the error is shown cannot be seen, so it needs review.
@@ -177,7 +164,6 @@ struct RerunRegressionTests {
         #expect(plan.items.first?.reason?.contains("NSError message") == true)
     }
 
-    // R5, R8
     @Test func statusReportsKeysWithoutText() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
@@ -192,110 +178,47 @@ struct RerunRegressionTests {
         #expect(StatusCommand.text(report).contains("(3 keys, 2 manual; 1 without text and 1 don't translate not counted)"))
     }
 
-    /// The device fixture, with the English device members in the given JSON order.
-    /// `applewatchFirst` only changes member order: leaves are collected sorted by case
-    /// name, so the placeholder-only `applewatch` leaf comes first either way.
-    static func deviceCatalog(applewatchFirst: Bool, german: Bool) -> String {
-        let applewatch = #""applewatch": {"stringUnit": {"state": "translated", "value": "%lld"}}"#
-        let other = #""other": {"stringUnit": {"state": "translated", "value": "%lld items"}}"#
-        let english = applewatchFirst ? "\(applewatch), \(other)" : "\(other), \(applewatch)"
-        let germanDevice = #"{"applewatch": {"stringUnit": {"state": "translated", "value": "%lld"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld Artikel"}}}"#
-        let germanMember = german ? #""de": {"variations": {"device": \#(germanDevice)}}, "# : ""
-        return """
-            {
-              "sourceLanguage": "en",
-              "strings": {
-                "inventory.items": {
-                  "comment": "Number of items in the inventory",
-                  "localizations": {
-                    \(germanMember)"en": {"variations": {"device": {\(english)}}}
-                  }
-                },
-                "inventory.symbols": {
-                  "localizations": {
-                    "en": {"variations": {"device": {"applewatch": {"stringUnit": {"state": "translated", "value": "%lld"}}, "other": {"stringUnit": {"state": "translated", "value": "•"}}}}}
-                  }
-                },
-                "inventory.excluded": {
-                  "shouldTranslate": false,
-                  "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Excluded label"}}}
-                },
-                "inventory.stale": {
-                  "extractionState": "stale",
-                  "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stale label"}}}
-                }
-              },
-              "version": "1.1"
-            }
-            """
-    }
-
-    @Test(arguments: [true, false], [false, true])
-    func statusAndLintCountEveryDeviceVariant(applewatchFirst: Bool, german: Bool) async throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "Localizable.xcstrings": Self.deviceCatalog(applewatchFirst: applewatchFirst, german: german),
+    @Test(arguments: ["missing", "partial", "complete"])
+    func statusAndLintCountEveryDeviceVariant(translation: String) async throws {
+        // The fixture sorts keys. Put the only text on the first device in the partial case.
+        let forms = translation == "partial" ? ["applewatch": "%lld items", "other": "%lld"] : ["applewatch": "%lld", "other": "%lld items"]
+        let english = TestSupport.variation("device", forms)
+        var nodes = ["en": english]
+        if translation == "partial" { nodes["de"] = TestSupport.variation("device", ["applewatch": "%lld Artikel"]) }
+        if translation == "complete" { nodes["de"] = TestSupport.variation("device", ["applewatch": "%lld", "other": "%lld Artikel"]) }
+        let project = try TestSupport.project([
+            "inventory.items": TestSupport.entry(nodes, manual: false),
+            "inventory.symbols": TestSupport.entry(["en": TestSupport.variation("device", ["applewatch": "%lld", "other": "•"])], manual: false),
+            "inventory.excluded": ["shouldTranslate": false],
+            "inventory.stale": ["extractionState": "stale"],
         ])
-        let project = try Project.discover(root: root)
-        let report = try StatusCommand.run(project: project)
-        let catalog = try #require(report.catalogs.first)
-        #expect(catalog.keys == 4)
-        #expect(catalog.withoutText == 1)
-        #expect(catalog.doNotTranslate == 1)
-        let de = try #require(catalog.locales.first { $0.locale == "de" })
-        #expect(de.total == 1)
-
-        let findings = try Linter(project: project).run(LintOptions(rules: ["L10N101", "L10N106", "L10N112"], code: false)).diagnostics
+        let status = try StatusCommand.run(project: project)
+        let catalog = try #require(status.catalogs.first)
+        let de = try #require(catalog.locales.first)
+        let complete = translation == "complete"
+        #expect(catalog.keys == 4 && catalog.withoutText == 1 && catalog.doNotTranslate == 1)
+        #expect(de.total == 1 && de.needsReview == 0)
+        #expect(de.missing == (complete ? 0 : 1) && de.approved == (complete ? 1 : 0))
+        #expect(StatusCommand.below(status, percent: 100) == (complete ? [] : ["L.xcstrings de 0%"]))
+        let findings = try lint(project.root, rules: ["L10N101", "L10N106", "L10N112"])
         #expect(findings.filter { $0.rule == "L10N106" }.map(\.key) == ["inventory.stale"])
         #expect(findings.filter { $0.rule == "L10N112" }.isEmpty)
         let missing = findings.filter { $0.rule == "L10N101" }
+        #expect(missing.map(\.key) == (complete ? [] : ["inventory.items"]))
+        #expect(missing.allSatisfy { $0.locales == ["de"] })
 
         let dryRun = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: nil)
         #expect(dryRun.failed.isEmpty)
-
-        if german {
-            #expect(de.missing == 0 && de.approved == 1 && de.needsReview == 0 && de.percentComplete == 100)
-            #expect(StatusCommand.below(report, percent: 100).isEmpty)
-            #expect(StatusCommand.below(report, percent: 100, approvedOnly: true).isEmpty)
-            #expect(missing.isEmpty)
-            #expect(dryRun.planned == 0)
-        } else {
-            #expect(de.missing == 1 && de.approved == 0 && de.needsReview == 0 && de.percentComplete == 0)
-            #expect(StatusCommand.below(report, percent: 100) == ["Localizable.xcstrings de 0%"])
-            #expect(missing.map(\.key) == ["inventory.items"])
-            #expect(missing.first?.locales == ["de"])
-            #expect(dryRun.planned == 2)
-            #expect(dryRun.units?.map(\.path) == [["variations", "device", "applewatch"], ["variations", "device", "other"]])
-            #expect(dryRun.units?.allSatisfy { $0.key == "inventory.items" && $0.locale == "de" } == true)
-        }
+        let variants = ["missing": ["applewatch", "other"], "partial": ["other"], "complete": []]
+        #expect(dryRun.units?.map(\.path) == variants[translation]?.map { ["variations", "device", $0] })
+        #expect(dryRun.units?.allSatisfy { $0.key == "inventory.items" && $0.locale == "de" } == true)
     }
 
     @Test func statusAndLintCountPluralFormsWithText() async throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "Localizable.xcstrings": """
-            {
-              "sourceLanguage": "en",
-              "strings": {
-                "%lld items": {
-                  "comment": "Inventory count",
-                  "localizations": {
-                    "en": {
-                      "variations": {
-                        "plural": {
-                          "one": {"stringUnit": {"state": "translated", "value": "%lld"}},
-                          "other": {"stringUnit": {"state": "translated", "value": "%lld items"}}
-                        }
-                      }
-                    }
-                  }
-                }
-              },
-              "version": "1.1"
-            }
-            """,
+        let forms = ["one": "%lld", "other": "%lld items"]
+        let project = try TestSupport.project([
+            "%lld items": TestSupport.entry(["en": TestSupport.variation("plural", forms)], manual: false)
         ])
-        let project = try Project.discover(root: root)
         let report = try StatusCommand.run(project: project)
         let de = try #require(report.catalogs.first?.locales.first { $0.locale == "de" })
         #expect(de.total == 1 && de.missing == 1)
@@ -311,46 +234,15 @@ struct RerunRegressionTests {
         #expect(dryRun.planned == 1)
         #expect(unit.key == "%lld items" && unit.locale == "de")
         #expect(unit.path == [])
-        #expect(unit.sourceForms == ["one": "%lld", "other": "%lld items"])
+        #expect(unit.sourceForms == forms)
         #expect(unit.categories == ["one", "other"])
     }
 
     @Test func positionalSubstitutionNamesAreNotText() async throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "Localizable.xcstrings": """
-            {
-              "sourceLanguage": "en",
-              "strings": {
-                "inventory.count": {
-                  "localizations": {
-                    "en": {
-                      "substitutions": {
-                        "COUNT": {
-                          "argNum": 1, "formatSpecifier": "lld",
-                          "variations": {"plural": {
-                            "one": {"stringUnit": {"state": "translated", "value": "%arg"}},
-                            "other": {"stringUnit": {"state": "translated", "value": "%arg"}}
-                          }}
-                        }
-                      },
-                      "variations": {"device": {
-                        "applewatch": {"stringUnit": {"state": "translated", "value": "%lld"}},
-                        "other": {"stringUnit": {"state": "translated", "value": "%1$#@COUNT@"}}
-                      }}
-                    }
-                  }
-                }
-              },
-              "version": "1.1"
-            }
-            """,
-        ])
-        #expect(!FormatSpecifier.hasText("%1$#@COUNT@"))
-        #expect(FormatSpecifier.hasText("%1$#@COUNT@ left"))
-        #expect(FormatSpecifier.hasText("%%1$#@COUNT@"))
-        #expect(!FormatSpecifier.hasText("%arg%1$#@COUNT@123"))
-        let project = try Project.discover(root: root)
+        let node = TestSupport.substitution(
+            "COUNT", forms: ["one": "%arg", "other": "%arg"],
+            node: TestSupport.variation("device", ["applewatch": "%lld", "other": "%1$#@COUNT@"]))
+        let project = try TestSupport.project(["inventory.count": TestSupport.entry(["en": node], manual: false)])
         let catalog = try #require(try StatusCommand.run(project: project).catalogs.first)
         #expect(catalog.withoutText == 1)
         #expect(StatusCommand.below(try StatusCommand.run(project: project), percent: 100).isEmpty)
@@ -364,56 +256,18 @@ struct RerunRegressionTests {
     }
 
     @Test func deviceVariantsCheckRootSubstitutions() async throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "Localizable.xcstrings": """
-            {
-              "sourceLanguage": "en",
-              "strings": {
-                "inventory.items": {
-                  "comment": "Items",
-                  "localizations": {
-                    "de": {
-                      "substitutions": {
-                        "items": {
-                          "argNum": 1, "formatSpecifier": "lld",
-                          "variations": {"plural": {
-                            "other": {"stringUnit": {"state": "translated", "value": "%arg Artikel"}}
-                          }}
-                        }
-                      },
-                      "variations": {"device": {
-                        "applewatch": {"stringUnit": {"state": "translated", "value": "%#@items@"}},
-                        "other": {"stringUnit": {"state": "translated", "value": "%#@items@"}}
-                      }}
-                    },
-                    "en": {
-                      "substitutions": {
-                        "items": {
-                          "argNum": 1, "formatSpecifier": "lld",
-                          "variations": {"plural": {
-                            "one": {"stringUnit": {"state": "translated", "value": "%arg item"}},
-                            "other": {"stringUnit": {"state": "translated", "value": "%arg items"}}
-                          }}
-                        }
-                      },
-                      "variations": {"device": {
-                        "applewatch": {"stringUnit": {"state": "translated", "value": "%#@items@"}},
-                        "other": {"stringUnit": {"state": "translated", "value": "%#@items@"}}
-                      }}
-                    }
-                  }
-                }
-              },
-              "version": "1.1"
-            }
-            """,
+        let device = TestSupport.variation("device", ["applewatch": "%#@items@", "other": "%#@items@"])
+        let forms = ["one": "%arg item", "other": "%arg items"]
+        let project = try TestSupport.project([
+            "inventory.items": TestSupport.entry([
+                "en": TestSupport.substitution("items", forms: forms, node: device),
+                "de": TestSupport.substitution("items", forms: ["other": "%arg Artikel"], node: device),
+            ])
         ])
-        let project = try Project.discover(root: root)
         let report = try StatusCommand.run(project: project)
         let de = try #require(report.catalogs.first?.locales.first { $0.locale == "de" })
         #expect(de.total == 1 && de.missing == 1 && de.approved == 0 && de.percentComplete == 0)
-        #expect(StatusCommand.below(report, percent: 100) == ["Localizable.xcstrings de 0%"])
+        #expect(StatusCommand.below(report, percent: 100) == ["L.xcstrings de 0%"])
         let missing = try Linter(project: project).run(LintOptions(rules: ["L10N101"], code: false)).diagnostics
         #expect(missing.map(\.key) == ["inventory.items"])
         #expect(missing.first?.locales == ["de"])
@@ -422,30 +276,20 @@ struct RerunRegressionTests {
         #expect(dryRun.failed.isEmpty)
         #expect(dryRun.planned == 1)
         let unit = try #require(dryRun.units?.first)
-        #expect(unit.catalog == "Localizable.xcstrings")
+        #expect(unit.catalog == "L.xcstrings")
         #expect(unit.key == "inventory.items" && unit.locale == "de")
         #expect(unit.path == ["substitutions", "items"])
         #expect(unit.categories == ["one"])
         #expect(unit.reason == "missing")
-        #expect(unit.sourceForms == ["one": "%arg item", "other": "%arg items"])
+        #expect(unit.sourceForms == forms)
     }
 
     @Test func statusAndLintFallBackToTheKeyForEmptySources() async throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "Localizable.xcstrings": """
-            {
-              "sourceLanguage": "en",
-              "strings": {
-                "inventory.empty": {"localizations": {"en": {}}},
-                "inventory.blank": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": ""}}}},
-                "%lld items": {}
-              },
-              "version": "1.1"
-            }
-            """,
+        let project = try TestSupport.project([
+            "inventory.empty": ["localizations": ["en": [:]]],
+            "inventory.blank": ["localizations": ["en": TestSupport.unit("")]],
+            "%lld items": [:],
         ])
-        let project = try Project.discover(root: root)
         let report = try StatusCommand.run(project: project)
         let catalog = try #require(report.catalogs.first)
         #expect(catalog.withoutText == 1)
@@ -463,7 +307,6 @@ struct RerunRegressionTests {
         #expect(dryRun.units?.map(\.key) == ["%lld items"])
     }
 
-    // R6
     @Test func migrationUsesCodeAndSectionComments() throws {
         let english = """
             /* pangiMac — English */
@@ -491,7 +334,6 @@ struct RerunRegressionTests {
         #expect(catalog.entry("settings.version")?.comment == "Settings", "after a blank line the section applies again")
     }
 
-    // R7
     @Test func filesOfTestTargetsAreNotScanned() throws {
         let pbxproj = """
             // !$*UTF8*$!
@@ -518,7 +360,6 @@ struct RerunRegressionTests {
         #expect(DoctorCommand.swiftFilesDetail(project) == "1 Swift file(s) scanned (1 test or generated file(s) skipped)")
     }
 
-    // R9
     @Test func wrappedTranslationsAreReported() async throws {
         #expect(FormatParity.wrapperProblem(source: "An error occurred: %@", target: #"{"text":"Ein Fehler: %@"}"#) != nil)
         #expect(FormatParity.wrapperProblem(source: "[beta] Feature", target: "[Beta] Funktion") == nil, "brackets in prose are fine")
@@ -542,27 +383,27 @@ struct RerunRegressionTests {
         #expect(report.failed.first?.reason.contains("JSON value") == true)
     }
 
-    // R10
     @Test func replacingApprovedTranslationsIsExplicit() throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "L.xcstrings": TestSupport.catalogJSON([
-                "error.unknown": TestSupport.manual("An error occurred: %@", translations: ["de": TestSupport.unit(#"{"text":"Ein Fehler ist aufgetreten: %@"}"#)])
-            ]),
+        let project = try TestSupport.project([
+            "error.unknown": TestSupport.manual("An error occurred: %@", translations: ["de": TestSupport.unit(#"{"text":"Ein Fehler ist aufgetreten: %@"}"#)]),
+            "kept.title": TestSupport.manual("Hello", translations: ["de": TestSupport.unit("Hallo")]),
         ])
-        let engine = TranslationEngine(project: try Project.discover(root: root))
+        let engine = TranslationEngine(project: project)
+        let same = ProvidedTranslation(key: "kept.title", locale: "de", value: "Hallo")
+        let unchanged = try engine.applyProvided([same], replaceApproved: true)
+        #expect(unchanged.translated == 0 && unchanged.failed.isEmpty && unchanged.warnings.first?.contains("left as is") == true)
+        #expect(try project.loadCatalogs().first?.entry("kept.title")?.localization("de")?.stringUnit?.state == "translated")
+
         let fix = ProvidedTranslation(key: "error.unknown", locale: "de", value: "Ein Fehler ist aufgetreten: %@")
         let refused = try engine.applyProvided([fix])
         #expect(refused.failed.first?.reason.contains("--replace-approved") == true)
         let replaced = try engine.applyProvided([fix], replaceApproved: true)
         #expect(replaced.translated == 1 && replaced.warnings.first?.contains("needs review again") == true)
-        let unit = try StringCatalog.load(root.appendingPathComponent("L.xcstrings")).entry("error.unknown")?.localization("de")?.stringUnit
+        let unit = try project.loadCatalogs().first?.entry("error.unknown")?.localization("de")?.stringUnit
         #expect(unit == StringUnit(state: "needs_review", value: "Ein Fehler ist aufgetreten: %@"))
         // Still validated: a broken replacement is refused.
         #expect(try engine.applyProvided([ProvidedTranslation(key: "error.unknown", locale: "de", value: "Fehler")], replaceApproved: true).failed.count == 1)
     }
-
-    // Review findings on the follow-up
 
     @Test func renameKeepsTheSourceTextOfExtractedKeys() throws {
         let root = try TestSupport.makeProject([
@@ -656,14 +497,6 @@ struct RerunRegressionTests {
         #expect(folders.map(\.path) == ["/repo/Tests/App"], "the nested group resolves under Tests; Shared gives files to the app")
     }
 
-    @Test func rawKeysInErrorMessagesAreStillReported() throws {
-        let root = try TestSupport.makeProject([
-            "App/Localizable.xcstrings": TestSupport.catalogJSON(["error.network": TestSupport.manual("Network error")]),
-            "App/E.swift": "func f() -> NSError { NSError(domain: \"a\", code: 1, userInfo: [NSLocalizedDescriptionKey: \"error.network\"]) }\n",
-        ])
-        #expect(try lint(root, rules: ["L10N001"]).first?.message.contains("is a catalog key") == true)
-    }
-
     @Test func migrationSkipsHeadersAndPrefersCodeOverBlockComments() throws {
         let english = """
             /* Copyright 2024 Acme Inc. */
@@ -681,24 +514,5 @@ struct RerunRegressionTests {
         let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
         #expect(catalog.entry("toolbar.add")?.comment == "Toolbar", "the copyright header is not a section; other targets' code does not count")
         #expect(catalog.entry("toolbar.edit")?.comment == "Edits the selected account.", "code comments beat block comments")
-    }
-
-    @Test func replacingWithTheSameValueIsANoOp() throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "L.xcstrings": TestSupport.catalogJSON(["a.title": TestSupport.manual("Hello", translations: ["de": TestSupport.unit("Hallo")])]),
-        ])
-        let report = try TranslationEngine(project: try Project.discover(root: root)).applyProvided(
-            [ProvidedTranslation(key: "a.title", locale: "de", value: "Hallo")], replaceApproved: true)
-        #expect(report.translated == 0 && report.failed.isEmpty && report.warnings.first?.contains("left as is") == true)
-        #expect(try StringCatalog.load(root.appendingPathComponent("L.xcstrings")).entry("a.title")?.localization("de")?.stringUnit?.state == "translated")
-    }
-
-    @Test func statusFailureLinesNameTheCatalog() throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "L.xcstrings": TestSupport.catalogJSON(["a.title": TestSupport.manual("Hello")]),
-        ])
-        #expect(StatusCommand.below(try StatusCommand.run(project: try Project.discover(root: root)), percent: 100) == ["L.xcstrings de 0%"])
     }
 }

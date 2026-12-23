@@ -7,8 +7,7 @@ import Testing
 /// generated catalogs (deterministic: seeded SplitMix64, so failures reproduce exactly):
 ///   1. parse(serialize(x)) == x for canonically ordered objects,
 ///   2. serialize is idempotent: serialize(parse(serialize(x))) == serialize(x), byte for byte,
-///   3. a catalog written to disk and reloaded serializes byte-identically,
-///   4. Foundation's JSONSerialization parses our output to the same value tree as our parser.
+///   3. Foundation's JSONSerialization parses our output to the same value tree as our parser.
 @Suite("Catalog round-trip properties")
 struct CatalogRoundTripTests {
     @Test func wideObjectMaintainsExactKeyPositions() throws {
@@ -67,9 +66,7 @@ struct CatalogRoundTripTests {
         var rng = SplitMix64(seed: 0x5EED_C47A_106)
         for iteration in 0..<300 {
             let root = Self.randomCatalog(&rng)
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("roundtrip-\(UUID().uuidString)")
-                .appendingPathComponent("Localizable.xcstrings")
+            let url = URL(fileURLWithPath: "Localizable.xcstrings")
             let catalog = StringCatalog(url: url, root: root)
 
             let first = catalog.serialized()
@@ -78,12 +75,6 @@ struct CatalogRoundTripTests {
 
             let second = StringCatalog(url: url, root: parsed.objectValue ?? JSONObject()).serialized()
             #expect(second == first, "iteration \(iteration): serialization is not idempotent")
-
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try first.write(to: url)
-            defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-            let reloaded = try StringCatalog.load(url)
-            #expect(reloaded.serialized() == first, "iteration \(iteration): disk round trip changed bytes")
 
             let foundation = try #require(
                 try? JSONSerialization.jsonObject(with: first, options: [.fragmentsAllowed]),

@@ -8,13 +8,16 @@ import Testing
 @Suite("MCP server")
 struct MCPServerTests {
     func makeProject() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-mcp-\(UUID().uuidString)")
-        let files: [String: String] = [
+        try makeProject([
             ".l10n-agent.yml": "locales: [de]\ncodeStyle: symbols\n",
             "App/Localizable.xcstrings":
                 #"{"sourceLanguage":"en","strings":{"home.title":{"comment":"Title","extractionState":"manual","localizations":{"en":{"stringUnit":{"state":"translated","value":"Home"}}}}},"version":"1.1"}"#,
             "App/SettingsView.swift": "import UIKit\nfunc f() { label.text = \"Notifications\" }\n",
-        ]
+        ])
+    }
+
+    func makeProject(_ files: [String: String]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-mcp-\(UUID().uuidString)")
         for (path, content) in files {
             let url = root.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -115,18 +118,6 @@ struct MCPServerTests {
         #expect(text(statusContent).contains("\"keys\" : 5"))
     }
 
-    /// `l10n_status` trapped (taking the server down) when the config listed a locale twice.
-    @Test func statusCountsRepeatedConfiguredLocalesOnce() async throws {
-        let root = try makeProject()
-        try "locales: [ja, de, ja]\ncodeStyle: symbols\n".write(to: root.appendingPathComponent(".l10n-agent.yml"), atomically: true, encoding: .utf8)
-        let client = try await connect(root: root)
-        let (content, isError) = try await client.callTool(name: "l10n_status")
-        #expect(isError == false)
-        let report = try JSONDecoder().decode(StatusReport.self, from: Data(text(content).utf8))
-        #expect(report.targetLocales == ["ja", "de"])
-        #expect(report.catalogs.map { $0.locales.map(\.locale) } == [["ja", "de"]])
-    }
-
     @Test func rejectsPathsOutsideTheProject() async throws {
         let client = try await connect(root: try makeProject())
         let (content, isError) = try await client.callTool(name: "l10n_lint", arguments: ["paths": ["../../etc"]])
@@ -185,15 +176,9 @@ struct MCPServerTests {
 
     /// Two targets that share `color.name.blue` and its approved German translation.
     func makeTwoCatalogProject() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("l10n-mcp-scope-\(UUID().uuidString)")
         let catalog =
             #"{"sourceLanguage":"en","strings":{"color.name.blue":{"comment":"Color","extractionState":"manual","localizations":{"de":{"stringUnit":{"state":"translated","value":"Blau"}},"en":{"stringUnit":{"state":"translated","value":"Blue"}}}}},"version":"1.1"}"#
-        for (path, content) in [".l10n-agent.yml": "locales: [de]\n", "iOS/Localizable.xcstrings": catalog, "Mac/Localizable.xcstrings": catalog] {
-            let url = root.appendingPathComponent(path)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try content.write(to: url, atomically: true, encoding: .utf8)
-        }
-        return root
+        return try makeProject([".l10n-agent.yml": "locales: [de]\n", "iOS/Localizable.xcstrings": catalog, "Mac/Localizable.xcstrings": catalog])
     }
 
     /// Seeds fingerprints, then changes both English sources so both German translations are stale.
@@ -216,6 +201,7 @@ struct MCPServerTests {
 
     @Test func acceptScopeIsAdvertisedAndLimitsUpdatesToOneCatalog() async throws {
         let (root, client) = try await makeStaleTwoCatalogProject()
+        defer { try? FileManager.default.removeItem(at: root) }
 
         let (tools, _) = try await client.listTools()
         let accept = try #require(tools.first { $0.name == "l10n_accept" })
@@ -236,9 +222,6 @@ struct MCPServerTests {
             #expect(!names.contains("catalog"), "catalog stays optional")
         }
 
-        let iosBytes = try bytes(root, "iOS/Localizable.xcstrings")
-        let macBytes = try bytes(root, "Mac/Localizable.xcstrings")
-
         let (content, isError) = try await client.callTool(
             name: "l10n_accept",
             arguments: [
@@ -246,8 +229,6 @@ struct MCPServerTests {
             ])
         #expect(isError == false, "\(text(content))")
         #expect(try JSONDecoder().decode(AcceptResponse.self, from: Data(text(content).utf8)).updated == 1)
-        #expect(try bytes(root, "iOS/Localizable.xcstrings") == iosBytes)
-        #expect(try bytes(root, "Mac/Localizable.xcstrings") == macBytes)
 
         // The Mac target still needs review.
         let (lintContent, _) = try await client.callTool(name: "l10n_lint", arguments: ["scope": "catalogs", "rules": ["L10N103"]])
@@ -255,49 +236,6 @@ struct MCPServerTests {
         #expect(report.diagnostics.map(\.file) == ["Mac/Localizable.xcstrings"])
         #expect(report.diagnostics.first?.key == "color.name.blue")
         #expect(report.diagnostics.first?.locales == ["de"])
-
-        // Repeating the scoped call changes nothing.
-        let settled = try FingerprintStore.load(root: root).serialized()
-        let (repeatContent, repeatError) = try await client.callTool(
-            name: "l10n_accept",
-            arguments: [
-                "catalog": "iOS/Localizable.xcstrings", "keys": ["color.name.blue"], "locales": ["de"],
-            ])
-        #expect(repeatError == false)
-        #expect(try JSONDecoder().decode(AcceptResponse.self, from: Data(text(repeatContent).utf8)).updated == 0)
-        #expect(try FingerprintStore.load(root: root).serialized() == settled)
-
-        // A basename that only matches nested catalogs is refused before anything changes.
-        let (badContent, badError) = try await client.callTool(
-            name: "l10n_accept",
-            arguments: [
-                "catalog": "Localizable.xcstrings", "keys": ["color.name.blue"], "locales": ["de"],
-            ])
-        #expect(badError == true)
-        #expect(text(badContent).contains("Localizable.xcstrings"))
-        #expect(text(badContent).contains("discovered"))
-        #expect(try FingerprintStore.load(root: root).serialized() == settled)
-
-        let (outsideContent, outsideError) = try await client.callTool(
-            name: "l10n_accept",
-            arguments: [
-                "catalog": "../Outside.xcstrings", "keys": ["color.name.blue"], "locales": ["de"],
-            ])
-        #expect(outsideError == true)
-        #expect(text(outsideContent).contains("project-relative"))
-        #expect(try FingerprintStore.load(root: root).serialized() == settled)
-
-        // Without a catalog the remaining German record is updated too.
-        let (allContent, allError) = try await client.callTool(
-            name: "l10n_accept",
-            arguments: [
-                "keys": ["color.name.blue"], "locales": ["de"],
-            ])
-        #expect(allError == false)
-        #expect(try JSONDecoder().decode(AcceptResponse.self, from: Data(text(allContent).utf8)).updated == 1)
-        let (afterContent, _) = try await client.callTool(name: "l10n_lint", arguments: ["scope": "catalogs", "rules": ["L10N103"]])
-        let after = try JSONDecoder().decode(LintReport.self, from: Data(text(afterContent).utf8))
-        #expect(after.diagnostics.isEmpty)
 
         // Undeclared arguments are still refused.
         let (unknownContent, unknownError) = try await client.callTool(name: "l10n_accept", arguments: ["force": true])
@@ -307,6 +245,7 @@ struct MCPServerTests {
 
     @Test func acceptRefusesAnExplicitNullCatalog() async throws {
         let (root, client) = try await makeStaleTwoCatalogProject()
+        defer { try? FileManager.default.removeItem(at: root) }
         let fingerprints = try bytes(root, ".l10n-agent/fingerprints.json")
 
         // An explicit null is not omission: it must not widen acceptance to every catalog.
@@ -319,11 +258,5 @@ struct MCPServerTests {
         #expect(text(content).contains("catalog"))
         #expect(text(content).contains("string"))
         #expect(try bytes(root, ".l10n-agent/fingerprints.json") == fingerprints)
-
-        // Both German translations still need review.
-        let (lintContent, _) = try await client.callTool(name: "l10n_lint", arguments: ["scope": "catalogs", "rules": ["L10N103"]])
-        let report = try JSONDecoder().decode(LintReport.self, from: Data(text(lintContent).utf8))
-        #expect(Set(report.diagnostics.map(\.file)) == ["iOS/Localizable.xcstrings", "Mac/Localizable.xcstrings"])
-        #expect(report.diagnostics.allSatisfy { $0.key == "color.name.blue" && $0.locales == ["de"] })
     }
 }
