@@ -36,8 +36,9 @@ public struct ProjectIndex: Sendable, Equatable {
     /// What extensions and protocol declarations add to a type (`ExpressibleByStringLiteral`, `Identifiable`).
     var conformances: [String: Set<String>] = [:]
     var protocols: Set<String> = []
-    /// Shapes of the keys some call gives a default value: they stand for text of their own.
-    var keysWithDefault: Set<ByteKey> = []
+    /// Shapes of the keys some call gives a default value (they stand for text of their own), with
+    /// the types it is declared to make (`let copy: Copy = .init("404", defaultValue: …)`).
+    var keysWithDefault: [ByteKey: Set<String>] = [:]
     /// Set when some file could not be read, which may declare anything.
     var hasUnreadDeclarations = false
     /// The same literal, prefix and identifier sets per file (standardized path), so key
@@ -161,7 +162,7 @@ public struct ProjectIndex: Sendable, Equatable {
         concreteTypes.formUnion(visitor.concreteTypes)
         conformances.merge(visitor.conformances) { $0.union($1) }
         protocols.formUnion(visitor.protocols)
-        keysWithDefault.formUnion(visitor.keysWithDefault)
+        keysWithDefault.merge(visitor.keysWithDefault) { $0.union($1) }
     }
 
     /// `type` and every name it may stand for.
@@ -172,6 +173,11 @@ public struct ProjectIndex: Sendable, Equatable {
             if targets == names { return names }
             names = targets
         }
+    }
+
+    /// Whether some call gives `key` a default value.
+    func hasDefaultValue(_ key: String) -> Bool {
+        keysWithDefault[SwiftScanner.keyShape(key)]?.contains { resolved($0).contains("LocalizedStringResource") } == true
     }
 
     /// The protocols the type of `function` conforms to, those the project adds included
@@ -291,7 +297,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var concreteTypes: Set<String> = []
     var conformances: [String: Set<String>] = [:]
     var protocols: Set<String> = []
-    var keysWithDefault: Set<ByteKey> = []
+    var keysWithDefault: [ByteKey: Set<String>] = [:]
     var references: [String: (total: Int, logging: Int)] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
@@ -425,31 +431,40 @@ private final class IndexVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    /// `String(localized: "404", defaultValue: "Page not found")`, `NSLocalizedString("404", value: …)`,
-    /// `bundle.localizedString(forKey: "404", value: …)`
-    private static func hasDefaultValue(_ call: FunctionCallExprSyntax) -> Bool {
+    /// The type a call with a default value makes: `LocalizedStringResource` for all localization
+    /// functions (`String(localized: "404", defaultValue: "Page not found")`,
+    /// `NSLocalizedString("404", value: …)`, `bundle.localizedString(forKey: "404", value: …)`).
+    private static func typeWithDefaultValue(_ call: FunctionCallExprSyntax) -> String? {
+        let labels = call.arguments.map { $0.label?.text ?? "_" }
+        let resource = "LocalizedStringResource"
         var callee = call.calledExpression
         if let member = callee.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init" {
-            // `.init("404", defaultValue: …)`, unless declared as something else than a `LocalizedStringResource`.
             guard let base = member.base else {
-                let declared = call.parent?.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self)?.typeAnnotation.map { typeName($0.type) }
-                return ["LocalizedStringResource", nil].contains(declared) && call.arguments.contains { $0.label?.text == "defaultValue" }
+                guard labels.first == "_", labels.contains("defaultValue") else { return nil }
+                // An argument may be a resource; a variable says what it is.
+                return call.parent?.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self)?.typeAnnotation.map { typeName($0.type) } ?? resource
             }
             callee = base
         }
         let token = callee.as(DeclReferenceExprSyntax.self)?.baseName ?? callee.as(MemberAccessExprSyntax.self)?.declName.baseName
-        guard let name = token.map(APITables.unescaped) else { return false }
-        let labels = call.arguments.map { $0.label?.text ?? "_" }
-        if name == "localizedString" { return labels.first == "forKey" && labels.contains("value") }
-        guard let signature = APITables.localizationFunctions[name], labels.first == signature.key else { return false }
-        return labels.contains(name == "NSLocalizedString" ? "value" : "defaultValue")
+        guard let name = token.map(APITables.unescaped) else { return nil }
+        if name == "localizedString" || name == "NSLocalizedString" {
+            // An interpolated key is a finished string at runtime, not a format.
+            let isStatic = call.arguments.first?.expression.withoutParentheses.as(StringLiteralExprSyntax.self)?.representedLiteralValue != nil
+            return isStatic && labels.first == (name == "localizedString" ? "forKey" : "_") && labels.contains("value") ? resource : nil
+        }
+        guard let signature = APITables.localizationFunctions[name] else {
+            // Maybe an alias: `Copy("404", defaultValue: …)`
+            return labels.first == "_" && labels.contains("defaultValue") ? name : nil
+        }
+        return labels.first == signature.key && labels.contains("defaultValue") ? resource : nil
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        if let first = node.arguments.first, Self.hasDefaultValue(node), let literal = first.expression.withoutParentheses.as(StringLiteralExprSyntax.self),
+        if let first = node.arguments.first, let type = Self.typeWithDefaultValue(node), let literal = first.expression.withoutParentheses.as(StringLiteralExprSyntax.self),
             let shape = SwiftScanner.keyShape(of: literal)
         {
-            keysWithDefault.insert(shape)
+            keysWithDefault[shape, default: []].insert(type)
         }
         return .visitChildren
     }

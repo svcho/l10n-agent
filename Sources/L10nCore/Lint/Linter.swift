@@ -79,9 +79,10 @@ public struct Linter {
     var scanner: SwiftScanner {
         var scanner = SwiftScanner(userFacing: project.config.userFacing, index: index)
         // A package sees only its own catalogs, unless a route says otherwise.
-        scanner.isPackageFile = { [project] path in
+        scanner.module = { [project] path in
             let file = project.root.appendingPathComponent(path)
-            return project.isUnderPackage(file) && project.routedCatalogDirectory(for: file) == nil
+            guard project.isUnderPackage(file), project.routedCatalogDirectory(for: file) == nil else { return .app }
+            return PackageTarget.directory(for: file, root: project.root) == nil ? .unresolvedPackage : .package
         }
         return scanner
     }
@@ -254,7 +255,7 @@ public struct Linter {
             }
         case .nonText:
             // `String(localized: "404", defaultValue: "Page not found")` has text of its own, wherever it is.
-            if let key = site.key, !site.hasDefaultValue, !index.keysWithDefault.contains(SwiftScanner.keyShape(key)) {
+            if let key = site.key, !site.hasDefaultValue, !index.hasDefaultValue(key) {
                 let table = site.table ?? "Localizable"
                 if keys.hasOwnText[table]?.contains(ByteKey(key)) != true, !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
                     add(

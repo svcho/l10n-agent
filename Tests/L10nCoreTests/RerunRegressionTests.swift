@@ -109,6 +109,7 @@ struct RerunRegressionTests {
             #"protocol Row where Self: Identifiable {}; extension Text: Row {}; extension Identifiable { init(_ id: String) {} }; let a = "\(SwiftUI.Text("home.sub"))""#,
             #"let a = "\(NSLocalizedString("home.sub", bundle: featureBundle, comment: ""))""#,
             #"func ?? (a: LocalizedStringResource?, b: String) -> String { b }; func f(key: LocalizedStringResource?) { show("\(Text(key ?? "home.sub"))") }"#,
+            #"let a = Text("Open \(Text(LocalizedStringKey("home.sub"), tableName: "Settings"))")"#, #"let a = "\(show(LocalizedStringKey("home.sub")))""#,
             #"struct A { let key: LocalizedStringKey?; subscript(key: String?) -> String { "\(Text(key ?? "home.sub"))" } }"#,
             #"func f(key: LocalizedStringKey?) { if let key = load(), "\(Text(key ?? "home.sub"))" == id {} }"#,
             #"extension Text: @retroactive CustomStringConvertible {}; extension CustomStringConvertible where (Self) == (SwiftUI.Text) { init(_ id: String) { self.init(verbatim: id) } }; let a = "\(SwiftUI.Text("home.sub"))""#,
@@ -327,6 +328,7 @@ struct RerunRegressionTests {
             #"let a = "\(NSLocalizedString("home.sub", tableName: (nil), bundle: Bundle.module, comment: ""))""#,
             #"func f(key: LocalizedStringKey?) { if let key { show("\(Text(flag ? key : "home.sub"))") } }"#,
             #"func f(key: LocalizedStringKey?) { guard let key else { return }; show("\(Text(flag ? key : "home.sub"))") }"#,
+            #"let a = "\(Text(LocalizedStringKey("home.sub"), comment: "Title"))""#,
             #"func f(key: LocalizedStringKey?) { { [weak self, key] in show("\(Text(key ?? "home.sub"))") }() }"#,
             #"func f(title: LocalizedStringKey?) { { [key = title] in show("\(Text(key ?? "home.sub"))") }() }"#,
             #"func f(key: LocalizedStringKey?) { { [key = key] in show("\(Text(key ?? "home.sub"))") }() }"#,
@@ -348,8 +350,10 @@ struct RerunRegressionTests {
                     "\(folder)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
                 ])
                 let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
-                #expect(result.rejected.isEmpty == isOwn, "\(bundle)")
-                #expect(try String(contentsOf: root.appendingPathComponent("\(folder)/V.swift"), encoding: .utf8).contains("home.new") == isOwn, "\(bundle)")
+                // Which catalogs a target with a folder of its own choice has is not known.
+                let isRenamed = isOwn && folder != "Kit/Custom"
+                #expect(result.rejected.isEmpty == isRenamed, "\(folder) \(bundle)")
+                #expect(try String(contentsOf: root.appendingPathComponent("\(folder)/V.swift"), encoding: .utf8).contains("home.new") == isRenamed, "\(folder) \(bundle)")
             }
         }
     }
@@ -374,8 +378,12 @@ struct RerunRegressionTests {
             (#".target(name: "Kit", path: "Custom")"#, "Custom/V.swift", true), (#".target(name: "Kit", path: "./Custom/")"#, "App/V.swift", false),
             (#".target(name: "Kit")"#, "Sources/Kit/V.swift", true), (#".target(name: "Kit")"#, "Sources/App/V.swift", false),
             (#".target(name: "Kit", path: folder)"#, "App/V.swift", true), ("", "App/V.swift", false),
+            (#".target(name: "Kit", path: "Versioned")"#, "App/V.swift", false), ("", "Version6/V.swift", true),
         ] {
-            let root = try TestSupport.makeProject(["Package.swift": "let package = Package(name: \"Kit\", targets: [\(manifest)])\n", path: ""])
+            let root = try TestSupport.makeProject([
+                "Package.swift": "let package = Package(name: \"Kit\", targets: [\(manifest)])\n", path: "",
+                "Package@swift-6.0.swift": #"let targets = [Target.target(name: "Kit", path: "Version6")]"#,
+            ])
             #expect(PackageTarget.mayDeclareTarget(manifest: root.appendingPathComponent("Package.swift"), containing: path) == isPackage, "\(manifest) \(path)")
         }
     }
@@ -400,7 +408,8 @@ struct RerunRegressionTests {
             "App/A.swift": #"let a = "\(String(localized: "404", defaultValue: "Page not found"))""#,
             "App/B.swift": #"let b = ["\(String(localized: "404"))", String(localized: "404"), String(localized: "7")]"#,
             "App/C.swift":
-                #"let c = [String(localized: ("500"), defaultValue: "Server error"), String(localized: "500"), track("7", value: 1)]; let d: Option = .init("7", defaultValue: "x"); let e: LocalizedStringResource = .init("8", defaultValue: "x"); let f = Text("8")"#,
+                #"let c = [String(localized: ("500"), defaultValue: "Server error"), String(localized: "500"), track("7", value: 1)]; let d: Option = .init("7", defaultValue: "x"); let e: LocalizedStringResource = .init("8", defaultValue: "x"); let f = [Text("8"), Text("9"), Text("10")]"#,
+            "App/E.swift": #"typealias Copy = LocalizedStringResource; let h: Copy = .init("9", defaultValue: "x"); let i = Copy("10", defaultValue: "x")"#,
             "App/D.swift": #"let g = ["\(NSLocalizedString("\(code)", comment: ""))", NSLocalizedString("\(code)", comment: "")]"#,
         ])
         #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])

@@ -11,8 +11,16 @@ import SwiftSyntax
 public struct SwiftScanner {
     public let userFacing: UserFacingAPIs
     public let index: ProjectIndex
-    /// Whether a file (by its path) is code of a Swift package that has its own bundle.
-    var isPackageFile: (String) -> Bool = { _ in false }
+    /// The module of a file, by its path.
+    var module: (String) -> Module = { _ in .app }
+
+    enum Module {
+        case app
+        /// Code of a Swift package, which has a bundle of its own.
+        case package
+        /// Code of a Swift package in a folder of its own choice, whose catalogs are not known.
+        case unresolvedPackage
+    }
 
     public init(userFacing: UserFacingAPIs = UserFacingAPIs(), index: ProjectIndex = ProjectIndex()) {
         self.userFacing = userFacing
@@ -350,7 +358,7 @@ public struct SwiftScanner {
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
         let visitor = ScanVisitor(
-            path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile, isPackageFile: isPackageFile(path)
+            path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped, isSkippedFile: isSkippedFile, module: module(path)
         )
         visitor.walk(tree)
         return visitor.sites.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
@@ -369,16 +377,17 @@ private final class ScanVisitor: SyntaxVisitor {
     private var interpolationDepth = 0
     /// How many debug-only, preview, test or generated regions do (`includeSkipped`).
     private var skippedDepth = 0
-    private let isPackageFile: Bool
+    private let module: SwiftScanner.Module
     /// What the file gives each name, collected when first needed.
     private var bindings: [String: [BindingCollector.Binding]]?
     /// Where `keys rename` would rewrite code only since such code is scanned, a call must
     /// surely be a lookup; other literals stay plain uses, which refuse the rename.
     private var isStrict: Bool { interpolationDepth > 0 || skippedDepth > 0 }
 
-    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool, isSkippedFile: Bool, isPackageFile: Bool) {
+    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool, isSkippedFile: Bool, module: SwiftScanner.Module)
+    {
         self.path = path
-        self.isPackageFile = isPackageFile
+        self.module = module
         self.converter = converter
         self.userFacing = userFacing
         self.index = index
@@ -1036,8 +1045,22 @@ private final class ScanVisitor: SyntaxVisitor {
             default: continue
             }
         }
-        guard let bundle else { return isPackageFile }
-        return !APITables.moduleBundles.contains(bundle) && (isPackageFile || !APITables.mainBundles.contains(bundle))
+        // `Text(LocalizedStringKey("a.key"), tableName: "Settings")`: a key on its own may go anywhere.
+        if calleeName(call.calledExpression) == "LocalizedStringKey", !isShownByText(call) { return true }
+        switch module {
+        case .app: return bundle.map { !APITables.moduleBundles.contains($0) && !APITables.mainBundles.contains($0) } ?? false
+        case .package: return bundle.map { !APITables.moduleBundles.contains($0) } ?? true
+        case .unresolvedPackage: return true
+        }
+    }
+
+    /// Whether a value is the only argument of a `Text` of the system, besides a comment.
+    private func isShownByText(_ value: FunctionCallExprSyntax) -> Bool {
+        var expression = ExprSyntax(value)
+        while let tuple = SwiftScanner.enclosingParentheses(of: expression) { expression = ExprSyntax(tuple) }
+        guard let argument = expression.parent?.as(LabeledExprSyntax.self), let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self) else { return false }
+        return call.arguments.first?.id == argument.id && calleeName(call.calledExpression) == "Text" && !isAmbiguous(call)
+            && call.arguments.dropFirst().allSatisfy { $0.label?.text == "comment" }
     }
 
     /// `SwiftUI.Text`, `SwiftUI.Text.init`; not `Text` or `Text.init`.

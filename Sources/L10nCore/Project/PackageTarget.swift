@@ -27,7 +27,15 @@ public enum PackageTarget {
 
     /// Whether a target of `manifest` may hold the file at `path` (relative to the package), by its
     /// `path:` or the default folders. A manifest that cannot be read or computes a path may.
+    /// Those for one Swift version (`Package@swift-6.0.swift`) count too.
     static func mayDeclareTarget(manifest: URL, containing path: String) -> Bool {
+        let folder = manifest.deletingLastPathComponent()
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [manifest.lastPathComponent]
+        return names.filter { $0 == manifest.lastPathComponent || $0.hasPrefix("Package@swift-") && $0.hasSuffix(".swift") }
+            .contains { declaresTarget(manifest: folder.appendingPathComponent($0), containing: path) }
+    }
+
+    private static func declaresTarget(manifest: URL, containing path: String) -> Bool {
         final class Visitor: SyntaxVisitor {
             /// Folders of targets, `nil` for one that is computed.
             var folders: [String?] = []
