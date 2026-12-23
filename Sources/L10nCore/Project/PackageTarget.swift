@@ -39,8 +39,13 @@ public enum PackageTarget {
     static func contains(_ path: String, in folders: [String?]) -> Bool {
         folders.contains { folder in
             guard let folder else { return true }
-            return path.split(separator: "/").starts(with: folder.split(separator: "/").filter { $0 != "." })
+            return path.split(separator: "/").starts(with: components(folder))
         }
+    }
+
+    /// `./Custom/` and `Custom` are the same folder.
+    static func components(_ folder: String) -> [Substring] {
+        folder.split(separator: "/").filter { $0 != "." }
     }
 
     private static func declaredFolders(manifest: URL) -> [String?] {

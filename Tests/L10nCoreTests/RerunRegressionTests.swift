@@ -478,11 +478,31 @@ struct RerunRegressionTests {
         for (catalog, bundle, isRenamed) in [("Kit/Custom", ".module", true), ("Kit/Custom", ".main", false), ("App", ".module", false), ("App", ".main", true)] {
             let root = try TestSupport.makeProject([
                 ".l10n-agent.yml": "catalogRoutes:\n  - files: \"Kit/**\"\n    catalog: \(catalog)/Localizable.xcstrings\n",
-                "Kit/Package.swift": "// swift-tools-version: 6.0\n", "Kit/Custom/V.swift": "let a = \"\\(String(localized: \"home.sub\", bundle: \(bundle)))\"\n",
+                "Kit/Package.swift": #"let targets = [Target.target(name: "Kit", path: "Custom")]"#,
+                "Kit/Custom/V.swift": "let a = \"\\(String(localized: \"home.sub\", bundle: \(bundle)))\"\n",
                 "\(catalog)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
             ])
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(catalog) \(bundle)")
+        }
+    }
+
+    @Test func packageTargetsReadOnlyTheirOwnCatalog() throws {
+        for (targets, catalog, isRouted, isRenamed) in [
+            (#".target(name: "A", path: "Sources/G/A"), .target(name: "B", path: "Sources/G/B")"#, "B", true, false),
+            (#".target(name: "A", path: "Sources/G/A"), .target(name: "B", path: "Sources/G/B")"#, "B", false, false),
+            (#".target(name: "A", path: "Sources/G/A"), .target(name: "B", path: "Sources/G/B")"#, "A/Resources", true, true),
+            (#".target(name: "A", path: "Sources/G/A"), .target(name: "B", path: "Sources/G/B")"#, "A/Resources", false, true),
+            (#".target(name: "G")"#, "B", true, true), (#".target(name: "G")"#, "B", false, true), (#".target(name: "G", path: folder)"#, "B", true, false),
+            (#".target(name: "G"), .target(name: "B", path: folder)"#, "B", true, false), ("", "B", true, false),
+        ] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": isRouted ? "catalogRoutes:\n  - files: \"Sources/**\"\n    catalog: Sources/G/\(catalog)/Localizable.xcstrings\n" : "",
+                "Package.swift": "let targets: [Target] = [\(targets)]", "Sources/G/A/V.swift": #"let a = "\(String(localized: "home.sub", bundle: .module))""#,
+                "Sources/G/\(catalog)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(targets) \(catalog) \(isRouted)")
         }
     }
 
