@@ -139,6 +139,8 @@ public enum KeysCommand {
             for file in project.swiftFiles {
                 let owners = project.servingCatalogURLs(forTable: target.tableName, file: file)
                 guard owners.contains(where: { $0.standardizedFileURL == target.url.standardizedFileURL }) else { continue }
+                // Another catalog is nearer: only the bundle at runtime tells which one the lookups read.
+                let isShared = !project.catalogURLs(forTable: target.tableName, file: file).contains { $0.standardizedFileURL == target.url.standardizedFileURL }
                 let foundBefore = found
                 let source = try SourceText.read(file)
                 let relative = project.relativePath(file)
@@ -159,10 +161,11 @@ public enum KeysCommand {
                 let symbols = usesSymbols ? symbolReferences(to: old, table: target.tableName, in: source.text) : []
                 found += symbols.count
                 edits += symbols.map { ($0, newSymbol) }
-                if found > foundBefore,
-                    let other = owners.first(where: { $0.standardizedFileURL != target.url.standardizedFileURL && catalogs.mayServe([old, new], symbols: !symbols.isEmpty, $0) })
-                {
-                    shared.append("\(relative) (\(project.relativePath(other)))")
+                if found > foundBefore {
+                    let others = owners.filter { $0.standardizedFileURL != target.url.standardizedFileURL }
+                    if let other = others.first(where: { catalogs.mayServe([old, new], symbols: !symbols.isEmpty, $0) }) ?? (isShared ? others.first ?? target.url : nil) {
+                        shared.append("\(relative) (\(project.relativePath(other)))")
+                    }
                 }
                 guard updateCode, !edits.isEmpty else { continue }
                 var bytes = Array(source.text.utf8)

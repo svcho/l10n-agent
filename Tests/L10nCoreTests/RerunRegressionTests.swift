@@ -444,6 +444,13 @@ struct RerunRegressionTests {
             "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "Widget/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
         ])
         #expect(!(try KeysCommand.remove(project: try Project.discover(root: widgetOnly), keys: ["home.sub"]).rejected.isEmpty))
+        for code in ["home.sub\", bundle: Bundle(identifier: \"com.example.Kit\")!", "home.sub\""] {
+            let source = "let a = String(localized: \"\(code))\n"
+            try source.write(to: widgetOnly.appendingPathComponent("App/Shared.swift"), atomically: true, encoding: .utf8)
+            let result = try KeysCommand.rename(project: try Project.discover(root: widgetOnly), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected["home.sub"]?.contains("App/Shared.swift (App/Localizable.xcstrings)") == true, "\(code)")
+            #expect(try String(contentsOf: widgetOnly.appendingPathComponent("App/Shared.swift"), encoding: .utf8) == source)
+        }
         // Another table of the framework next to an app file.
         let tables = try TestSupport.makeProject([
             "App.xcodeproj/project.pbxproj": framework.replacingOccurrences(of: "UIResources/Localizable", with: "UI/Settings"),
