@@ -96,11 +96,25 @@ public struct SwiftScanner {
         }
     }
 
+    /// The strings a literal may build. An interpolated one also keeps the text before its first
+    /// interpolation, since a lookup sees a placeholder there: `String(localized: "Hi \("Ada")")`
+    /// looks up `Hi %@`.
+    static func builtTexts(of literal: StringLiteralExprSyntax) -> [BuiltText] {
+        var texts = builtText(of: literal).map { [$0] } ?? []
+        if let first = literal.segments.first(where: { $0.is(ExpressionSegmentSyntax.self) }) {
+            var prefix = literal
+            prefix.segments = StringLiteralSegmentListSyntax(literal.segments.prefix { $0.id != first.id })
+            var text = ""
+            if appendLeadingText(of: ExprSyntax(prefix), to: &text), !text.isEmpty { texts.append(BuiltText(text: text, isComplete: false)) }
+        }
+        return texts
+    }
+
     /// Decoded text a literal starts a built string with: up to the first interpolation
     /// (`"settings.\(name)"` → `settings.`), across literals joined with `+` (`"menu." + name`).
     /// `nil` for a literal on its own or without leading text. Errors inside the interpolation
     /// (a file saved mid-edit) do not hide it. Expects a tree with unfolded operators.
-    static func builtText(of literal: StringLiteralExprSyntax) -> BuiltText? {
+    private static func builtText(of literal: StringLiteralExprSyntax) -> BuiltText? {
         var built = BuiltText(text: "", isComplete: false)
         guard appendLeadingText(of: ExprSyntax(literal), to: &built.text) else { return built.text.isEmpty ? nil : built }
         var isBuilt = literal.segments.contains { $0.is(ExpressionSegmentSyntax.self) }
@@ -215,8 +229,9 @@ public struct SwiftScanner {
 
             mutating func add(_ literal: StringLiteralExprSyntax) {
                 if let shape = SwiftScanner.keyShape(of: literal) { shapes.insert(shape) }
-                guard let built = SwiftScanner.builtText(of: literal) else { return }
-                if built.isComplete { shapes.insert(SwiftScanner.keyShape(built.text)) } else { prefixes.insert(ByteKey(built.text)) }
+                for built in SwiftScanner.builtTexts(of: literal) {
+                    if built.isComplete { shapes.insert(SwiftScanner.keyShape(built.text)) } else { prefixes.insert(ByteKey(built.text)) }
+                }
             }
 
             func mayBe(_ key: String) -> Bool {
@@ -249,7 +264,7 @@ public struct SwiftScanner {
                 /// Any type, since an extension may use another name for `String`.
                 override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
                     let labels = node.signature.parameterClause.parameters.map(\.firstName.text)
-                    if ["localized", "_"].contains(labels.first), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
+                    if labels.contains("localized") || labels.contains("_"), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
                     return .visitChildren
                 }
                 /// `defaultValue:` and `comment:` after the literal key of `String(localized:)` and
@@ -514,9 +529,11 @@ private final class ScanVisitor: SyntaxVisitor {
     private func isLocalizedValue(_ expression: ExprSyntax) -> Bool {
         if expression.is(NilLiteralExprSyntax.self) { return true }
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isLocalizedValue(inner) }
+        guard let type = expression.as(AsExprSyntax.self)?.type.trimmedDescription ?? declaredType(of: expression) else { return false }
         // `SwiftUI.LocalizedStringKey?`, `Optional<LocalizedStringKey>`
-        let type = declaredType(of: expression)?.split(whereSeparator: { ".<>?! ".contains($0) }).last
-        return ["LocalizedStringKey", "LocalizedStringResource"].contains(type)
+        let names = type.split(whereSeparator: { ".<>?! ".contains($0) }).map(String.init)
+        guard let name = names.last, ["LocalizedStringKey", "LocalizedStringResource"].contains(name) else { return false }
+        return !index.declarations.contains(name) || ["SwiftUI", "Foundation"].contains(names.dropLast().last ?? "")
     }
 
     /// Whether `expression` is a string literal, or parentheses and ternaries of only those.
@@ -840,6 +857,9 @@ private final class ScanVisitor: SyntaxVisitor {
         let isNested = interpolationDepth > 0
         let isShadowed = isNested && !isQualified(call.calledExpression) && index.declarations.contains(callee)
         let isForeign = isShadowed || isForeignType(call.calledExpression)
+        // Nor may the call go to an initializer of the project (`String(localized: id, from: registry)`).
+        if isNested, arguments.contains(where: { $0.id != argument.id && !APITables.localizationLabels.contains($0.label?.text ?? "_") }) { return nil }
+        if isNested, label == "localized", index.declaresLocalizedInitializer { return nil }
         switch callee {
         case _ where isForeign:
             break

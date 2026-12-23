@@ -26,6 +26,8 @@ public struct ProjectIndex: Sendable, Equatable {
     public var identifiers: Set<String> = []
     /// Names of the types and functions declared anywhere.
     var declarations: Set<String> = []
+    /// Whether an extension adds an initializer like `String(localized:)`.
+    var declaresLocalizedInitializer = false
     /// The same literal, prefix and identifier sets per file (standardized path), so key
     /// usage can be checked for the files of one target.
     public var files: [String: References] = [:]
@@ -82,6 +84,7 @@ public struct ProjectIndex: Sendable, Equatable {
         let visitor = IndexVisitor()
         visitor.walk(Parser.parse(source: source))
         declarations.formUnion(visitor.declarations)
+        if visitor.declaresLocalizedInitializer { declaresLocalizedInitializer = true }
         for (name, labels) in visitor.parameters {
             for (label, type) in labels { Self.mergeParameter(type, name: name, label: label, into: &parameters) }
         }
@@ -166,6 +169,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var prefixKeys: Set<ByteKey> = []
     var identifiers: Set<String> = []
     var declarations: Set<String> = []
+    var declaresLocalizedInitializer = false
     var references: [String: (total: Int, logging: Int)] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
@@ -191,6 +195,11 @@ private final class IndexVisitor: SyntaxVisitor {
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         if let type = Self.enclosingTypeName(of: Syntax(node)) {
             record(parameters: node.signature.parameterClause.parameters, as: type)
+        }
+        if node.parent?.parent?.parent?.parent?.is(ExtensionDeclSyntax.self) == true,
+            node.signature.parameterClause.parameters.contains(where: { $0.firstName.text == "localized" })
+        {
+            declaresLocalizedInitializer = true
         }
         return .visitChildren
     }
@@ -232,7 +241,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        if let built = SwiftScanner.builtText(of: node) {
+        for built in SwiftScanner.builtTexts(of: node) {
             if built.isComplete { literals.insert(ByteKey(built.text)) } else { prefixKeys.insert(ByteKey(built.text)) }
         }
         if let value = node.representedLiteralValue { literals.insert(ByteKey(value)) }

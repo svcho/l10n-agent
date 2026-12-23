@@ -75,7 +75,9 @@ struct RerunRegressionTests {
             #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
             #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#, #"let a = load("home." + name)"#, #"let a = load("ho" + "me." + "sub")"#,
             #"let a = "\(Text(name ?? "home.sub"))""#, #"let a = "\(Text("home.sub", format: style))""#, #"let a = "\(PDF.Text("home.sub"))""#,
-            #"let a = "\(registry.badge("home.sub"))""#, #"func string(forKey: LocalizedStringKey) {}; let a = "\(store.string(forKey: "home.sub"))""#,
+            #"let a = "\(registry.badge("home.sub"))""#, #"let a = "\(Swift.String(localized: "home.sub", from: registry))""#,
+            #"extension String { init(localized id: String) { self = id } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"func string(forKey: LocalizedStringKey) {}; let a = "\(store.string(forKey: "home.sub"))""#,
             #"let a = load(("ho" as String) + "me.sub")"#,
             #"let a = load(("ho") + ("me" + ".s") + name)"#, #"let a = load(("ho" + "me") + ".sub")"#,
             "let a = load(\"\"\"\n    ho\\\n    me.sub\n    \"\"\")",
@@ -97,6 +99,7 @@ struct RerunRegressionTests {
         "let a = \"\\(NSLocalizedString(try \"Ca\" + \"n\" + suffix(), comment: \"\"))\"\n", "let a = load(await (\"Ca\" + try \"n\") + suffix())\n",
         "let a = Text(1, comment: \"Cancel\")\n", "let a = Text(\"common.one\", comment: \"Cancel\")\n", "let a = load(\"Can\" + \"cel\")\n",
         "let a = load(\"Ca\\(\"ncel\")\")\n", "let a = load(\"C\\((\"a\" as String) + \"n\")\" + suffix)\n",
+        "extension String { init(store: Bundle = .main, localized id: String, defaultValue: String) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
         "typealias Alias = String\nextension Alias { init(localized key: String, defaultValue: String, store: Bundle) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Can\\(suffix)\", store: .main)\n",
         "let a = NSLocalizedString(\"server.cancel\", defaultValue: \"Cancel\")\n",
         "extension String { init(localized key: String, defaultValue: String) { self = load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
@@ -161,11 +164,12 @@ struct RerunRegressionTests {
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "a.sub": TestSupport.manual("Sub"), "menu.item1": TestSupport.manual("Item"), "version.title": TestSupport.manual("Version"),
-                "edit.title": TestSupport.manual("Edit"), "late.title": TestSupport.manual("Late"), "tab.home": TestSupport.manual("Home"),
+                "edit.title": TestSupport.manual("Edit"), "late.title": TestSupport.manual("Late"), "Welcome %@": TestSupport.manual("Welcome %@"),
+                "tab.home": TestSupport.manual("Home"),
                 "cafe\u{301}.menu": TestSupport.manual("Menu"),
             ]),
             "App/V.swift":
-                #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )"), load("other." + "late." + name), load("ver" + "sion")]"#,
+                #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )"), load("other." + "late." + name), load("ver" + "sion"), String(localized: "Welcome \("Ada")")]"#,
         ])
         let project = try Project.discover(root: root)
         #expect(try lint(root, rules: ["L10N106"]).compactMap(\.key).sorted() == ["late.title", "version.title"])

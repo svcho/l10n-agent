@@ -139,6 +139,8 @@ struct ScannerTests {
             let source = type + "\n" + #"let a = "\(Text("Welcome back")) \(SwiftUI.Text("Welcome home"))""#
             #expect(indexed(source).count == count, "\(type)")
         }
+        #expect(indexed(#"let a = "\(Text((nil as SwiftUI.LocalizedStringKey?) ?? "home.sub"))""#).count == 1)
+        #expect(indexed(#"typealias LocalizedStringKey = String; func f(key: Optional<LocalizedStringKey>) { let a = "\(Text(key ?? "home.sub"))" }"#).isEmpty)
         // Syntax cannot tell which `Text` a member or a private type hides, so any declaration counts.
         #expect(indexed(#"struct F { func Text(_ a: String) -> String { a }; func b() -> String { "\(Text("menu.cancel"))" } }"#).isEmpty)
         #expect(indexed(#"func f() { func NSLocalizedString(_ a: String, comment: String) {}; let a = "\(NSLocalizedString("a.key", comment: ""))" }"#).isEmpty)

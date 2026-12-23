@@ -12,6 +12,9 @@ enum APITables {
         "Swift", "Foundation", "SwiftUI", "SwiftUICore", "UIKit", "AppKit", "UserNotifications", "AppIntents", "WidgetKit", "TipKit",
     ]
 
+    /// Labels of the arguments the system's localization functions and `Text` take after the key.
+    static let localizationLabels: Set<String> = ["defaultValue", "value", "options", "table", "tableName", "bundle", "locale", "comment", "including"]
+
     /// SwiftUI APIs whose text parameter is a `LocalizedStringKey` when given a literal.
     static let swiftUIKeyAPIs: [String: Entry] = [
         "Text": Entry(labels: ["_"], role: "text"),
