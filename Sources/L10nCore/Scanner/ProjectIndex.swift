@@ -277,6 +277,22 @@ private final class IndexVisitor: SyntaxVisitor {
         return (type.as(IdentifierTypeSyntax.self)?.name ?? type.as(MemberTypeSyntax.self)?.name).map(APITables.unescaped) ?? ""
     }
 
+    /// `Text` for `where Self == SwiftUI.Text`, `View` and `Equatable` for `where Self: View & Equatable`.
+    private static func constraintsOfSelf(_ clause: GenericWhereClauseSyntax?) -> [String] {
+        (clause?.requirements).map(Array.init)?.flatMap { requirement -> [String] in
+            let sides: [Syntax]
+            switch requirement.requirement {
+            case .sameTypeRequirement(let same): sides = [Syntax(same.leftType), Syntax(same.rightType)]
+            case .conformanceRequirement(let conformance): sides = [Syntax(conformance.leftType), Syntax(conformance.rightType)]
+            default: return []
+            }
+            guard sides.contains(where: { $0.trimmedDescription == "Self" }) else { return [] }
+            return sides.flatMap { side in
+                side.as(CompositionTypeSyntax.self)?.elements.map { typeName($0.type) } ?? side.as(TypeSyntax.self).map { [typeName($0)] } ?? []
+            }.filter { $0 != "Self" }
+        } ?? []
+    }
+
     private func record(parameters: FunctionParameterListSyntax, as name: String) {
         for parameter in parameters {
             let type = Self.localizedType(parameter.type.trimmedDescription) ?? "plain"
@@ -296,7 +312,8 @@ private final class IndexVisitor: SyntaxVisitor {
         // Only an extension adds to a type of the system.
         var container = node.parent
         while let parent = container, !parent.isProtocol((any DeclGroupSyntax).self) { container = parent.parent }
-        if let type = container?.as(ExtensionDeclSyntax.self).map({ Self.typeName($0.extendedType) }) {
+        if let container = container?.as(ExtensionDeclSyntax.self) {
+            let types = [Self.typeName(container.extendedType)] + Self.constraintsOfSelf(container.genericWhereClause) + Self.constraintsOfSelf(node.genericWhereClause)
             let parameters = node.signature.parameterClause.parameters
             for (function, signature) in APITables.localizationFunctions {
                 // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
@@ -305,7 +322,7 @@ private final class IndexVisitor: SyntaxVisitor {
                 guard required.isSubset(of: signature.others) else { continue }
                 // A generic parameter may have any name.
                 let keyType = node.genericParameterClause == nil ? Self.typeName(key.type) : ""
-                keyInitializers.insert(.init(extendedType: type, function: function, keyType: keyType, required: required))
+                for type in types { keyInitializers.insert(.init(extendedType: type, function: function, keyType: keyType, required: required)) }
             }
         }
         return .visitChildren

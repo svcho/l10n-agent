@@ -91,6 +91,8 @@ struct RerunRegressionTests {
             #"extension String { init(`localized` id: String, `table`: String) { self = id } }; let a = "\(Swift.String(localized: "home.sub", table: "Localizable"))""#,
             #"typealias LocalizedStringKey = String; let a = "\({ () -> String in let key: LocalizedStringKey = "home.sub"; return key }())""#,
             #"enum SwiftUI { static func Text(_ id: String) -> String { id } }; let a = "\(SwiftUI.Text("home.sub"))""#,
+            #"extension CustomStringConvertible where Self == SwiftUI.Text { init(_ id: String) { self.init(verbatim: id) } }; let a = "\(SwiftUI.Text("home.sub"))""#,
+            #"extension CustomStringConvertible { init(_ id: String) where Self: Sendable & View { self = make(id) } }; let a = "\(SwiftUI.Text("home.sub"))""#,
             #"typealias Route = URL; extension Route: @retroactive ExpressibleByStringLiteral {}; extension String { init(localized id: URL) { self = "" } }; let a = "\(Swift.String(localized: "home.sub"))""#,
             #"enum SwiftUI { typealias LocalizedStringKey = String }; func f(key: SwiftUI.LocalizedStringKey?) { let a = "\(Text(key ?? "home.sub"))" }"#,
             #"let Text: (String) -> String = { $0 }; let a = "\(Text("home.sub"))""#,
@@ -282,6 +284,14 @@ struct RerunRegressionTests {
             try Data("let a = \(text)\n".utf8).write(to: root.appendingPathComponent("App/V.swift"))
             #expect(try lint(root, rules: ["L10N004", "L10N006"]).isEmpty, "\(text)")
         }
+    }
+
+    @Test func constraintsOfOtherTypesAddNoOverload() throws {
+        let source = #"extension Array where Element == SwiftUI.Text { init(_ id: String) { self = [] } }; let a = "\(SwiftUI.Text("home.sub"))""#
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]), "App/V.swift": source,
+        ])
+        #expect(try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty)
     }
 
     @Test func backtickedModulesQualifyLookups() throws {
