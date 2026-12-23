@@ -66,6 +66,7 @@ public struct Linter {
     public let project: Project
     /// Declarations and references across all project files.
     public let index: ProjectIndex
+    private let modules = ModuleResolver()
 
     public init(project: Project) {
         self.init(project: project, index: ProjectIndex.build(project: project))
@@ -78,15 +79,7 @@ public struct Linter {
 
     var scanner: SwiftScanner {
         var scanner = SwiftScanner(userFacing: project.config.userFacing, index: index)
-        // A package sees only its own catalogs, unless a route says otherwise.
-        scanner.module = { [project] path in
-            let file = project.root.appendingPathComponent(path)
-            guard project.isUnderPackage(file) else { return .app }
-            if let route = project.routedCatalogDirectory(for: file) {
-                return project.isUnderPackage(route.appendingPathComponent("Localizable.xcstrings")) ? .package : .packageWithAppCatalog
-            }
-            return PackageTarget.directory(for: file, root: project.root) == nil ? .unresolvedPackage : .package
-        }
+        scanner.module = { [project, modules] in modules.module(of: project.root.appendingPathComponent($0), project: project) }
         return scanner
     }
 

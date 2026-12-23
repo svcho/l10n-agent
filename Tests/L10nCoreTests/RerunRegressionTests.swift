@@ -142,6 +142,7 @@ struct RerunRegressionTests {
         "let a = \"\\(NSLocalizedString(try \"Ca\" + \"n\" + suffix(), comment: \"\"))\"\n", "let a = load(await (\"Ca\" + try \"n\") + suffix())\n",
         "let a = \"\\(NSLocalizedString((\"Ca\" as String?)! + \"ncel\", comment: \"\"))\"\n", "let a = Text(1, comment: \"Cancel\")\n",
         "let a = Text(\"common.one\", comment: \"Cancel\")\n", "let a = load(\"Can\" + \"cel\")\n",
+        "let a = NSLocalizedString(\"Can\".self + \"cel\", comment: \"\")\n",
         "let a = load(\"Ca\\(\"ncel\")\")\n", "let a = load(\"C\\((\"a\" as String) + \"n\")\" + suffix)\n",
         "extension String { init(store: Bundle = .main, localized id: String, defaultValue: String) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
         "func String(localized: String, defaultValue: String, from: Bundle) {}\nlet a = \"\\(String(localized: \"remote.id\", defaultValue: \"Cancel\", from: .main))\"\n",
@@ -358,6 +359,39 @@ struct RerunRegressionTests {
         }
     }
 
+    @Test func frameworksAndSharedFoldersReadTheAppBundleByDefault() throws {
+        let framework = """
+            // !$*UTF8*$!
+            { objects = {
+              T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.framework"; buildPhases = (P1); fileSystemSynchronizedGroups = (G1); };
+              T2 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P2); };
+              G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = Core; sourceTree = "<group>"; };
+              G2 = { isa = PBXGroup; path = UI; sourceTree = "<group>"; children = (F1, F2); };
+              F1 = { isa = PBXFileReference; path = Kit.swift; sourceTree = "<group>"; }; F2 = { isa = PBXFileReference; path = App.swift; sourceTree = "<group>"; };
+              B1 = { isa = PBXBuildFile; fileRef = F1; }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+              P1 = { isa = PBXSourcesBuildPhase; files = (B1); }; P2 = { isa = PBXSourcesBuildPhase; files = (B2); };
+            }; }
+            """
+        for (file, bundle, isRenamed) in [
+            ("Core/V.swift", ".main", false), ("Core/V.swift", "nil", false), ("Core/V.swift", "#bundle", true), ("UI/Kit.swift", ".main", false), ("UI/App.swift", ".main", true),
+        ] {
+            let folder = String(file.prefix { $0 != "/" })
+            let root = try TestSupport.makeProject([
+                "App.xcodeproj/project.pbxproj": framework, file: "let a = \"\\(String(localized: \"home.sub\", bundle: \(bundle)))\"\n",
+                "\(folder)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(file) \(bundle)")
+        }
+        // A package target that is also the folder of an Xcode project.
+        let root = try TestSupport.makeProject([
+            "Package.swift": #"let targets = [Target.target(name: "Client")]"#, "Sources/Client/Client.xcodeproj/project.pbxproj": "",
+            "Sources/Client/V.swift": #"let a = "\(String(localized: "home.sub"))""#,
+            "Sources/Client/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+        ])
+        #expect(!(try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty))
+    }
+
     @Test func routedPackagesReadTheRoutedCatalog() throws {
         for (catalog, bundle, isRenamed) in [("Kit/Custom", ".module", true), ("Kit/Custom", ".main", false), ("App", ".module", false), ("App", ".main", true)] {
             let root = try TestSupport.makeProject([
@@ -396,7 +430,8 @@ struct RerunRegressionTests {
                 "Package.swift": "let package = Package(name: \"Kit\", targets: [\(manifest)])\n", path: "",
                 "Package@swift-6.0.swift": #"let targets = [Target.target(name: "Kit", path: "Version6")]"#,
             ])
-            #expect(PackageTarget.mayDeclareTarget(manifest: root.appendingPathComponent("Package.swift"), containing: path) == isPackage, "\(manifest) \(path)")
+            let folders = PackageTarget.targetFolders(manifest: root.appendingPathComponent("Package.swift"))
+            #expect(PackageTarget.contains(path, in: folders) == isPackage, "\(manifest) \(path)")
         }
     }
 

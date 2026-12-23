@@ -16,6 +16,8 @@ public struct XcodeSettings: Equatable, Sendable {
     /// Folders that only unit or UI test targets compile (synchronized folders in the pbxproj).
     /// Their files are skipped like test files, even without `import XCTest`.
     public var testFolders: [URL] = []
+    /// Files and synchronized folders that framework targets compile or copy.
+    var frameworkPaths: Set<String> = []
 
     public enum SymbolGeneration: String, Equatable, Sendable {
         case enabled
@@ -57,6 +59,7 @@ public struct XcodeSettings: Equatable, Sendable {
                 settings.developmentRegion = String(match.1)
             }
             settings.testFolders += testFolders(pbxproj: text, projectDirectory: project.deletingLastPathComponent())
+            settings.frameworkPaths.formUnion(frameworkPaths(pbxproj: text, projectDirectory: project.deletingLastPathComponent()))
             let (enabled, disabled) = symbolSettings(pbxproj: text)
             settings.symbolGeneration[project.path] = !enabled.isEmpty ? (!disabled.isEmpty ? .mixed : .enabled) : .disabled
             if !disabled.isEmpty { settings.symbolsDisabledIn[project.path] = disabled }
@@ -65,14 +68,13 @@ public struct XcodeSettings: Equatable, Sendable {
         return settings
     }
 
-    /// Synchronized folders (`PBXFileSystemSynchronizedRootGroup`) that belong only to unit
-    /// or UI test targets. Paths are resolved through parent groups and `sourceTree`. A folder
-    /// is left out when an app target also compiles it, overlaps it, or claims some of its
-    /// files through a build-file exception set.
-    static func testFolders(pbxproj text: String, projectDirectory: URL) -> [URL] {
-        guard let plist = try? PropertyListSerialization.propertyList(from: Data(text.utf8), format: nil) as? [String: Any],
-            let objects = plist["objects"] as? [String: [String: Any]]
-        else { return [] }
+    private static func objects(pbxproj text: String) -> [String: [String: Any]]? {
+        let plist = try? PropertyListSerialization.propertyList(from: Data(text.utf8), format: nil) as? [String: Any]
+        return plist?["objects"] as? [String: [String: Any]]
+    }
+
+    /// Resolves file references and groups through parent groups and `sourceTree`.
+    private static func pathResolver(_ objects: [String: [String: Any]], projectDirectory: URL) -> (String) -> URL? {
         var parent: [String: String] = [:]
         for (id, object) in objects {
             for child in object["children"] as? [String] ?? [] { parent[child] = id }
@@ -94,6 +96,32 @@ public struct XcodeSettings: Equatable, Sendable {
                 return nil
             }
         }
+        return resolve
+    }
+
+    /// Paths of the files (one by one or in synchronized folders) that framework targets compile or
+    /// copy. Such code has a bundle of its own.
+    static func frameworkPaths(pbxproj text: String, projectDirectory: URL) -> Set<String> {
+        guard text.contains("product-type.framework"), let objects = objects(pbxproj: text) else { return [] }
+        let resolve = pathResolver(objects, projectDirectory: projectDirectory)
+        var paths: Set<String> = []
+        for object in objects.values where (object["productType"] as? String)?.contains("product-type.framework") == true {
+            let phases = (object["buildPhases"] as? [String] ?? []).compactMap { objects[$0] }
+            let files = phases.flatMap { $0["files"] as? [String] ?? [] }.compactMap { objects[$0]?["fileRef"] as? String }
+            for id in files + (object["fileSystemSynchronizedGroups"] as? [String] ?? []) {
+                if let path = resolve(id)?.path { paths.insert(path) }
+            }
+        }
+        return paths
+    }
+
+    /// Synchronized folders (`PBXFileSystemSynchronizedRootGroup`) that belong only to unit
+    /// or UI test targets. Paths are resolved through parent groups and `sourceTree`. A folder
+    /// is left out when an app target also compiles it, overlaps it, or claims some of its
+    /// files through a build-file exception set.
+    static func testFolders(pbxproj text: String, projectDirectory: URL) -> [URL] {
+        guard let objects = objects(pbxproj: text) else { return [] }
+        let resolve = pathResolver(objects, projectDirectory: projectDirectory)
         var testTargets: Set<String> = []
         var testGroups: Set<String> = []
         var appGroups: Set<String> = []
@@ -386,18 +414,6 @@ public struct Project: Sendable {
             return scored.filter { ($0.1, $0.2) == best }.map(\.0)
         }
         return appCandidates
-    }
-
-    /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets
-    /// (`path: "Kit"`): it is below a `Package.swift`, and no closer Xcode project folder. Next to
-    /// an Xcode project, only the folders of the manifest's targets count.
-    func isUnderPackage(_ file: URL) -> Bool {
-        guard let manifest = PackageTarget.manifest(containing: file, root: root) else { return false }
-        let package = manifest.deletingLastPathComponent().path + "/"
-        let path = file.standardizedFileURL.path
-        let folders = xcode.projectFiles.map { $0.deletingLastPathComponent().standardizedFileURL.path + "/" }.filter { $0.hasPrefix(package) && path.hasPrefix($0) }
-        if folders.contains(where: { $0 != package }) { return false }
-        return folders.isEmpty || PackageTarget.mayDeclareTarget(manifest: manifest, containing: String(path.dropFirst(package.count)))
     }
 
     static let genericFolderNames: Set<String> = [

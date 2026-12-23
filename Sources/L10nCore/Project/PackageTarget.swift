@@ -25,17 +25,25 @@ public enum PackageTarget {
         return package.appendingPathComponent("Sources").appendingPathComponent(components[packageComponents.count + 1]).standardizedFileURL
     }
 
-    /// Whether a target of `manifest` may hold the file at `path` (relative to the package), by its
-    /// `path:` or the default folders. A manifest that cannot be read or computes a path may.
-    /// Those for one Swift version (`Package@swift-6.0.swift`) count too.
-    static func mayDeclareTarget(manifest: URL, containing path: String) -> Bool {
+    /// The folders targets of a package may have, relative to it, by their `path:` or the default
+    /// ones; `nil` for a computed path or a manifest that cannot be read. Manifests for one Swift
+    /// version (`Package@swift-6.0.swift`) count too.
+    static func targetFolders(manifest: URL) -> [String?] {
         let folder = manifest.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [manifest.lastPathComponent]
         return names.filter { $0 == manifest.lastPathComponent || $0.hasPrefix("Package@swift-") && $0.hasSuffix(".swift") }
-            .contains { declaresTarget(manifest: folder.appendingPathComponent($0), containing: path) }
+            .flatMap { declaredFolders(manifest: folder.appendingPathComponent($0)) }
     }
 
-    private static func declaresTarget(manifest: URL, containing path: String) -> Bool {
+    /// Whether one of `folders` may hold the file at `path`.
+    static func contains(_ path: String, in folders: [String?]) -> Bool {
+        folders.contains { folder in
+            guard let folder else { return true }
+            return path.split(separator: "/").starts(with: folder.split(separator: "/").filter { $0 != "." })
+        }
+    }
+
+    private static func declaredFolders(manifest: URL) -> [String?] {
         final class Visitor: SyntaxVisitor {
             /// Folders of targets, `nil` for one that is computed.
             var folders: [String?] = []
@@ -55,14 +63,10 @@ public enum PackageTarget {
                 return .visitChildren
             }
         }
-        guard let source = try? String(contentsOf: manifest, encoding: .utf8) else { return true }
+        guard let source = try? String(contentsOf: manifest, encoding: .utf8) else { return [nil] }
         let visitor = Visitor(viewMode: .sourceAccurate)
         visitor.walk(Parser.parse(source: source))
-        return visitor.folders.contains { folder in
-            guard let folder else { return true }
-            let components = folder.split(separator: "/").filter { $0 != "." }
-            return path.split(separator: "/").starts(with: components)
-        }
+        return visitor.folders
     }
 
     /// The nearest `Package.swift` in an ancestor directory of `url`, within `root`.

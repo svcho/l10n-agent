@@ -16,9 +16,9 @@ public struct SwiftScanner {
 
     enum Module {
         case app
-        /// Code of a Swift package, which has a bundle of its own.
+        /// Code of a Swift package or framework, which has a bundle of its own.
         case package
-        /// Code of a Swift package routed to the app's catalog.
+        /// Such code routed to the app's catalog.
         case packageWithAppCatalog
         /// Code of a Swift package in a folder of its own choice, whose catalogs are not known.
         case unresolvedPackage
@@ -202,7 +202,7 @@ public struct SwiftScanner {
         }
         // Unfolded, `try "a" + b` is `(try "a") + b`.
         if let inner = expression.as(TryExprSyntax.self)?.expression ?? expression.as(AwaitExprSyntax.self)?.expression ?? expression.as(UnsafeExprSyntax.self)?.expression
-            ?? expression.as(ForceUnwrapExprSyntax.self)?.expression
+            ?? expression.as(ForceUnwrapExprSyntax.self)?.expression ?? selfBase(of: expression)
         {
             return appendLeadingText(of: inner, to: &text)
         }
@@ -222,9 +222,15 @@ public struct SwiftScanner {
     /// The parentheses, `!`, `try`, `await` or `unsafe` around `expression`, which keep its value.
     private static func enclosingWrapper(of expression: ExprSyntax) -> ExprSyntax? {
         if let tuple = enclosingParentheses(of: expression) { return ExprSyntax(tuple) }
-        guard let parent = expression.parent?.as(ExprSyntax.self), [.tryExpr, .awaitExpr, .unsafeExpr, .forceUnwrapExpr].contains(parent.kind)
+        guard let parent = expression.parent?.as(ExprSyntax.self), [.tryExpr, .awaitExpr, .unsafeExpr, .forceUnwrapExpr].contains(parent.kind) || selfBase(of: parent) != nil
         else { return nil }
         return parent
+    }
+
+    /// `"text"` for `"text".self`.
+    private static func selfBase(of expression: ExprSyntax) -> ExprSyntax? {
+        guard let member = expression.as(MemberAccessExprSyntax.self), member.declName.baseName.tokenKind == .keyword(.self) else { return nil }
+        return member.base
     }
 
     /// The `(…)` that holds just `expression`.
@@ -915,6 +921,9 @@ private final class ScanVisitor: SyntaxVisitor {
         let isAmbiguous = isAmbiguous(call)
         guard !(isStrict && (isAmbiguous || mayReadOtherCatalog(call))), var classification = classifyArgumentKind(argument, in: call) else { return nil }
         classification.isAmbiguous = isAmbiguous
+        if classification.api == "LocalizedStringKey", let comment = textShowing(call)?.arguments.dropFirst().first?.expression.asStaticText {
+            classification.codeComment = comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : comment
+        }
         guard classification.replaceWholeCall != nil else { return classification }
         // A whole-call rewrite keeps the table (via the catalog) and the comment (moved to the
         // catalog); anything else would be silently dropped.
@@ -1048,7 +1057,7 @@ private final class ScanVisitor: SyntaxVisitor {
             }
         }
         // `Text(LocalizedStringKey("a.key"), tableName: "Settings")`: a key on its own may go anywhere.
-        if calleeName(call.calledExpression) == "LocalizedStringKey", !isShownByText(call) { return true }
+        if calleeName(call.calledExpression) == "LocalizedStringKey", textShowing(call) == nil { return true }
         switch module {
         case .app: return bundle.map { !APITables.moduleBundles.contains($0) && !APITables.mainBundles.contains($0) } ?? false
         case .package: return bundle.map { !APITables.moduleBundles.contains($0) } ?? true
@@ -1057,13 +1066,15 @@ private final class ScanVisitor: SyntaxVisitor {
         }
     }
 
-    /// Whether a value is the only argument of a `Text` of the system, besides a comment.
-    private func isShownByText(_ value: FunctionCallExprSyntax) -> Bool {
+    /// The `Text` of the system a value is the only argument of, besides a comment.
+    private func textShowing(_ value: FunctionCallExprSyntax) -> FunctionCallExprSyntax? {
         var expression = ExprSyntax(value)
         while let tuple = SwiftScanner.enclosingParentheses(of: expression) { expression = ExprSyntax(tuple) }
-        guard let argument = expression.parent?.as(LabeledExprSyntax.self), let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self) else { return false }
-        return call.arguments.first?.id == argument.id && calleeName(call.calledExpression) == "Text" && !isAmbiguous(call)
-            && call.arguments.dropFirst().allSatisfy { $0.label?.text == "comment" }
+        guard let argument = expression.parent?.as(LabeledExprSyntax.self), let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self) else { return nil }
+        guard call.arguments.first?.id == argument.id, calleeName(call.calledExpression) == "Text", !isAmbiguous(call),
+            call.arguments.dropFirst().allSatisfy({ $0.label?.text == "comment" })
+        else { return nil }
+        return call
     }
 
     /// `SwiftUI.Text`, `SwiftUI.Text.init`; not `Text` or `Text.init`.

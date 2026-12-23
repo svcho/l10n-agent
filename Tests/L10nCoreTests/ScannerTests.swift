@@ -167,6 +167,7 @@ struct ScannerTests {
             ).map(
                 \.key) == ["home.sub", "home.nil", "home.on"])
         #expect(scan(#"let a = "\(NSLocalizedString("123", comment: "Room"))""#).map(\.codeComment) == ["Room"])
+        #expect(scan(#"let a = "\(Text(LocalizedStringKey("a.key"), comment: "Room"))""#).map(\.codeComment) == ["Room"])
         #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])
     }
 
