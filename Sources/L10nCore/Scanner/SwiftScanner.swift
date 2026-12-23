@@ -179,9 +179,23 @@ public struct SwiftScanner {
         }
     }
 
-    private static func staticInteger(_ expression: ExprSyntax) -> Int? {
-        if let inner = selfBase(of: expression.withoutParentheses) { return staticInteger(inner) }
-        return expression.withoutParentheses.as(IntegerLiteralExprSyntax.self)?.representedLiteralValue
+    /// The text of a number or `true` in an interpolation.
+    private static func staticValue(_ expression: ExprSyntax) -> String? {
+        let value = expression.withoutParentheses
+        if let inner = selfBase(of: value) { return staticValue(inner) }
+        if let integer = value.as(IntegerLiteralExprSyntax.self) { return integer.representedLiteralValue.map { String($0) } }
+        if let float = value.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue.map { String($0) } }
+        if let boolean = value.as(BooleanLiteralExprSyntax.self) { return boolean.literal.text }
+        if let negative = value.as(PrefixOperatorExprSyntax.self), negative.operator.text == "-" { return staticValue(negative.expression).map { "-" + $0 } }
+        // `404 as Int`, but not `404 as Double`.
+        if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
+            elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
+            let type = elements.last?.as(TypeExprSyntax.self)?.type.trimmedDescription, let text = staticValue(first)
+        {
+            if type.contains("Int") { return text }
+            return ["Double", "CGFloat", "TimeInterval"].contains(type) ? Double(text).map { String($0) } : nil
+        }
+        return nil
     }
 
     /// Appends the static text `expression` starts with (literals, parentheses, casts, `+`) and
@@ -195,8 +209,8 @@ public struct SwiftScanner {
                         value.label == nil
                     else { return false }
                     // So is `"\(404) Not Found"`.
-                    if let number = staticInteger(value.expression) {
-                        text += String(number)
+                    if let known = staticValue(value.expression) {
+                        text += known
                     } else if !appendLeadingText(of: value.expression, to: &text) {
                         return false
                     }
@@ -1074,7 +1088,7 @@ private final class ScanVisitor: SyntaxVisitor {
                 guard let name = value.asStaticText else { return true }
                 if !name.isEmpty { table = name }
             case "bundle":
-                bundle = value.trimmedDescription.filter { !$0.isWhitespace }
+                bundle = value.tokens(viewMode: .sourceAccurate).map(\.text).joined()
                 if bundle == "#bundle()" { bundle = "#bundle" }
             default: continue
             }

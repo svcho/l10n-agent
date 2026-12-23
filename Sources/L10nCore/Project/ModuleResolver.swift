@@ -70,7 +70,7 @@ final class ModuleResolver {
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets
     /// (`path: "Kit"`): it is below a `Package.swift`. When an Xcode project may own it too, only
     /// the folders of the manifest's targets count.
-    private func isUnderPackage(_ file: URL, project: Project) -> Bool {
+    func isUnderPackage(_ file: URL, project: Project) -> Bool {
         guard let manifest = PackageTarget.manifest(containing: file, root: project.root) else { return false }
         let package = manifest.deletingLastPathComponent().path + "/"
         let path = file.standardizedFileURL.path

@@ -73,12 +73,17 @@ public struct XcodeSettings: Equatable, Sendable {
         return targets.filter(\.kind.hasMainBundle)
     }
 
-    /// Lets the targets that compile files through a symlink own the files it leads to.
+    /// Lets the targets that compile files through a symlink own the files it leads to, also through
+    /// further links. What a target leaves out of a linked folder still counts as its own.
     mutating func follow(symlinks: [(link: String, destination: String)]) {
-        for (link, destination) in symlinks {
-            for index in targets.indices {
-                if targets[index].contains(URL(fileURLWithPath: link)) { targets[index].paths.insert(destination) }
-                for path in targets[index].paths where path.hasPrefix(link + "/") { targets[index].paths.insert(destination + path.dropFirst(link.count)) }
+        for index in targets.indices {
+            var known = -1
+            while known != targets[index].paths.count {
+                known = targets[index].paths.count
+                for (link, destination) in symlinks {
+                    if targets[index].contains(URL(fileURLWithPath: link)) { targets[index].paths.insert(destination) }
+                    for path in targets[index].paths where path.hasPrefix(link + "/") { targets[index].paths.insert(destination + path.dropFirst(link.count)) }
+                }
             }
         }
     }
@@ -503,16 +508,15 @@ public struct Project: Sendable {
 
     /// The catalogs a file may read a table from at runtime: also those its other targets bundle,
     /// when an app shares it with a widget, and those of the apps that load a framework or host a
-    /// test, whose main bundle such code reads by default. An explicit route decides alone.
+    /// test, whose main bundle such code reads by default. A route decides alone in app code.
     func servingCatalogURLs(forTable table: String, file: URL) -> [URL] {
         let found = catalogURLs(forTable: table, file: file)
-        guard routedCatalogDirectory(for: file) == nil else { return found }
         let others = catalogURLs.filter { $0.deletingPathExtension().lastPathComponent == table && !found.contains($0) }
         guard !others.isEmpty else { return found }
-        let code = xcode.owners(of: file)
-        var owners = xcode.targets.filter { $0.contains(file) }
-        if !code.allSatisfy(\.kind.hasMainBundle) { owners += xcode.hosts(of: code) ?? [] }
-        return found + others.filter { catalog in owners.contains { $0.contains(catalog) } }
+        let compiling = xcode.targets.filter { $0.contains(file) }
+        var readable = compiling.filter { !$0.kind.hasMainBundle }.flatMap { xcode.hosts(of: [$0]) ?? [] }
+        if routedCatalogDirectory(for: file) == nil { readable += compiling }
+        return found + others.filter { catalog in readable.contains { $0.contains(catalog) } }
     }
 
     static let genericFolderNames: Set<String> = [

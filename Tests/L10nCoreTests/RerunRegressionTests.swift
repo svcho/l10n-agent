@@ -568,15 +568,63 @@ struct RerunRegressionTests {
         #expect(!(try KeysCommand.remove(project: try Project.discover(root: root), keys: ["home.sub"]).rejected.isEmpty))
     }
 
+    @Test func hostCatalogsStayProtectedWhateverElseReadsAFile() throws {
+        let nested = #"let a = "\(String(localized: "home.sub"))""#
+        let empty = TestSupport.catalogJSON([:])
+        let routed = "catalogRoutes:\n  - files: \"Kit/**\"\n    catalog: Kit/Localizable.xcstrings\n"
+        for (kitFiles, files) in [
+            // A helper of unit and UI tests, one of an app and the tests of another, and a routed framework.
+            ("B4", ["AppA/Tests/Smoke.swift": nested, "AppA/Tests/Localizable.xcstrings": empty]),
+            ("B4, B6", ["Kit/Own.swift": nested, "Kit/Localizable.xcstrings": empty, ".l10n-agent.yml": routed]),
+        ] {
+            let root = try twoApps(kitFiles: kitFiles, files: files)
+            let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+            let shared = "T5 = { isa = PBXNativeTarget; productType = \"com.apple.product-type.bundle.ui-testing\"; buildPhases = (P3); };"
+            for text in [shared, shared.replacingOccurrences(of: "bundle.ui-testing", with: "application"), ""] {
+                try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "objects = {", with: "objects = { " + text)
+                    .write(to: pbxproj, atomically: true, encoding: .utf8)
+                let project = try Project.discover(root: root)
+                #expect(!(try KeysCommand.remove(project: project, keys: ["home.sub"], catalog: "AppA/Localizable.xcstrings").rejected.isEmpty), "\(kitFiles) \(text)")
+                let result = try KeysCommand.rename(
+                    project: project, from: "home.sub", to: "home.new", catalog: "AppA/Localizable.xcstrings", updateCode: true)
+                #expect(!result.rejected.isEmpty, "\(kitFiles) \(text)")
+            }
+        }
+        // The route still settles lookups of the catalog it names.
+        let root = try twoApps(
+            kitFiles: "B4, B6",
+            files: [
+                "Kit/Own.swift": "let a = String(localized: \"home.sub\", bundle: #bundle)\n", ".l10n-agent.yml": routed,
+                "Kit/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+        let result = try KeysCommand.rename(
+            project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "Kit/Localizable.xcstrings", updateCode: true)
+        #expect(result.rejected.isEmpty)
+        // A package target in a folder of its own choice reads the app's catalog by default too.
+        let package = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]), "Kit/Package.swift": "",
+            "Kit/Custom/V.swift": nested, "Kit/Custom/Localizable.xcstrings": empty,
+        ])
+        #expect(!(try KeysCommand.remove(project: try Project.discover(root: package), keys: ["home.sub"]).rejected.isEmpty))
+    }
+
     @Test func filesCompiledThroughASymlinkBelongToThatTargetToo() throws {
-        for (kitFiles, isRenamed) in [("B4", true), ("B5, B6", false)] {
+        for (kitFiles, isChained, isRenamed) in [("B4", false, true), ("B5, B6", false, false), ("B4", true, true), ("B5, B6", true, false)] {
             let root = try twoApps(
                 kitFiles: kitFiles,
                 files: [
-                    "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub", bundle: #bundle()))""#,
+                    "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub", bundle: #bundle /* own */ ()))""#,
                     "Kit/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
                 ])
-            try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("Kit/Link").path, withDestinationPath: "../AppA")
+            if isChained {
+                // `Kit/Link/Inner/Lookup.swift` → `Bridge/Inner/Lookup.swift` → `AppA/Lookup.swift`.
+                let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+                try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "Kit/Link/", with: "Kit/Link/Inner/")
+                    .write(to: pbxproj, atomically: true, encoding: .utf8)
+                try FileManager.default.createDirectory(at: root.appendingPathComponent("Bridge"), withIntermediateDirectories: true)
+                try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("Bridge/Inner").path, withDestinationPath: "../AppA")
+            }
+            try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("Kit/Link").path, withDestinationPath: isChained ? "../Bridge" : "../AppA")
             let result = try KeysCommand.rename(
                 project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "AppA/Localizable.xcstrings", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(kitFiles)")
@@ -586,6 +634,7 @@ struct RerunRegressionTests {
     @Test func numbersInsideInterpolationsAreText() {
         for (literal, isUse) in [
             (#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\((404)) Not Found""#, true), (#""\((404).self) Not Found""#, true),
+            (#""\(404 as Int) Not Found""#, true), (#""\(404 as Double) Not Found""#, false),
             (#""\(4 + 4) Not Found""#, false), (#""\(405) Not Found""#, false),
         ] {
             var uses = SwiftScanner.LiteralUses()
@@ -595,6 +644,11 @@ struct RerunRegressionTests {
         var uses = SwiftScanner.LiteralUses()
         uses.add(source: #"let a = "\(4 + 4)4 Not Found""#)
         #expect(!uses.mayUse("444 Not Found"))
+        for (value, text) in [("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0")] {
+            var uses = SwiftScanner.LiteralUses()
+            uses.add(source: "let a = \"\\(\(value)) items\"")
+            #expect(uses.mayUse("\(text) items"), "\(value)")
+        }
     }
 
     @Test func packageTargetsReadOnlyTheirOwnCatalog() throws {
