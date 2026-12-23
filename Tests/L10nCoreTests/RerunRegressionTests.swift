@@ -91,6 +91,8 @@ struct RerunRegressionTests {
             #"extension String { init(`localized` id: String, `table`: String) { self = id } }; let a = "\(Swift.String(localized: "home.sub", table: "Localizable"))""#,
             #"typealias LocalizedStringKey = String; let a = "\({ () -> String in let key: LocalizedStringKey = "home.sub"; return key }())""#,
             #"enum SwiftUI { static func Text(_ id: String) -> String { id } }; let a = "\(SwiftUI.Text("home.sub"))""#,
+            #"typealias Route = URL; extension Route: @retroactive ExpressibleByStringLiteral {}; extension String { init(localized id: URL) { self = "" } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"enum SwiftUI { typealias LocalizedStringKey = String }; func f(key: SwiftUI.LocalizedStringKey?) { let a = "\(Text(key ?? "home.sub"))" }"#,
             #"let Text: (String) -> String = { $0 }; let a = "\(Text("home.sub"))""#,
             #"typealias LocalizedStringKey = String; func Text(_ id: LocalizedStringKey) -> String { id }; let a = "\(Text("home.sub"))""#,
             "#if DEBUG\n" + #"let a = Text(name ?? "home.sub")"# + "\n#endif", "#Preview { Badge().badge(\"home.sub\") }",
@@ -114,7 +116,8 @@ struct RerunRegressionTests {
         "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
         "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = \"\\(load(\"Ca\" + (\"ncel\")))\"\n",
         "let a = \"\\(NSLocalizedString(try \"Ca\" + \"n\" + suffix(), comment: \"\"))\"\n", "let a = load(await (\"Ca\" + try \"n\") + suffix())\n",
-        "let a = Text(1, comment: \"Cancel\")\n", "let a = Text(\"common.one\", comment: \"Cancel\")\n", "let a = load(\"Can\" + \"cel\")\n",
+        "let a = \"\\(NSLocalizedString((\"Ca\" as String?)! + \"ncel\", comment: \"\"))\"\n", "let a = Text(1, comment: \"Cancel\")\n",
+        "let a = Text(\"common.one\", comment: \"Cancel\")\n", "let a = load(\"Can\" + \"cel\")\n",
         "let a = load(\"Ca\\(\"ncel\")\")\n", "let a = load(\"C\\((\"a\" as String) + \"n\")\" + suffix)\n",
         "extension String { init(store: Bundle = .main, localized id: String, defaultValue: String) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
         "func String(localized: String, defaultValue: String, from: Bundle) {}\nlet a = \"\\(String(localized: \"remote.id\", defaultValue: \"Cancel\", from: .main))\"\n",
@@ -266,6 +269,14 @@ struct RerunRegressionTests {
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: key, to: "home.new", updateCode: true)
             #expect(result.rejected[key]?.contains("plain or built string") == true, "\(text)")
         }
+    }
+
+    @Test func letterlessKeysWithTextStayTranslatable() throws {
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["404": TestSupport.manual("Page not found"), "%lld": TestSupport.manual("%lld")]),
+            "App/V.swift": #"let a = ["\(String(localized: "404"))", String(localized: "500", defaultValue: "Server error"), String(localized: "404"), String(localized: "7")]"#,
+        ])
+        #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])
     }
 
     @Test func longConcatenationsStayFast() {

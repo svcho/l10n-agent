@@ -189,7 +189,9 @@ public struct SwiftScanner {
             return appendLeadingText(of: inner, to: &text)
         }
         // Unfolded, `try "a" + b` is `(try "a") + b`.
-        if let inner = expression.as(TryExprSyntax.self)?.expression ?? expression.as(AwaitExprSyntax.self)?.expression ?? expression.as(UnsafeExprSyntax.self)?.expression {
+        if let inner = expression.as(TryExprSyntax.self)?.expression ?? expression.as(AwaitExprSyntax.self)?.expression ?? expression.as(UnsafeExprSyntax.self)?.expression
+            ?? expression.as(ForceUnwrapExprSyntax.self)?.expression
+        {
             return appendLeadingText(of: inner, to: &text)
         }
         if let sequence = expression.as(SequenceExprSyntax.self) {
@@ -205,10 +207,10 @@ public struct SwiftScanner {
         return false
     }
 
-    /// The parentheses, `try`, `await` or `unsafe` around `expression`, which keep its value.
+    /// The parentheses, `!`, `try`, `await` or `unsafe` around `expression`, which keep its value.
     private static func enclosingWrapper(of expression: ExprSyntax) -> ExprSyntax? {
         if let tuple = enclosingParentheses(of: expression) { return ExprSyntax(tuple) }
-        guard let parent = expression.parent?.as(ExprSyntax.self), parent.is(TryExprSyntax.self) || parent.is(AwaitExprSyntax.self) || parent.is(UnsafeExprSyntax.self)
+        guard let parent = expression.parent?.as(ExprSyntax.self), [.tryExpr, .awaitExpr, .unsafeExpr, .forceUnwrapExpr].contains(parent.kind)
         else { return nil }
         return parent
     }
@@ -560,7 +562,9 @@ private final class ScanVisitor: SyntaxVisitor {
         // `SwiftUI.LocalizedStringKey?`, `Optional<LocalizedStringKey>`
         let names = type.split(whereSeparator: { ".<>?! ".contains($0) }).map(String.init)
         guard let name = names.last, ["LocalizedStringKey", "LocalizedStringResource"].contains(name) else { return false }
-        return !index.declarations.contains(name) || ["SwiftUI", "Foundation"].contains(names.dropLast().last ?? "")
+        // The project may declare the type itself, or a namespace called like its module.
+        let module = names.dropLast().last { ["SwiftUI", "Foundation"].contains($0) }
+        return !index.declarations.contains(module ?? name)
     }
 
     /// Whether `expression` is a string literal, or parentheses and ternaries of only those.

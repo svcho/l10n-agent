@@ -55,6 +55,7 @@ struct FileKeys {
     var keys: [String: Set<ByteKey>] = [:]
     /// Keys marked "Don't translate" (`shouldTranslate: false`).
     var doNotTranslate: [String: Set<ByteKey>] = [:]
+    var hasOwnText: [String: Set<ByteKey>] = [:]
 
     func contains(_ key: String, table: String?) -> Bool {
         keys[table ?? "Localizable"]?.contains(ByteKey(key)) ?? false
@@ -182,12 +183,16 @@ public struct Linter {
     struct CatalogKeyIndex {
         var keys: [URL: Set<ByteKey>] = [:]
         var doNotTranslate: [URL: Set<ByteKey>] = [:]
+        /// Keys whose source value has text.
+        var hasOwnText: [URL: Set<ByteKey>] = [:]
 
         init(_ catalogs: [StringCatalog]) {
             for catalog in catalogs {
                 let url = catalog.url.standardizedFileURL
                 guard keys[url] == nil else { continue }
                 keys[url] = Set(catalog.keys.map(ByteKey.init))
+                // A key without letters (`404`) may still stand for text.
+                hasOwnText[url] = Set(catalog.entries.filter { $0.entry.localization(catalog.sourceLanguage)?.hasTranslatableText() == true }.map { ByteKey($0.key) })
                 doNotTranslate[url] = Set(catalog.entries.filter { !$0.entry.shouldTranslate }.map { ByteKey($0.key) })
             }
         }
@@ -199,6 +204,7 @@ public struct Linter {
         for table in Set(sites.map { $0.table ?? "Localizable" }).union(["Localizable"]) {
             let urls = project.catalogURLs(forTable: table, file: url).map(\.standardizedFileURL)
             result.keys[table] = urls.reduce(into: Set<ByteKey>()) { $0.formUnion(catalogs.keys[$1] ?? []) }
+            result.hasOwnText[table] = urls.reduce(into: Set<ByteKey>()) { $0.formUnion(catalogs.hasOwnText[$1] ?? []) }
             result.doNotTranslate[table] = urls.reduce(into: Set<ByteKey>()) { $0.formUnion(catalogs.doNotTranslate[$1] ?? []) }
         }
         return result
@@ -239,9 +245,10 @@ public struct Linter {
                 add(Rules.unlocalized, "\(quoted) is shown to users via \(site.api) but is not localized", fixable: site.fixable)
             }
         case .nonText:
-            if let key = site.key {
+            // `String(localized: "404", defaultValue: "Page not found")` has text of its own.
+            if let key = site.key, !site.hasDefaultValue {
                 let table = site.table ?? "Localizable"
-                if !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
+                if keys.hasOwnText[table]?.contains(ByteKey(key)) != true, !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
                     add(
                         Rules.nonTextLiteral, "\(quoted) has no text to translate but \(site.api) extracts it as a key; mark it Don't translate (fix) or use Text(verbatim:)",
                         fixable: true)

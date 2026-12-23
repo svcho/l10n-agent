@@ -148,14 +148,19 @@ public struct ProjectIndex: Sendable, Equatable {
         protocols.formUnion(visitor.protocols)
     }
 
-    /// Whether an extension of `type` may add an initializer to the type of `function`.
-    private func extends(_ type: String, function: String) -> Bool {
+    /// `type` and every name it may stand for.
+    private func resolved(_ type: String) -> Set<String> {
         var names: Set<String> = [type]
         while true {
             let targets = names.reduce(into: names) { $0.formUnion(aliases[$1] ?? []) }
-            if targets == names { break }
+            if targets == names { return names }
             names = targets
         }
+    }
+
+    /// Whether an extension of `type` may add an initializer to the type of `function`.
+    private func extends(_ type: String, function: String) -> Bool {
+        let names = resolved(type)
         if names.contains(function) || !names.isDisjoint(with: protocols.union(APITables.localizationProtocols)) { return true }
         // Few types of other modules have an `init(localized:)`, so one of an unknown type counts.
         return APITables.localizationFunctions[function]?.key == "localized" && names.isDisjoint(with: concreteTypes)
@@ -163,7 +168,7 @@ public struct ProjectIndex: Sendable, Equatable {
 
     /// Unless `type` is one of the system that does not.
     private func takesLiteral(_ type: String) -> Bool {
-        !APITables.nonLiteralTypes.contains(type) || concreteTypes.contains(type) || conformingTypes.contains(type) || aliases[type] != nil
+        !APITables.nonLiteralTypes.contains(type) || concreteTypes.contains(type) || aliases[type] != nil || conformingTypes.contains { resolved($0).contains(type) }
     }
 
     /// Whether a call with the system's labels for `function` may go to an initializer of the project.
