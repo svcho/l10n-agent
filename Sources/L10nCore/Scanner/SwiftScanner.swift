@@ -125,11 +125,12 @@ public struct SwiftScanner {
                     }
                     return .visitChildren
                 }
-                /// `defaultValue:` and `comment:` after the key of `String(localized:)`,
+                /// `defaultValue:` and `comment:` after the literal key of `String(localized:)`,
                 /// `LocalizedStringResource(_:)`, `NSLocalizedString(_:)` and `Text(_:)`.
                 static func isTextOrComment(_ node: StringLiteralExprSyntax) -> Bool {
                     guard let argument = node.parent?.as(LabeledExprSyntax.self), ["defaultValue", "comment"].contains(argument.label?.text ?? ""),
-                        let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first
+                        let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first, first.id != argument.id,
+                        first.expression.is(StringLiteralExprSyntax.self)
                     else { return false }
                     var callee = call.calledExpression.tokens(viewMode: .sourceAccurate).map(\.text).joined()
                     for module in ["Swift.", "Foundation.", "SwiftUI."] where callee.hasPrefix(module) { callee.removeFirst(module.count) }
@@ -313,7 +314,8 @@ private final class ScanVisitor: SyntaxVisitor {
             }
             return
         }
-        guard letters >= 2 else { return }
+        // One letter is no prose, but it can be a key (`x.1`).
+        guard letters >= 2 || context.kind == .localizedText && KeyPolicy.looksSemantic(Self.xcodeKey(for: segments)) else { return }
 
         var kind = context.kind
         var key: String?
@@ -381,7 +383,7 @@ private final class ScanVisitor: SyntaxVisitor {
         // Token text only, so spacing and comments do not matter.
         func spelling(_ node: some SyntaxProtocol) -> String { node.tokens(viewMode: .sourceAccurate).map(\.text).joined() }
         func namesView(_ name: String) -> Bool {
-            let unwrapped = name.replacingOccurrences(of: "Optional<", with: "").filter { !"?!>".contains($0) }
+            let unwrapped = name.replacingOccurrences(of: "Swift.Optional<", with: "").replacingOccurrences(of: "Optional<", with: "").filter { !"?!>".contains($0) }
             return ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"].contains(unwrapped)
         }
         let wrapped =

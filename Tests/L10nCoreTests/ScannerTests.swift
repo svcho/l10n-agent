@@ -112,9 +112,11 @@ struct ScannerTests {
         #expect(sites[3].fixable)
         for view in [
             "Image(systemName: icon)", "SwiftUI.Image.init(systemName: icon)", "(Text(name).bold())", "flag ? Text(name) : Text(other)", "badge", "(badge)", "badge.bold()",
-            "Text(name).bold() + Text(name).italic()", "SwiftUI /* c */ . Text(name).bold()", "icon!", "logo!", "icon?.resizable()", "icon ?? other", "value as! Image",
+            "Text(name).bold() + Text(name).italic()", "SwiftUI /* c */ . Text(name).bold()", "icon!", "logo!", "mark!", "icon?.resizable()", "icon ?? other", "value as! Image",
         ] {
-            #expect(scan("func f(badge: Text, icon: Image?, logo: Optional<Image>) { let a = Text(\"\\(\(view)) Favorites\") }").map(\.fixable) == [false], "\(view)")
+            #expect(
+                scan("func f(badge: Text, icon: Image?, logo: Optional<Image>, mark: Swift.Optional<SwiftUI.Image>) { let a = Text(\"\\(\(view)) Favorites\") }").map(\.fixable)
+                    == [false], "\(view)")
         }
         for value in ["item.name", "Assets.Image.count", "Assets.Text(name)", "first + last", "value as! String", "name!"] {
             #expect(scan("let a = Text(\"\\(\(value)) Favorites\")").map(\.fixable) == [true], "\(value)")
@@ -150,6 +152,7 @@ struct ScannerTests {
             struct V: View { var body: some View { VStack { Text("•"); Text("\\(count)"); Text("—"); Text("A") } } }
             """)
         #expect(texts.filter { $0.kind != .nonText }.isEmpty)
+        #expect(scan(#"let a = "\(String(localized: "x.1"))""#).map(\.kind) == [.localizedKey], "one letter is enough for a key")
         // Letterless literals are still extracted by Xcode; they are reported as non-text keys.
         #expect(texts.filter { $0.kind == .nonText }.map(\.key) == ["•", "%lld", "—"])
     }

@@ -88,7 +88,8 @@ struct RerunRegressionTests {
         "let a = \"\\(String(localized: \"Cancel\" as String.LocalizationValue))!\"\n", "let a = Button(\"Cancel\" as LocalizedStringKey) {}\n",
         "let a = String(localized: \"Cancel\" as String /* c */ . LocalizationValue)\n", "let a = \"Cancel\" as LocalizedStringResource\n",
         "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
-        "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = load(\"Can\\(suffix)\")\n", "let a = load(\"Can\\(suffix + )\")\n",
+        "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = Text(1, comment: \"Cancel\")\n", "let a = load(\"Can\\(suffix)\")\n",
+        "let a = load(\"Can\\(suffix + )\")\n",
     ])
     func fixKeepsTextKeysUsedInCodeItCannotRewriteLive(skipped: String) throws {
         let root = try TestSupport.makeProject([
