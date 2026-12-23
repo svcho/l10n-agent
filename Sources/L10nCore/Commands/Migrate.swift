@@ -839,26 +839,28 @@ enum StringsDictFile {
     /// other arguments.
     private static func catalogText(_ text: String, from base: Int, catalogBase: Int, counted: String? = nil, key: String) throws -> String {
         var replacements: [(range: Range<String.Index>, text: String)] = []
-        var arguments: [(token: FormatToken, index: Int)] = []
+        // `start` is the sequential count before the token, which its `*` widths read from.
+        var arguments: [(token: FormatToken, index: Int, start: Int)] = []
+        var start = base
         for (token, index) in try numbered(text, from: base, key: key) {
+            defer { start += sequentialWidths(token) + (token.isPositional ? 0 : 1) }
             if case .substitution(let name, _) = token.kind {
                 replacements.append((token.range, "%#@\(name)@"))
             } else if index == base, let counted, FormatSpecifier.stripPosition(token.text) == counted {
                 replacements.append((token.range, "%arg"))
             } else {
-                arguments.append((token, index))
+                arguments.append((token, index, start))
             }
         }
         var next = catalogBase
         var shifted = false
-        for (token, index) in arguments {
-            next += sequentialWidths(token)
-            guard !token.isPositional else { continue }
-            if next != index { shifted = true }
-            next += 1
+        for (token, _, start) in arguments {
+            let widths = sequentialWidths(token)
+            if next != start, !token.isPositional || widths > 0 { shifted = true }
+            next += widths + (token.isPositional ? 0 : 1)
         }
         if shifted {
-            for (token, index) in arguments where !token.isPositional || sequentialWidths(token) > 0 {
+            for (token, index, _) in arguments where !token.isPositional || sequentialWidths(token) > 0 {
                 guard token.widthArguments.isEmpty else {
                     throw StringsFile.ParseError(description: "\(key): \(token.text) next to a plural variable is not supported; migrate it in Xcode")
                 }
