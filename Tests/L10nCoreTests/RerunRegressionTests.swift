@@ -87,6 +87,10 @@ struct RerunRegressionTests {
             #"extension String { init(localized id: AttributedString) { self = "" } }; let a = "\(Swift.String(localized: "home.sub"))""#,
             #"enum API { typealias URL = String }; extension String { init(localized id: API.URL) { self = id } }; let a = "\(Swift.String(localized: "home.sub"))""#,
             #"typealias Caption = SwiftUI.Text; extension `Caption` { init(_ id: String) {} }; let a = "\(SwiftUI.Text("home.sub"))""#,
+            #"extension URL: @retroactive ExpressibleByStringLiteral {}; extension String { init(localized id: URL) { self = "" } }; let a = "\(Swift.String(localized: "home.sub"))""#,
+            #"extension String { init(`localized` id: String, `table`: String) { self = id } }; let a = "\(Swift.String(localized: "home.sub", table: "Localizable"))""#,
+            #"typealias LocalizedStringKey = String; let a = "\({ () -> String in let key: LocalizedStringKey = "home.sub"; return key }())""#,
+            #"enum SwiftUI { static func Text(_ id: String) -> String { id } }; let a = "\(SwiftUI.Text("home.sub"))""#,
             #"let Text: (String) -> String = { $0 }; let a = "\(Text("home.sub"))""#,
             #"typealias LocalizedStringKey = String; func Text(_ id: LocalizedStringKey) -> String { id }; let a = "\(Text("home.sub"))""#,
             "#if DEBUG\n" + #"let a = Text(name ?? "home.sub")"# + "\n#endif", "#Preview { Badge().badge(\"home.sub\") }",
@@ -115,6 +119,7 @@ struct RerunRegressionTests {
         "extension String { init(store: Bundle = .main, localized id: String, defaultValue: String) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Cancel\")\n",
         "func String(localized: String, defaultValue: String, from: Bundle) {}\nlet a = \"\\(String(localized: \"remote.id\", defaultValue: \"Cancel\", from: .main))\"\n",
         "func String(localized: String, defaultValue: String) {}\nlet a = String(localized: \"remote.id\", defaultValue: \"Cancel\")\n",
+        "extension LocalizedStringResource { init(_ id: StaticString, `defaultValue`: String) { self = load(defaultValue) } }\nlet a = LocalizedStringResource(\"server.cancel\", defaultValue: \"Cancel\")\n",
         "private let String = Translator()\nlet a = String(localized: \"legacy.cancel\", defaultValue: \"Cancel\")\n",
         "typealias Alias = String\nextension Alias { init(localized key: String, defaultValue: String, store: Bundle) { self = store.load(defaultValue) } }\nlet a = String(localized: \"server.cancel\", defaultValue: \"Can\\(suffix)\", store: .main)\n",
         "let a = NSLocalizedString(\"server.cancel\", defaultValue: \"Cancel\")\n",
@@ -250,8 +255,11 @@ struct RerunRegressionTests {
     }
 
     @Test func shortKeysOfAProjectOverloadAreNotRenamed() throws {
-        let overload = "extension String { init(localized id: String) { self = \"registry: \" + id } }\n"
-        for (key, text) in [("123", #"String(localized: "123")"#), ("v.1", #"String(localized: "v.1")"#), ("v.1", #"Text(name ?? "v.1")"#)] {
+        let overload = "typealias LocalizedStringKey = String\nextension String { init(localized id: String) { self = \"registry: \" + id } }\n"
+        for (key, text) in [
+            ("123", #"String(localized: "123")"#), ("v.1", #"String(localized: "v.1")"#), ("v.1", #"Text(name ?? "v.1")"#),
+            ("123", #"{ let key: LocalizedStringKey = "123"; return key }()"#),
+        ] {
             let root = try TestSupport.makeProject([
                 "App/Localizable.xcstrings": TestSupport.catalogJSON([key: TestSupport.manual("Text")]), "App/V.swift": overload + "let a = \(text)\n",
             ])

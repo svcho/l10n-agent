@@ -268,12 +268,12 @@ public struct SwiftScanner {
                 }
                 /// Any type, since an extension may use another name for `String`.
                 override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-                    let labels = node.signature.parameterClause.parameters.map(\.firstName.text)
+                    let labels = node.signature.parameterClause.parameters.map { APITables.unescaped($0.firstName) }
                     if labels.contains("localized") || labels.contains("_"), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
                     return .visitChildren
                 }
                 override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
-                    if ["String", "LocalizedStringResource"].contains(APITables.redeclaredFunction(token)) { hasOwnInitializer = true }
+                    if ["String", "LocalizedStringResource"].contains(APITables.redeclaredName(token)) { hasOwnInitializer = true }
                     return .visitChildren
                 }
                 /// `defaultValue:` and `comment:` after the literal key of `String(localized:)` and
@@ -740,6 +740,8 @@ private final class ScanVisitor: SyntaxVisitor {
         {
             return classifyArgument(argument, in: call)
         }
+        // Where only what surely is a lookup counts, that is a call.
+        if isStrict { return nil }
 
         if let infix = parent.as(InfixOperatorExprSyntax.self), infix.operator.is(AssignmentExprSyntax.self),
             infix.rightOperand.id == expression.id
@@ -790,11 +792,13 @@ private final class ScanVisitor: SyntaxVisitor {
         if let type {
             let typeName = type.trimmedDescription
             if typeName == "LocalizedStringResource" {
-                return Classification(kind: .localizedText, replacement: .resourceValue, api: name, role: roleForName(name))
+                return Classification(
+                    kind: .localizedText, replacement: .resourceValue, api: name, role: roleForName(name), isAmbiguous: index.declarations.contains(typeName))
             }
             if typeName == "LocalizedStringKey" {
                 var classification = Classification(kind: .localizedText, replacement: .swiftUIKey, api: name, role: roleForName(name))
                 classification.unfixable = "a LocalizedStringKey value cannot hold a generated symbol or String; change the type to LocalizedStringResource first"
+                classification.isAmbiguous = index.declarations.contains(typeName)
                 return classification
             }
             guard ["String", "String?", "String!"].contains(typeName) else { return nil }
@@ -983,7 +987,7 @@ private final class ScanVisitor: SyntaxVisitor {
         let name = member.declName.baseName.text
         if name == "init" { return isForeignType(base) }
         guard name.first?.isUppercase == true else { return false }
-        return base.as(DeclReferenceExprSyntax.self).map { !APITables.systemModules.contains($0.baseName.text) } ?? true
+        return base.as(DeclReferenceExprSyntax.self).map { !APITables.systemModules.contains($0.baseName.text) || index.declarations.contains($0.baseName.text) } ?? true
     }
 
     private func calleeName(_ expression: ExprSyntax) -> String {

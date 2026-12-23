@@ -24,7 +24,8 @@ public struct ProjectIndex: Sendable, Equatable {
     var prefixKeys: Set<ByteKey> = []
     /// Every identifier used in an expression (decl references and member names).
     public var identifiers: Set<String> = []
-    /// Localization functions (`Text`, `NSLocalizedString`, …) whose name the project declares itself.
+    /// Localization functions (`Text`, `NSLocalizedString`, …) and system modules whose name the
+    /// project declares itself.
     var declarations: Set<String> = []
     /// Initializers of extensions that may stand in for a function of the system (`String(localized:)`).
     var keyInitializers: Set<KeyInitializer> = []
@@ -32,6 +33,8 @@ public struct ProjectIndex: Sendable, Equatable {
     var aliases: [String: Set<String>] = [:]
     /// Structs, classes, enums and actors of the project, and its protocols.
     var concreteTypes: Set<String> = []
+    /// Types an extension adds conformances to, maybe `ExpressibleByStringLiteral`.
+    var conformingTypes: Set<String> = []
     var protocols: Set<String> = []
     /// Set when some file could not be read, which may declare anything.
     var hasUnreadDeclarations = false
@@ -141,6 +144,7 @@ public struct ProjectIndex: Sendable, Equatable {
         keyInitializers.formUnion(visitor.keyInitializers)
         aliases.merge(visitor.aliases) { $0.union($1) }
         concreteTypes.formUnion(visitor.concreteTypes)
+        conformingTypes.formUnion(visitor.conformingTypes)
         protocols.formUnion(visitor.protocols)
     }
 
@@ -159,7 +163,7 @@ public struct ProjectIndex: Sendable, Equatable {
 
     /// Unless `type` is one of the system that does not.
     private func takesLiteral(_ type: String) -> Bool {
-        !APITables.nonLiteralTypes.contains(type) || concreteTypes.contains(type) || aliases[type] != nil
+        !APITables.nonLiteralTypes.contains(type) || concreteTypes.contains(type) || conformingTypes.contains(type) || aliases[type] != nil
     }
 
     /// Whether a call with the system's labels for `function` may go to an initializer of the project.
@@ -245,6 +249,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var keyInitializers: Set<ProjectIndex.KeyInitializer> = []
     var aliases: [String: Set<String>] = [:]
     var concreteTypes: Set<String> = []
+    var conformingTypes: Set<String> = []
     var protocols: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
@@ -253,6 +258,11 @@ private final class IndexVisitor: SyntaxVisitor {
     static func localizedType(_ type: String) -> String? {
         let base = type.hasSuffix("?") ? String(type.dropLast()) : type
         return ["LocalizedStringKey", "LocalizedStringResource"].contains(base) ? base : nil
+    }
+
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        if node.inheritanceClause != nil { conformingTypes.insert(Self.typeName(node.extendedType)) }
+        return .visitChildren
     }
 
     /// `NSAttributedString` for `Foundation.NSAttributedString?`; empty for types without a name.
@@ -285,8 +295,8 @@ private final class IndexVisitor: SyntaxVisitor {
             let parameters = node.signature.parameterClause.parameters
             for (function, signature) in APITables.localizationFunctions {
                 // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
-                guard let key = parameters.first(where: { $0.firstName.text == signature.key }) else { continue }
-                let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil && $0.ellipsis == nil }.map(\.firstName.text))
+                guard let key = parameters.first(where: { APITables.unescaped($0.firstName) == signature.key }) else { continue }
+                let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil && $0.ellipsis == nil }.map { APITables.unescaped($0.firstName) })
                 guard required.isSubset(of: signature.others) else { continue }
                 // A generic parameter may have any name.
                 let keyType = node.genericParameterClause == nil ? Self.typeName(key.type) : ""
@@ -317,7 +327,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
-        if let name = APITables.redeclaredFunction(token) { declarations.insert(name) }
+        if let name = APITables.redeclaredName(token) { declarations.insert(name) }
         // The only identifier a type declaration holds itself is its name.
         if case .identifier = token.tokenKind, let parent = token.parent, parent.isProtocol((any DeclGroupSyntax).self) {
             if parent.is(ProtocolDeclSyntax.self) { protocols.insert(APITables.unescaped(token)) } else { concreteTypes.insert(APITables.unescaped(token)) }
