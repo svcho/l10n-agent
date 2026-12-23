@@ -110,7 +110,10 @@ struct ScannerTests {
         // `Text(String(localized:))` cannot hold a styled Text or an Image; only the inner text is fixable.
         #expect(sites[2].unfixableReason?.contains("SwiftUI Text or Image") == true)
         #expect(sites[3].fixable)
-        #expect(scan(#"let a = Text("\(Image(systemName: "star")) Favorites")"#).map(\.fixable) == [false])
+        for view in ["Image(systemName: icon)", "SwiftUI.Image.init(systemName: icon)", "(Text(name).bold())", "flag ? Text(name) : Text(other)", "badge"] {
+            #expect(scan("func f(badge: Text) { let a = Text(\"\\(\(view)) Favorites\") }").map(\.fixable) == [false], "\(view)")
+        }
+        #expect(scan(#"let a = Text("\(item.name) Favorites")"#).map(\.fixable) == [true])
     }
 
     @Test func skipsPreviewsDebugTestsAndAttributes() {

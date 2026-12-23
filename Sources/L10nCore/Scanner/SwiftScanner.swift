@@ -240,7 +240,7 @@ private final class ScanVisitor: SyntaxVisitor {
             unfixable = "\(context.api) uses \(context.blockingArguments.map { $0 + ":" }.joined(separator: ", ")) which the rewrite cannot keep"
         } else if !hasInterpolation, FormatSpecifier.hasArguments(staticText) {
             unfixable = "the text contains printf-style specifiers; rewrite with interpolation manually"
-        } else if segments.contains(where: Self.isSwiftUIView) {
+        } else if Self.interpolatesView(literal, typeHints: typeHints) {
             unfixable = "the text interpolates a SwiftUI Text or Image, which a localized String cannot hold; rewrite manually"
         }
         sites.append(
@@ -263,10 +263,24 @@ private final class ScanVisitor: SyntaxVisitor {
             ))
     }
 
-    /// `\(Text("now").bold())` or `\(Image(systemName: "star"))`: only `LocalizedStringKey` takes these.
-    private static func isSwiftUIView(_ segment: LiteralSegment) -> Bool {
-        guard case .expression(let expression) = segment else { return false }
-        return ["Text(", "Image(", "SwiftUI.Text(", "SwiftUI.Image("].contains(where: expression.hasPrefix)
+    /// `\(Text("now").bold())`, `\(Image(systemName: "star"))` or a value declared as one:
+    /// only `LocalizedStringKey` takes these.
+    private static func interpolatesView(_ literal: StringLiteralExprSyntax, typeHints: [String?]) -> Bool {
+        let views: Set<String> = ["Text", "Image"]
+        func isView(_ expression: ExprSyntax) -> Bool {
+            if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isView(inner) }
+            if let ternary = expression.as(TernaryExprSyntax.self) { return isView(ternary.thenExpression) || isView(ternary.elseExpression) }
+            if let call = expression.as(FunctionCallExprSyntax.self) { return isView(call.calledExpression) }
+            if let member = expression.as(MemberAccessExprSyntax.self) {
+                return views.contains(member.declName.baseName.text) || member.base.map(isView) ?? false
+            }
+            return expression.as(DeclReferenceExprSyntax.self).map { views.contains($0.baseName.text) } ?? false
+        }
+        if typeHints.contains(where: { $0.map { views.contains($0.replacingOccurrences(of: "SwiftUI.", with: "")) } ?? false }) { return true }
+        return literal.segments.contains { segment in
+            guard case .expressionSegment(let interpolation) = segment, let value = interpolation.expressions.first?.expression else { return false }
+            return isView(value)
+        }
     }
 
     private func reportConcatenation(root: ExprSyntax, context: Classification) {
