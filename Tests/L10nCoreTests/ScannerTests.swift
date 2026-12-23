@@ -88,6 +88,27 @@ struct ScannerTests {
         #expect(sites[0].originalCode == #""Hello " + name + ", welcome""#)
     }
 
+    @Test func onlyLookupsAreReportedInsideInterpolations() {
+        let sites = scan(
+            ##"""
+            struct V: View {
+                var greeting: LocalizedStringResource { "Hi \(name ?? "Guest")" }
+                var title: String { "Hi \(name ?? "Guest"), \(join(title: "More words"))" }
+                var body: some View {
+                    Text("Total \(flag ? "on sale" : "sold out") \(Text("World").bold())")
+                    Text(verbatim: "\("\(String(localized: "a.deep.key"))")")
+                    Text(verbatim: #"\#(NSLocalizedString("a.raw.key", comment: "")) \(String(localized: "not code"))"#)
+                }
+            }
+            """##)
+        #expect(
+            sites.map(\.displayText) == [
+                #"Hi \(name ?? "Guest")"#, #"Hi \(name ?? "Guest"), \(join(title: "More words"))"#,
+                #"Total \(flag ? "on sale" : "sold out") \(Text("World").bold())"#, "World", "a.deep.key", "a.raw.key",
+            ])
+        #expect(sites.suffix(3).map(\.kind) == [.localizedText, .localizedKey, .localizedKey])
+    }
+
     @Test func skipsPreviewsDebugTestsAndAttributes() {
         let source = """
             import SwiftUI

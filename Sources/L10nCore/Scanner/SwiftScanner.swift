@@ -91,6 +91,8 @@ private final class ScanVisitor: SyntaxVisitor {
     let index: ProjectIndex
     var sites: [StringSite] = []
     private var reportedConcatenations: Set<Int> = []
+    /// How many `\(…)` segments enclose the current node.
+    private var interpolationDepth = 0
 
     init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex) {
         self.path = path
@@ -135,7 +137,16 @@ private final class ScanVisitor: SyntaxVisitor {
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
         handle(node)
-        return .skipChildren
+        return .visitChildren
+    }
+
+    override func visit(_ node: ExpressionSegmentSyntax) -> SyntaxVisitorContinueKind {
+        interpolationDepth += 1
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ExpressionSegmentSyntax) {
+        interpolationDepth -= 1
     }
 
     private func handle(_ literal: StringLiteralExprSyntax) {
@@ -168,6 +179,9 @@ private final class ScanVisitor: SyntaxVisitor {
         }
 
         guard let context = classify(expression) else { return }
+        // Inside `\(…)` only lookups count (`"\(String(localized: "a.key")): \(name)"`); other
+        // text there is part of the outer string.
+        guard interpolationDepth == 0 || context.kind == .localizedText else { return }
 
         if let root = concatenationRoot {
             reportConcatenation(root: root, context: context)
@@ -461,6 +475,7 @@ private final class ScanVisitor: SyntaxVisitor {
             } else if parent.is(ClosureExprSyntax.self) || parent.is(FunctionCallExprSyntax.self)
                 || parent.is(InfixOperatorExprSyntax.self) || parent.is(ArrayExprSyntax.self)
                 || parent.is(DictionaryExprSyntax.self) || parent.is(SubscriptCallExprSyntax.self)
+                || parent.is(ExpressionSegmentSyntax.self)
             {
                 return nil
             }

@@ -49,6 +49,71 @@ struct RerunRegressionTests {
         #expect(catalog.entry("color.name.blue")?.localization("de")?.stringUnit?.value == "Blau")
     }
 
+    @Test func lookupsInsideInterpolationsCountAsUses() throws {
+        let lookup = #"let title = "\(NSLocalizedString("home.sub", comment: ""))!""#
+        func project(_ source: String) throws -> (root: URL, project: Project) {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub", translations: ["de": TestSupport.unit("Unter")])]),
+                "App/V.swift": source,
+            ])
+            return (root, try Project.discover(root: root))
+        }
+        func rename(_ project: Project, updateCode: Bool) throws -> KeyChangeResult {
+            try KeysCommand.rename(project: project, from: "home.sub", to: "home.subtitle", updateCode: updateCode)
+        }
+        let (root, app) = try project(lookup)
+        #expect(try rename(app, updateCode: false).rejected["home.sub"]?.contains("--update-code") == true)
+        #expect(try rename(app, updateCode: true).filesChanged == ["App/V.swift"])
+        #expect(try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8) == lookup.replacingOccurrences(of: "home.sub", with: "home.subtitle"))
+        #expect(try lint(root, rules: ["L10N004", "L10N106"]).isEmpty)
+
+        // Plain and built strings, and code the scanner skips, still refuse the rename.
+        for source in [#"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, "#if DEBUG\n" + lookup + "\n#endif"] {
+            let (root, app) = try project(source)
+            let result = try rename(app, updateCode: true)
+            #expect(result.rejected["home.sub"]?.contains("plain or built string") == true, "\(source)")
+            #expect(try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8) == source)
+        }
+    }
+
+    @Test func fixKeepsTextKeysUsedInsideInterpolationsLive() throws {
+        let nested = #"let line = "\(String(localized: "Cancel")) (\(name))""#
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["Cancel": TestSupport.entry(["de": TestSupport.unit("Abbrechen")], manual: false)]),
+            "App/A.swift": "import SwiftUI\nlet button = Text(\"Cancel\")\n",
+            "App/B.swift": nested + "\n",
+        ])
+        let project = try Project.discover(root: root)
+        // Only one of the two uses is fixed, so the English-text key stays live.
+        _ = try Fixer(project: project).apply(try Fixer(project: project).plan(files: ["App/A.swift"]))
+        let url = root.appendingPathComponent("App/Localizable.xcstrings")
+        #expect(try StringCatalog.load(url).entry("Cancel")?.isStale == false)
+        #expect(try KeysCommand.remove(project: project, keys: ["Cancel"]).removed.isEmpty)
+
+        // The lookup is a finding of its own; fixing it rewrites only the inner call.
+        #expect(try lint(root, rules: ["L10N002"]).map(\.file) == ["App/B.swift"])
+        _ = try Fixer(project: project).apply(try Fixer(project: project).plan())
+        let fixed = try String(contentsOf: root.appendingPathComponent("App/B.swift"), encoding: .utf8)
+        #expect(fixed.hasPrefix(#"let line = "\(String(localized: "common.cancel", defaultValue: "Cancel""#), "\(fixed)")
+        #expect(fixed.hasSuffix("(\\(name))\"\n"), "\(fixed)")
+        #expect(try StringCatalog.load(url).entry("Cancel")?.isStale == true)
+    }
+
+    @Test func aFixInsideAnInterpolationGoesBeforeTheOuterFix() throws {
+        let source = #"let a = String(localized: "Tap \(String(localized: "Cancel")) to stop")"#
+        let root = try TestSupport.literalApp(file: "App/A.swift", source: source)
+        let project = try Project.discover(root: root)
+        func fix() throws -> ApplyResult { try Fixer(project: project).apply(try Fixer(project: project).plan(), includeReview: true) }
+        let first = try fix()
+        #expect(first.keysAdded == ["common.cancel"])
+        #expect(Array(first.skipped.values) == ["overlaps another fix"])
+        let second = try fix()
+        #expect(second.keysAdded.count == 1 && second.skipped.isEmpty)
+        #expect(try fix().applied.isEmpty)
+        #expect(try lint(root, rules: ["L10N002", "L10N004"]).isEmpty)
+    }
+
     @Test func bulkRemovalPreservesRequestOrderAndRejectsRepeats() throws {
         let keys = (0..<40).map { "item.\($0)" }
         let root = try TestSupport.makeProject([

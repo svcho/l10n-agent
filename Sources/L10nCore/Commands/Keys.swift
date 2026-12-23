@@ -323,7 +323,8 @@ public enum KeysCommand {
                     let range = SwiftScanner.contentRange(of: node)
                     if range.map({ !lookups.contains($0) }) ?? true { lines.append(line) }
                 }
-                return .skipChildren
+                // Literals inside `\(…)` are uses too.
+                return .visitChildren
             }
         }
         var result: [String] = []
