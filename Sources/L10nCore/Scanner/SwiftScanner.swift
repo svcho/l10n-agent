@@ -487,6 +487,8 @@ private final class ScanVisitor: SyntaxVisitor {
             if case .text(let text) = segment { return count + text.filter(\.isLetter).count }
             return count
         }
+        // `NSLocalizedString("\(code)", …)` looks up the finished string, not `%lld`.
+        if context.api == "NSLocalizedString", isStrict || letters == 0, segments.contains(where: { if case .expression = $0 { return true } else { return false } }) { return }
         let typeHints = self.typeHints(for: literal)
         let isAmbiguous = context.isAmbiguous || hasOtherValue && context.takesPlainString
         if letters == 0 {

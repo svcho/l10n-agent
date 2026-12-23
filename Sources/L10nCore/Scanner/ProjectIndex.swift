@@ -430,8 +430,11 @@ private final class IndexVisitor: SyntaxVisitor {
     private static func hasDefaultValue(_ call: FunctionCallExprSyntax) -> Bool {
         var callee = call.calledExpression
         if let member = callee.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init" {
-            // `.init("404", defaultValue: …)` for a `LocalizedStringResource`.
-            guard let base = member.base else { return call.arguments.contains { $0.label?.text == "defaultValue" } }
+            // `.init("404", defaultValue: …)`, unless declared as something else than a `LocalizedStringResource`.
+            guard let base = member.base else {
+                let declared = call.parent?.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self)?.typeAnnotation.map { typeName($0.type) }
+                return ["LocalizedStringResource", nil].contains(declared) && call.arguments.contains { $0.label?.text == "defaultValue" }
+            }
             callee = base
         }
         let token = callee.as(DeclReferenceExprSyntax.self)?.baseName ?? callee.as(MemberAccessExprSyntax.self)?.declName.baseName

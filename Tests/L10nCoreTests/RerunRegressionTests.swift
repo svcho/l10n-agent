@@ -354,8 +354,34 @@ struct RerunRegressionTests {
         }
     }
 
+    @Test func renameRefusesSymbolsAnotherCatalogGeneratesToo() throws {
+        for (other, isRenamed) in [("homeSub", false), ("home.other", true)] {
+            let root = try TestSupport.makeProject([
+                "App.xcodeproj/project.pbxproj": "STRING_CATALOG_GENERATE_SYMBOLS = YES;\n",
+                "FeatureA/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "FeatureB/Localizable.xcstrings": TestSupport.catalogJSON([other: TestSupport.manual("Sub")]),
+                "Sources/V.swift": "let a = String(localized: .homeSub)\n",
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "FeatureA/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(other)")
+            #expect(try String(contentsOf: root.appendingPathComponent("Sources/V.swift"), encoding: .utf8).contains(".homeNew") == isRenamed, "\(other)")
+        }
+    }
+
+    @Test func packagesNextToAnXcodeProjectAreKnownByTheirManifest() throws {
+        for (manifest, path, isPackage) in [
+            (#".target(name: "Kit", path: "Custom")"#, "Custom/V.swift", true), (#".target(name: "Kit", path: "./Custom/")"#, "App/V.swift", false),
+            (#".target(name: "Kit")"#, "Sources/Kit/V.swift", true), (#".target(name: "Kit")"#, "Sources/App/V.swift", false),
+            (#".target(name: "Kit", path: folder)"#, "App/V.swift", true), ("", "App/V.swift", false),
+        ] {
+            let root = try TestSupport.makeProject(["Package.swift": "let package = Package(name: \"Kit\", targets: [\(manifest)])\n", path: ""])
+            #expect(PackageTarget.mayDeclareTarget(manifest: root.appendingPathComponent("Package.swift"), containing: path) == isPackage, "\(manifest) \(path)")
+        }
+    }
+
     @Test func renameRefusesFilesThatSeveralCatalogsMayServe() throws {
-        for (other, isRenamed) in [("home.sub", false), ("home.other", true)] {
+        for (other, isRenamed) in [("home.sub", false), ("home.new", false), ("home.other", true)] {
             let root = try TestSupport.makeProject([
                 "FeatureA/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
                 "FeatureB/Localizable.xcstrings": TestSupport.catalogJSON([other: TestSupport.manual("Sub")]),
@@ -373,7 +399,9 @@ struct RerunRegressionTests {
             "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
             "App/A.swift": #"let a = "\(String(localized: "404", defaultValue: "Page not found"))""#,
             "App/B.swift": #"let b = ["\(String(localized: "404"))", String(localized: "404"), String(localized: "7")]"#,
-            "App/C.swift": #"let c = [String(localized: ("500"), defaultValue: "Server error"), String(localized: "500"), track("7", value: 1)]"#,
+            "App/C.swift":
+                #"let c = [String(localized: ("500"), defaultValue: "Server error"), String(localized: "500"), track("7", value: 1)]; let d: Option = .init("7", defaultValue: "x"); let e: LocalizedStringResource = .init("8", defaultValue: "x"); let f = Text("8")"#,
+            "App/D.swift": #"let g = ["\(NSLocalizedString("\(code)", comment: ""))", NSLocalizedString("\(code)", comment: "")]"#,
         ])
         #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])
     }

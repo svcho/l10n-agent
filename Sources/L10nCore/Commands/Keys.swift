@@ -156,13 +156,12 @@ public enum KeysCommand {
                         manual.append("\(relative):\(site.line)")
                     }
                 }
-                if usesSymbols {
-                    for range in symbolReferences(to: old, table: target.tableName, in: source.text) {
-                        found += 1
-                        edits.append((range, newSymbol))
-                    }
-                }
-                if found > foundBefore, let other = owners.first(where: { $0.standardizedFileURL != target.url.standardizedFileURL && catalogs.mayContain(old, $0) }) {
+                let symbols = usesSymbols ? symbolReferences(to: old, table: target.tableName, in: source.text) : []
+                found += symbols.count
+                edits += symbols.map { ($0, newSymbol) }
+                if found > foundBefore,
+                    let other = owners.first(where: { $0.standardizedFileURL != target.url.standardizedFileURL && catalogs.mayServe([old, new], symbols: !symbols.isEmpty, $0) })
+                {
                     shared.append("\(relative) (\(project.relativePath(other)))")
                 }
                 guard updateCode, !edits.isEmpty else { continue }
@@ -180,7 +179,7 @@ public enum KeysCommand {
                 return reject("\(found) reference(s) in code use \"\(old)\"; pass --update-code to rewrite them too")
             }
             if !shared.isEmpty {
-                return reject("\(shared.joined(separator: ", ")) may read \"\(old)\" from another catalog too; add a catalogRoutes entry to \(L10nConfig.fileName)")
+                return reject("\(shared.joined(separator: ", ")) may read \"\(old)\" or \"\(new)\" from another catalog too; add a catalogRoutes entry to \(L10nConfig.fileName)")
             }
             if !manual.isEmpty {
                 return reject("raw, multiline or interpolated literals use \"\(old)\" (\(manual.joined(separator: ", "))); change them by hand first")
@@ -260,9 +259,12 @@ public enum KeysCommand {
             return catalog
         }
 
-        /// Whether a catalog has `key` or cannot be read.
-        mutating func mayContain(_ key: String, _ url: URL) -> Bool {
-            load(project.relativePath(url), url)?.contains(key) != false
+        /// Whether a catalog has one of `keys`, or one with the same generated symbol, or cannot be read.
+        mutating func mayServe(_ keys: [String], symbols: Bool, _ url: URL) -> Bool {
+            guard let catalog = load(project.relativePath(url), url) else { return true }
+            if keys.contains(where: catalog.contains) { return true }
+            let names = Set(symbols ? keys.compactMap(SymbolNaming.bareName(for:)) : [])
+            return !names.isEmpty && catalog.keys.contains { SymbolNaming.bareName(for: $0).map(names.contains) == true }
         }
 
         mutating func update(_ path: String, _ catalog: StringCatalog) {

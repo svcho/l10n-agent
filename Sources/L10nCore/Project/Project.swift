@@ -389,14 +389,15 @@ public struct Project: Sendable {
     }
 
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets
-    /// (`path: "Kit"`): it is below a `Package.swift`, and no closer Xcode project folder.
+    /// (`path: "Kit"`): it is below a `Package.swift`, and no closer Xcode project folder. Next to
+    /// an Xcode project, only the folders of the manifest's targets count.
     func isUnderPackage(_ file: URL) -> Bool {
         guard let manifest = PackageTarget.manifest(containing: file, root: root) else { return false }
         let package = manifest.deletingLastPathComponent().path + "/"
-        return !xcode.projectFiles.contains {
-            let folder = $0.deletingLastPathComponent().standardizedFileURL.path + "/"
-            return folder.hasPrefix(package) && file.standardizedFileURL.path.hasPrefix(folder)
-        }
+        let path = file.standardizedFileURL.path
+        let folders = xcode.projectFiles.map { $0.deletingLastPathComponent().standardizedFileURL.path + "/" }.filter { $0.hasPrefix(package) && path.hasPrefix($0) }
+        if folders.contains(where: { $0 != package }) { return false }
+        return folders.isEmpty || PackageTarget.mayDeclareTarget(manifest: manifest, containing: String(path.dropFirst(package.count)))
     }
 
     static let genericFolderNames: Set<String> = [
