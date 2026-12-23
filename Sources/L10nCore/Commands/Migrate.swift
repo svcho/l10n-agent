@@ -688,18 +688,23 @@ enum StringsDictFile {
         var type: String
     }
 
+    /// Whether Xcode sees a specifier in a catalog text: at most one flag of `-+0` (not `% d` or
+    /// `%#x`), no `*`, no bare `.`, and a length that fits the conversion. Checked against
+    /// `xcstringstool` 27.3 for every combination of flags, width, precision and length.
+    private static func isRecognizedByXcode(_ specifier: String) -> Bool {
+        specifier.wholeMatch(of: /%(?:[0-9]+\$)?[-+0]?[0-9]*(?:\.[0-9]+)?(?:(?:hh|h|ll|l|q|z|t|j)?[diuxXoDUO]|[lL]?[fFeEgGaA]|[cCsSp@])/) != nil
+    }
+
     /// What Xcode infers from the numbers in a language's catalog texts; `nil` when they have
     /// none or mix specifiers. Of several arguments it takes the source language's, else the
-    /// first. It overlooks `% d`, `%#x` and `%*d`, also when it numbers the tokens after them.
+    /// first. Tokens it does not recognize are not counted when it numbers the ones after them.
     private static func inferredCount(_ texts: [String], source: Count?) -> Count? {
         var indices: Set<Int> = []
         var specifiers: Set<String> = []
         for text in texts {
             var next = 1
             for token in FormatSpecifier.tokens(in: text) {
-                guard case .argument(let position, let type) = token.kind, token.widthArguments.isEmpty,
-                    !token.text.contains(where: { $0 == " " || $0 == "#" })
-                else { continue }
+                guard case .argument(let position, let type) = token.kind, isRecognizedByXcode(token.text) else { continue }
                 let index = token.isPositional ? position : next
                 if !token.isPositional { next += 1 }
                 guard [.integer, .unsigned, .double].contains(type) else { continue }
@@ -788,7 +793,7 @@ enum StringsDictFile {
                 next += sequentialWidths(token)
                 explicit = token.isPositional ? index : nil
             }
-            guard ([explicit].compactMap { $0 } + token.widthArguments).allSatisfy(positions.contains), FormatParity.invalidPosition(in: token.text) == nil else {
+            guard ([explicit ?? next] + token.widthArguments).allSatisfy(positions.contains), FormatParity.invalidPosition(in: token.text) == nil else {
                 throw StringsFile.ParseError(description: "\(key): \(token.text) has an invalid argument position")
             }
             defer { if explicit == nil { next += 1 } }

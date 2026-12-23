@@ -55,7 +55,7 @@ import Testing
         // Xcode overlooks `% d`, but the other form names the number.
         let flagged = try Self.node("%#@n@", ["n": Self.plural("%d files", one: "% d file")])
         #expect(flagged.substitutions.isEmpty && flagged.variations["plural"]?["one"]?.stringUnit?.value == "% d file")
-        for texts in [Self.plural("Many files", one: "One file"), Self.plural("%ld files", one: "%d file")] {
+        for texts in [Self.plural("%.f minutes", one: "A minute", type: "f"), Self.plural("Many files", one: "One file"), Self.plural("%ld files", one: "%d file")] {
             let node = try Self.node("%#@n@", ["n": texts])
             #expect(node.stringUnit?.value == "%#@n@" && node.substitutions["n"]?.argNum == 1)
         }
@@ -71,6 +71,7 @@ import Testing
             ("%#@a@ %*d", ["a": count], "%*d next to a plural variable is not supported"),
             ("%#@a@ %#@b-c@", ["a": count, "b-c": count], "name is not supported"),
             ("%0$#@a@", ["a": count], "invalid argument position"),
+            ("%99$#@a@", ["a": Self.plural("%d of %#@b@"), "b": count], "invalid argument position"),
             ("%9223372036854775807$#@a@", ["a": count], "invalid argument position"),
             ("%#@a@", ["a": Self.plural("%d of %0$d")], "invalid argument position"),
             ("%#@a@", ["a": Self.plural("%d of %99999999999999999999$d")], "invalid argument position"),
@@ -139,6 +140,8 @@ import Testing
             "declared": (rule(numbered), rule(Self.plural("%d Dateien", one: "Eine Datei", type: "lld"))),
             "declared.words": (rule(numbered), rule(Self.plural("Viele Dateien", one: "Eine Datei", type: "lld"))),
             "position": (rule(Self.plural("%d of %d")), rule(Self.plural("%2$d Dateien", one: "%2$d Datei"))),
+            "spelling": (rule(Self.plural("%1$d of %2$d")), rule(Self.plural("%1$.d von %2$d", one: "Eins von %2$d"))),
+            "flags.two": (rule(Self.plural("%1$d of %2$d")), rule(Self.plural("%1$-+5d von %2$d", one: "Eins von %2$d"))),
             "source.position": (rule(numbered, format: "%2$#@a@"), rule(Self.plural("%d Dateien, %d"))),
             "text": (rule(numbered, format: "Found %#@a@"), rule(Self.plural("%d Dateien gefunden"))),
         ]
@@ -188,6 +191,8 @@ import Testing
             "conversions": ["format": "%#@a@", "a": Self.plural("%ld files", one: "%d file")],
             "flag": ["format": "%#@a@", "a": Self.plural("% d files", one: "% d file")],
             "flag.once": ["format": "%#@a@", "a": Self.plural("%d files", one: "% d file")],
+            "bare.precision": ["format": "%#@a@", "a": Self.plural("%.d files", one: "One file")],
+            "flags.two": ["format": "%#@a@", "a": Self.plural("%0+5d files", one: "One file")],
             "padded": ["format": "%#@a@", "a": Self.plural("%05d files", one: "%05d file")],
             "grouped": ["format": "%#@a@", "a": Self.plural("%'d files", one: "%'d file")],
             "quotes": ["format": "%d%% 'off' for %#@a@ (5% ) 5%!", "a": Self.plural("%d%%'d files")],
