@@ -74,6 +74,7 @@ struct RerunRegressionTests {
         for source in [
             #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
             #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#, #"let a = load("home." + name)"#, #"let a = load("ho" + "me." + "sub")"#,
+            #"let a = "\(Text(name ?? "home.sub"))""#, #"let a = load(("ho" as String) + "me.sub")"#,
             #"let a = load(("ho") + ("me" + ".s") + name)"#, #"let a = load(("ho" + "me") + ".sub")"#,
             "let a = load(\"\"\"\n    ho\\\n    me.sub\n    \"\"\")",
         ] {
@@ -91,7 +92,8 @@ struct RerunRegressionTests {
         "let a = String(localized: \"Cancel\" as String /* c */ . LocalizationValue)\n", "let a = \"Cancel\" as LocalizedStringResource\n",
         "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
         "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = \"\\(load(\"Ca\" + (\"ncel\")))\"\n",
-        "let a = Text(1, comment: \"Cancel\")\n", "let a = load(\"Can\\(suffix)\")\n",
+        "let a = Text(1, comment: \"Cancel\")\n", "let a = \"\\(load((\"Ca\" as String) + (\"nc\" as String) + \"el\"))\"\n",
+        "let a = load(\"Can\\(suffix)\")\n",
         "let a = load(\"Can\\(suffix + )\")\n",
     ])
     func fixKeepsTextKeysUsedInCodeItCannotRewriteLive(skipped: String) throws {

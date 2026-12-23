@@ -122,6 +122,16 @@ struct ScannerTests {
         for value in ["item.name", "Assets.Image.count", "Assets.Text(name)", "first + last", "value as! String", "name!"] {
             #expect(scan("let a = Text(\"\\(\(value)) Favorites\")").map(\.fixable) == [true], "\(value)")
         }
+        // Labels a localized String has no interpolation for.
+        for text in [#"Text("Today \(date, style: .relative)")"#, #""\(Text("Ends \(timerInterval: range)"))""#, #"Button("Total \(sum, formatter: money)") {}"#] {
+            #expect(scan("let a = \(text)").map(\.fixable) == [false], "\(text)")
+        }
+        for text in [#"Text("Total \(sum, format: .number)")"#, #"Text("Total \(sum, specifier: "%.2f")")"#] {
+            #expect(scan("let a = \(text)").map(\.fixable) == [true], "\(text)")
+        }
+        // The other value decides the type, so these may be plain Strings; two literals are lookups.
+        #expect(scan(#"let a = "\(Text(name ?? "home.sub")) \(Text(flag ? name : ("Some guest")))""#).isEmpty)
+        #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])
     }
 
     @Test func skipsPreviewsDebugTestsAndAttributes() {

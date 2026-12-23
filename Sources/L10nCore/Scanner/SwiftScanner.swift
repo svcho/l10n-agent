@@ -100,7 +100,9 @@ public struct SwiftScanner {
                 continue
             }
             guard let operands = node.parent?.as(ExprListSyntax.self), let index = operands.index(of: node) else { break }
-            let rest = operands[operands.index(after: index)...]
+            var rest = operands[operands.index(after: index)...]
+            // `"Ca" as String` is still the literal.
+            while rest.first?.is(UnresolvedAsExprSyntax.self) == true { rest = rest.dropFirst(2) }
             if rest.isEmpty, let sequence = operands.parent?.as(SequenceExprSyntax.self) {
                 node = ExprSyntax(sequence)
                 continue
@@ -113,7 +115,7 @@ public struct SwiftScanner {
         return isBuilt && !prefix.isEmpty ? prefix : nil
     }
 
-    /// Appends the static text `expression` starts with (literals, parentheses, `+`) and
+    /// Appends the static text `expression` starts with (literals, parentheses, casts, `+`) and
     /// returns whether that is all of it.
     private static func appendLeadingText(of expression: ExprSyntax, to text: inout String) -> Bool {
         if let literal = expression.as(StringLiteralExprSyntax.self) {
@@ -132,7 +134,8 @@ public struct SwiftScanner {
         }
         if let sequence = expression.as(SequenceExprSyntax.self) {
             return sequence.elements.allSatisfy { element in
-                element.as(BinaryOperatorExprSyntax.self).map { $0.operator.text == "+" } ?? appendLeadingText(of: element, to: &text)
+                if element.is(UnresolvedAsExprSyntax.self) || element.is(TypeExprSyntax.self) { return true }
+                return element.as(BinaryOperatorExprSyntax.self).map { $0.operator.text == "+" } ?? appendLeadingText(of: element, to: &text)
             }
         }
         return false
@@ -303,17 +306,22 @@ private final class ScanVisitor: SyntaxVisitor {
         // Walk outward through wrappers that keep the literal's role.
         var expression = ExprSyntax(literal)
         var concatenationRoot: ExprSyntax?
+        // `name ?? "Guest"` and `flag ? name : "Guest"` have the type of `name`, often `String`.
+        var hasOtherValue = false
         while let parent = expression.parent {
             if let tuple = SwiftScanner.enclosingParentheses(of: expression) {
                 expression = ExprSyntax(tuple)
                 continue
             }
             if let ternary = parent.as(TernaryExprSyntax.self), ternary.condition.id != expression.id {
+                let other = ternary.thenExpression.id == expression.id ? ternary.elseExpression : ternary.thenExpression
+                if !Self.isLiteralChoice(other) { hasOtherValue = true }
                 expression = ExprSyntax(ternary)
                 continue
             }
             if let infix = parent.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self) {
                 if op.operator.text == "??", infix.rightOperand.id == expression.id {
+                    hasOtherValue = true
                     expression = ExprSyntax(infix)
                     continue
                 }
@@ -328,8 +336,8 @@ private final class ScanVisitor: SyntaxVisitor {
 
         guard let context = classify(expression) else { return }
         // Inside `\(…)` only lookups count (`"\(String(localized: "a.key")): \(name)"`); other
-        // text there is part of the outer string.
-        guard interpolationDepth == 0 || (context.kind == .localizedText && concatenationRoot == nil) else { return }
+        // text there is part of the outer string, and so is a fallback that may be a plain String.
+        guard interpolationDepth == 0 || (context.kind == .localizedText && concatenationRoot == nil && !hasOtherValue) else { return }
 
         if let root = concatenationRoot {
             reportConcatenation(root: root, context: context)
@@ -389,6 +397,8 @@ private final class ScanVisitor: SyntaxVisitor {
             unfixable = "the text contains printf-style specifiers; rewrite with interpolation manually"
         } else if interpolatesView(literal) {
             unfixable = "the text interpolates a SwiftUI Text or Image, which a localized String cannot hold; rewrite manually"
+        } else if ![.stringLocalizedCall, .resourceCall, .resourceValue].contains(context.replacement), let label = unsupportedInterpolationLabel(literal) {
+            unfixable = "a localized String cannot interpolate with \(label):; rewrite manually"
         }
         sites.append(
             makeSite(
@@ -408,6 +418,22 @@ private final class ScanVisitor: SyntaxVisitor {
                 typeHints: typeHints,
                 literalContentRange: SwiftScanner.contentRange(of: literal)
             ))
+    }
+
+    /// Whether `expression` is a string literal, or parentheses and ternaries of only those.
+    private static func isLiteralChoice(_ expression: ExprSyntax) -> Bool {
+        if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isLiteralChoice(inner) }
+        if let ternary = expression.as(TernaryExprSyntax.self) { return isLiteralChoice(ternary.thenExpression) && isLiteralChoice(ternary.elseExpression) }
+        return expression.is(StringLiteralExprSyntax.self)
+    }
+
+    /// The label of an interpolation `String.LocalizationValue` lacks (`\(date, style: .relative)`,
+    /// `\(timerInterval: range)`), which only `LocalizedStringKey` or a custom type takes.
+    private func unsupportedInterpolationLabel(_ literal: StringLiteralExprSyntax) -> String? {
+        for case .expressionSegment(let interpolation) in literal.segments {
+            if let label = interpolation.expressions.compactMap({ $0.label?.text }).first(where: { !["format", "specifier", "placeholder"].contains($0) }) { return label }
+        }
+        return nil
     }
 
     /// `\(Text("now").bold())`, `\(Image(systemName: "star"))` or a value declared as one:
