@@ -20,8 +20,9 @@ public struct SwiftScanner {
         case package
         /// Such code routed to the app's catalog.
         case packageWithAppCatalog
-        /// Code of a Swift package in a folder of its own choice, whose catalogs are not known.
-        case unresolvedPackage
+        /// Code whose catalogs are not known: a package target in a folder of its own choice, or a
+        /// framework that does not bundle the catalogs next to it.
+        case unresolved
     }
 
     public init(userFacing: UserFacingAPIs = UserFacingAPIs(), index: ProjectIndex = ProjectIndex()) {
@@ -791,7 +792,7 @@ private final class ScanVisitor: SyntaxVisitor {
         var unfixable: String?
         /// The API also shows a plain `String` as is (`Text(name)`).
         var takesPlainString = false
-        /// The call may be one of the project's (`isAmbiguous(_:)`).
+        /// The call may be one of the project's (`isAmbiguous(_:)`) or read another catalog.
         var isAmbiguous = false
         /// Found by a label or name on an unknown API only.
         var heuristic = false
@@ -858,12 +859,14 @@ private final class ScanVisitor: SyntaxVisitor {
             let typeName = type.trimmedDescription
             if typeName == "LocalizedStringResource" {
                 return Classification(
-                    kind: .localizedText, replacement: .resourceValue, api: name, role: roleForName(name), isAmbiguous: index.declarations.contains(typeName))
+                    kind: .localizedText, replacement: .resourceValue, api: name, role: roleForName(name),
+                    isAmbiguous: index.declarations.contains(typeName) || module != .app)
             }
             if typeName == "LocalizedStringKey" {
                 var classification = Classification(kind: .localizedText, replacement: .swiftUIKey, api: name, role: roleForName(name))
                 classification.unfixable = "a LocalizedStringKey value cannot hold a generated symbol or String; change the type to LocalizedStringResource first"
-                classification.isAmbiguous = index.declarations.contains(typeName)
+                // It may go to a call with a table or bundle.
+                classification.isAmbiguous = true
                 return classification
             }
             guard ["String", "String?", "String!"].contains(typeName) else { return nil }
@@ -918,8 +921,8 @@ private final class ScanVisitor: SyntaxVisitor {
 
     private func classifyArgument(_ argument: LabeledExprSyntax, in call: FunctionCallExprSyntax) -> Classification? {
         // Inside `\(…)` and in code scanned only for uses, just what surely is a lookup counts.
-        let isAmbiguous = isAmbiguous(call)
-        guard !(isStrict && (isAmbiguous || mayReadOtherCatalog(call))), var classification = classifyArgumentKind(argument, in: call) else { return nil }
+        let isAmbiguous = isAmbiguous(call) || mayReadOtherCatalog(call)
+        guard !(isStrict && isAmbiguous), var classification = classifyArgumentKind(argument, in: call) else { return nil }
         classification.isAmbiguous = isAmbiguous
         if classification.api == "LocalizedStringKey", let comment = textShowing(call)?.arguments.dropFirst().first?.expression.asStaticText {
             classification.codeComment = comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : comment
@@ -1062,7 +1065,7 @@ private final class ScanVisitor: SyntaxVisitor {
         case .app: return bundle.map { !APITables.moduleBundles.contains($0) && !APITables.mainBundles.contains($0) } ?? false
         case .package: return bundle.map { !APITables.moduleBundles.contains($0) } ?? true
         case .packageWithAppCatalog: return bundle.map { !APITables.mainBundles.contains($0) } ?? false
-        case .unresolvedPackage: return true
+        case .unresolved: return true
         }
     }
 

@@ -369,11 +369,13 @@ struct RerunRegressionTests {
               G2 = { isa = PBXGroup; path = UI; sourceTree = "<group>"; children = (F1, F2); };
               F1 = { isa = PBXFileReference; path = Kit.swift; sourceTree = "<group>"; }; F2 = { isa = PBXFileReference; path = App.swift; sourceTree = "<group>"; };
               B1 = { isa = PBXBuildFile; fileRef = F1; }; B2 = { isa = PBXBuildFile; fileRef = F2; };
-              P1 = { isa = PBXSourcesBuildPhase; files = (B1); }; P2 = { isa = PBXSourcesBuildPhase; files = (B2); };
+              F3 = { isa = PBXFileReference; path = UIResources/Localizable.xcstrings; sourceTree = "<group>"; }; B3 = { isa = PBXBuildFile; fileRef = F3; };
+              P1 = { isa = PBXSourcesBuildPhase; files = (B1, B3); }; P2 = { isa = PBXSourcesBuildPhase; files = (B2); };
             }; }
             """
         for (file, bundle, isRenamed) in [
             ("Core/V.swift", ".main", false), ("Core/V.swift", "nil", false), ("Core/V.swift", "#bundle", true), ("UI/Kit.swift", ".main", false), ("UI/App.swift", ".main", true),
+            ("UI/Kit.swift", "#bundle", false),
         ] {
             let folder = String(file.prefix { $0 != "/" })
             let root = try TestSupport.makeProject([
@@ -383,6 +385,13 @@ struct RerunRegressionTests {
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(file) \(bundle)")
         }
+        // An app file next to a catalog only the framework bundles.
+        let mixed = try TestSupport.makeProject([
+            "App.xcodeproj/project.pbxproj": framework.replacingOccurrences(of: "path = App.swift", with: "path = ../UIResources/App.swift"),
+            "UIResources/App.swift": #"let a = "\(String(localized: "home.sub"))""#,
+            "UIResources/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+        ])
+        #expect(!(try KeysCommand.rename(project: try Project.discover(root: mixed), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty))
         // A package target that is also the folder of an Xcode project.
         let root = try TestSupport.makeProject([
             "Package.swift": #"let targets = [Target.target(name: "Client")]"#, "Sources/Client/Client.xcodeproj/project.pbxproj": "",
@@ -446,6 +455,18 @@ struct RerunRegressionTests {
                 project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "FeatureA/Localizable.xcstrings", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed)
             #expect(isRenamed || result.rejected["home.sub"]?.contains("Sources/V.swift (FeatureB/Localizable.xcstrings)") == true)
+        }
+    }
+
+    @Test func shortKeysOfOtherBundlesAreNoLookups() throws {
+        for key in ["404", "x.1"] {
+            for (code, isRenamed) in [("bundle: featureBundle", false), ("table: name", false), ("bundle: .main", true)] {
+                let root = try TestSupport.makeProject([
+                    "App/Localizable.xcstrings": TestSupport.catalogJSON([key: TestSupport.manual("Text")]), "App/V.swift": "let a = String(localized: \"\(key)\", \(code))\n",
+                ])
+                let result = try KeysCommand.rename(project: try Project.discover(root: root), from: key, to: "home.new", updateCode: true)
+                #expect(result.rejected.isEmpty == isRenamed, "\(key) \(code)")
+            }
         }
     }
 

@@ -5,27 +5,30 @@ final class ModuleResolver {
     private var targetFolders: [String: [String?]] = [:]  // manifest folder → folders of its targets
 
     func module(of file: URL, project: Project) -> SwiftScanner.Module {
-        guard hasOwnBundle(file, project: project) else { return .app }
+        let isPackage = isUnderPackage(file, project: project)
+        let owners = isPackage ? [] : project.xcode.targets.filter { $0.contains(file) }
+        let isFramework = owners.contains(where: \.isFramework)
         if let route = project.routedCatalogDirectory(for: file) {
+            guard isPackage || isFramework else { return .app }
             let catalogs = project.catalogURLs.filter { $0.deletingLastPathComponent().standardizedFileURL.path == route.path }
-            return catalogs.contains { hasOwnBundle($0, project: project) } ? .package : .packageWithAppCatalog
+            return catalogs.contains { catalog in
+                isUnderPackage(catalog, project: project) || project.xcode.targets.contains { $0.isFramework && $0.contains(catalog) }
+            } ? .package : .packageWithAppCatalog
         }
         // A package sees only the catalogs of its target, which a target with a folder of its own choice hides.
-        return isUnderPackage(file, project: project) && PackageTarget.directory(for: file, root: project.root) == nil ? .unresolvedPackage : .package
-    }
+        if isPackage { return PackageTarget.directory(for: file, root: project.root) == nil ? .unresolved : .package }
+        guard !project.xcode.targets.isEmpty else { return .app }
 
-    private func hasOwnBundle(_ file: URL, project: Project) -> Bool {
-        isUnderPackage(file, project: project) || isInFramework(file, project: project)
-    }
-
-    private func isInFramework(_ file: URL, project: Project) -> Bool {
-        guard !project.xcode.frameworkPaths.isEmpty else { return false }
-        var path = file.standardizedFileURL
-        while path.path.count > 1 {
-            if project.xcode.frameworkPaths.contains(path.path) { return true }
-            path.deleteLastPathComponent()
+        // The catalogs next to a file may be those of another target.
+        let catalogs = Set(project.catalogURLs.map { $0.deletingPathExtension().lastPathComponent }).flatMap { project.catalogURLs(forTable: $0, file: file) }
+        if isFramework {
+            return owners.allSatisfy(\.isFramework) && catalogs.allSatisfy { catalog in owners.allSatisfy { $0.contains(catalog) } } ? .package : .unresolved
         }
-        return false
+        let isForeign = catalogs.contains { catalog in
+            let users = project.xcode.targets.filter { $0.contains(catalog) }
+            return !users.isEmpty && users.allSatisfy(\.isFramework)
+        }
+        return isForeign ? .unresolved : .app
     }
 
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets

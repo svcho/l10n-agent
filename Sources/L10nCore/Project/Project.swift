@@ -16,8 +16,23 @@ public struct XcodeSettings: Equatable, Sendable {
     /// Folders that only unit or UI test targets compile (synchronized folders in the pbxproj).
     /// Their files are skipped like test files, even without `import XCTest`.
     public var testFolders: [URL] = []
-    /// Files and synchronized folders that framework targets compile or copy.
-    var frameworkPaths: Set<String> = []
+    /// The targets of projects with frameworks.
+    var targets: [Target] = []
+
+    struct Target: Equatable, Sendable {
+        var isFramework: Bool
+        /// Files and synchronized folders the target compiles or copies.
+        var paths: Set<String>
+
+        func contains(_ file: URL) -> Bool {
+            var url = file.standardizedFileURL
+            while url.path.count > 1 {
+                if paths.contains(url.path) { return true }
+                url.deleteLastPathComponent()
+            }
+            return false
+        }
+    }
 
     public enum SymbolGeneration: String, Equatable, Sendable {
         case enabled
@@ -59,7 +74,7 @@ public struct XcodeSettings: Equatable, Sendable {
                 settings.developmentRegion = String(match.1)
             }
             settings.testFolders += testFolders(pbxproj: text, projectDirectory: project.deletingLastPathComponent())
-            settings.frameworkPaths.formUnion(frameworkPaths(pbxproj: text, projectDirectory: project.deletingLastPathComponent()))
+            settings.targets += targets(pbxproj: text, projectDirectory: project.deletingLastPathComponent())
             let (enabled, disabled) = symbolSettings(pbxproj: text)
             settings.symbolGeneration[project.path] = !enabled.isEmpty ? (!disabled.isEmpty ? .mixed : .enabled) : .disabled
             if !disabled.isEmpty { settings.symbolsDisabledIn[project.path] = disabled }
@@ -99,20 +114,21 @@ public struct XcodeSettings: Equatable, Sendable {
         return resolve
     }
 
-    /// Paths of the files (one by one or in synchronized folders) that framework targets compile or
-    /// copy. Such code has a bundle of its own.
-    static func frameworkPaths(pbxproj text: String, projectDirectory: URL) -> Set<String> {
+    /// The app, extension and framework targets of a project that has a framework, whose code has a
+    /// bundle of its own.
+    static func targets(pbxproj text: String, projectDirectory: URL) -> [Target] {
         guard text.contains("product-type.framework"), let objects = objects(pbxproj: text) else { return [] }
         let resolve = pathResolver(objects, projectDirectory: projectDirectory)
-        var paths: Set<String> = []
-        for object in objects.values where (object["productType"] as? String)?.contains("product-type.framework") == true {
+        return objects.values.compactMap { object -> Target? in
+            guard object["isa"] as? String == "PBXNativeTarget", let product = object["productType"] as? String, !product.contains("unit-test"), !product.contains("ui-testing")
+            else { return nil }
             let phases = (object["buildPhases"] as? [String] ?? []).compactMap { objects[$0] }
             let files = phases.flatMap { $0["files"] as? [String] ?? [] }.compactMap { objects[$0]?["fileRef"] as? String }
-            for id in files + (object["fileSystemSynchronizedGroups"] as? [String] ?? []) {
-                if let path = resolve(id)?.path { paths.insert(path) }
-            }
+                // A variant group (`Localizable.strings`) has files, but no path.
+                .flatMap { objects[$0]?["children"] as? [String] ?? [$0] }
+            let paths = (files + (object["fileSystemSynchronizedGroups"] as? [String] ?? [])).compactMap { resolve($0)?.path }
+            return Target(isFramework: product.contains("product-type.framework"), paths: Set(paths))
         }
-        return paths
     }
 
     /// Synchronized folders (`PBXFileSystemSynchronizedRootGroup`) that belong only to unit
