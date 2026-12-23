@@ -134,13 +134,13 @@ struct ScannerTests {
         #expect(scan(#"let a = ["\(SwiftUI.Text("Heading"))", Swift.String.init(localized: "Save all")]"#).count == 2)
         func indexed(_ source: String) -> [StringSite] { SwiftScanner(index: ProjectIndex.build(sources: [source])).scan(source: source, path: "App/View.swift") }
         for (type, count) in [
-            ("struct Text { init(_ title: StaticString) {} }", 1), ("func Text(_ title: String) {}", 1), ("enum PDF { struct Text {} }", 2), ("struct Other {}", 2),
+            ("struct Text { init(_ title: StaticString) {} }", 1), ("func Text(_ title: String) {}", 1), ("enum PDF { struct Text {} }", 1), ("struct Other {}", 2),
         ] {
             let source = type + "\n" + #"let a = "\(Text("Welcome back")) \(SwiftUI.Text("Welcome home"))""#
             #expect(indexed(source).count == count, "\(type)")
         }
-        // A declaration counts where it is visible.
-        #expect(indexed(#"enum PDF { struct Text {}; static let a = "\(Text("Welcome back"))" }"#).isEmpty)
+        // Syntax cannot tell which `Text` a member or a private type hides, so any declaration counts.
+        #expect(indexed(#"struct F { func Text(_ a: String) -> String { a }; func b() -> String { "\(Text("menu.cancel"))" } }"#).isEmpty)
         #expect(indexed(#"func f() { func NSLocalizedString(_ a: String, comment: String) {}; let a = "\(NSLocalizedString("a.key", comment: ""))" }"#).isEmpty)
         for text in [#"Text("Total \(sum, format: .number)")"#, #"Text("Total \(sum, specifier: "%.2f")")"#] {
             #expect(scan("let a = \(text)").map(\.fixable) == [true], "\(text)")
@@ -151,7 +151,9 @@ struct ScannerTests {
         #expect(scan(#"let a = "\(Text(name ?? "home.sub")) \(Text(flag ? name : ("Some guest")))""#).isEmpty)
         #expect(scan(#"let a = "\(NSLocalizedString(key ?? "home.sub", comment: "")) \(String(localized: flag ? key : "home.on"))""#).map(\.key) == ["home.sub", "home.on"])
         #expect(
-            scan(#"func f(key: SwiftUI.LocalizedStringKey?) { let a = "\(Text(key ?? "home.sub")) \(Text(nil ?? "home.nil")) \(Text(other ?? "home.on", tableName: "T"))" }"#).map(
+            scan(
+                #"func f(key: Optional<SwiftUI.LocalizedStringKey>) { let a = "\(Text(key ?? "home.sub")) \(Text((nil) ?? "home.nil")) \(Text(other ?? "home.on", tableName: "T"))" }"#
+            ).map(
                 \.key) == ["home.sub", "home.nil", "home.on"])
         #expect(scan(#"let a = "\(NSLocalizedString("123", comment: "Room"))""#).map(\.codeComment) == ["Room"])
         #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])

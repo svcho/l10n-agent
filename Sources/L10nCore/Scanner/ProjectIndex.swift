@@ -24,8 +24,8 @@ public struct ProjectIndex: Sendable, Equatable {
     var prefixKeys: Set<ByteKey> = []
     /// Every identifier used in an expression (decl references and member names).
     public var identifiers: Set<String> = []
-    /// Names of the types and functions declared in each type (`""`: outside of any).
-    var declarations: [String: Set<String>] = [:]
+    /// Names of the types and functions declared anywhere.
+    var declarations: Set<String> = []
     /// The same literal, prefix and identifier sets per file (standardized path), so key
     /// usage can be checked for the files of one target.
     public var files: [String: References] = [:]
@@ -80,9 +80,8 @@ public struct ProjectIndex: Sendable, Equatable {
 
     private mutating func add(source: String, path: String, references: inout [String: (total: Int, logging: Int)], parameters: inout [String: [String: String]]) {
         let visitor = IndexVisitor()
-        let tree = Parser.parse(source: source)
-        visitor.walk(tree)
-        addDeclarations(of: Syntax(tree))
+        visitor.walk(Parser.parse(source: source))
+        declarations.formUnion(visitor.declarations)
         for (name, labels) in visitor.parameters {
             for (label, type) in labels { Self.mergeParameter(type, name: name, label: label, into: &parameters) }
         }
@@ -95,46 +94,6 @@ public struct ProjectIndex: Sendable, Equatable {
             references[name] = (existing.total + counts.total, existing.logging + counts.logging)
         }
     }
-
-    /// Notes the types and functions a file declares at its top level and in its types.
-    private mutating func addDeclarations(of tree: Syntax) {
-        final class Visitor: SyntaxVisitor {
-            var names: [String: Set<String>] = [:]
-            func add(_ name: TokenSyntax, _ node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
-                names[IndexVisitor.enclosingTypeName(of: Syntax(node)) ?? "", default: []].insert(name.text)
-                return .visitChildren
-            }
-            // Declarations inside bodies are visible only there; the scanner looks for them itself.
-            override func visit(_ node: CodeBlockSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
-            override func visit(_ node: AccessorBlockSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
-            override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
-            override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
-            override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
-            override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
-            override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
-            override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
-            override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind { add(node.name, node) }
-        }
-        let visitor = Visitor(viewMode: .sourceAccurate)
-        visitor.walk(tree)
-        declarations.merge(visitor.names) { $0.union($1) }
-    }
-
-    /// Whether an unqualified `name` used at `node` may mean a declaration of the project.
-    func declares(_ name: String, visibleAt node: Syntax) -> Bool {
-        if declarations[""]?.contains(name) == true { return true }
-        var current: Syntax? = node
-        while let candidate = current {
-            if let type = IndexVisitor.typeName(of: candidate), declarations[type]?.contains(name) == true { return true }
-            if let list = candidate.as(CodeBlockItemListSyntax.self) {
-                for item in list where item.item.asProtocol((any NamedDeclSyntax).self)?.name.text == name { return true }
-            }
-            current = candidate.parent
-        }
-        return false
-    }
-
-    static func enclosingTypeName(of node: Syntax) -> String? { IndexVisitor.enclosingTypeName(of: node) }
 
     /// Implicit member references (`.macSettingsHotkeyTitle`, `.Settings.title`) by enclosing
     /// type (`""` at top level): the generated-symbol uses of a file.
@@ -206,6 +165,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var literals: Set<ByteKey> = []
     var prefixKeys: Set<ByteKey> = []
     var identifiers: Set<String> = []
+    var declarations: Set<String> = []
     var references: [String: (total: Int, logging: Int)] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
@@ -223,6 +183,7 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        declarations.insert(node.name.text)
         record(parameters: node.signature.parameterClause.parameters, as: node.name.text)
         return .visitChildren
     }
@@ -236,6 +197,7 @@ private final class IndexVisitor: SyntaxVisitor {
 
     /// Memberwise initializers: stored `let`/`var` properties typed as localized strings.
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        declarations.insert(node.name.text)
         for member in node.memberBlock.members {
             guard let variable = member.decl.as(VariableDeclSyntax.self),
                 !variable.modifiers.contains(where: { $0.name.text == "static" })
@@ -246,6 +208,26 @@ private final class IndexVisitor: SyntaxVisitor {
                 ProjectIndex.mergeParameter(type, name: node.name.text, label: identifier.identifier.text, into: &parameters)
             }
         }
+        return .visitChildren
+    }
+
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        declarations.insert(node.name.text)
+        return .visitChildren
+    }
+
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        declarations.insert(node.name.text)
+        return .visitChildren
+    }
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        declarations.insert(node.name.text)
+        return .visitChildren
+    }
+
+    override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+        declarations.insert(node.name.text)
         return .visitChildren
     }
 
@@ -302,17 +284,15 @@ private final class IndexVisitor: SyntaxVisitor {
     static func enclosingTypeName(of node: Syntax) -> String? {
         var current = node.parent
         while let candidate = current {
-            if let name = typeName(of: candidate) { return name }
+            if let decl = candidate.as(StructDeclSyntax.self) { return decl.name.text }
+            if let decl = candidate.as(ClassDeclSyntax.self) { return decl.name.text }
+            if let decl = candidate.as(EnumDeclSyntax.self) { return decl.name.text }
+            if let decl = candidate.as(ActorDeclSyntax.self) { return decl.name.text }
+            if let decl = candidate.as(ExtensionDeclSyntax.self) {
+                return decl.extendedType.trimmedDescription.split(separator: ".").last.map(String.init)
+            }
             current = candidate.parent
         }
         return nil
-    }
-
-    static func typeName(of node: Syntax) -> String? {
-        if let decl = node.as(StructDeclSyntax.self) { return decl.name.text }
-        if let decl = node.as(ClassDeclSyntax.self) { return decl.name.text }
-        if let decl = node.as(EnumDeclSyntax.self) { return decl.name.text }
-        if let decl = node.as(ActorDeclSyntax.self) { return decl.name.text }
-        return node.as(ExtensionDeclSyntax.self)?.extendedType.trimmedDescription.split(separator: ".").last.map(String.init)
     }
 }

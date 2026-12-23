@@ -103,7 +103,7 @@ public struct SwiftScanner {
     static func builtText(of literal: StringLiteralExprSyntax) -> BuiltText? {
         var built = BuiltText(text: "", isComplete: false)
         guard appendLeadingText(of: ExprSyntax(literal), to: &built.text) else { return built.text.isEmpty ? nil : built }
-        var isBuilt = false
+        var isBuilt = literal.segments.contains { $0.is(ExpressionSegmentSyntax.self) }
         var node = ExprSyntax(literal)
         while true {
             if let wrapper = enclosingWrapper(of: node) {
@@ -151,7 +151,13 @@ public struct SwiftScanner {
     private static func appendLeadingText(of expression: ExprSyntax, to text: inout String) -> Bool {
         if let literal = expression.as(StringLiteralExprSyntax.self) {
             for segment in literal.segments {
-                guard case .stringSegment(let part) = segment else { return false }
+                guard case .stringSegment(let part) = segment else {
+                    // `"Ca\("ncel")"` is known text too.
+                    guard case .expressionSegment(let interpolation) = segment, interpolation.expressions.count == 1, let value = interpolation.expressions.first,
+                        value.label == nil, appendLeadingText(of: value.expression, to: &text)
+                    else { return false }
+                    continue
+                }
                 if let kind = literal.stringLiteralKind, !part.hasError {
                     part.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &text)
                 } else {
@@ -168,10 +174,14 @@ public struct SwiftScanner {
             return appendLeadingText(of: inner, to: &text)
         }
         if let sequence = expression.as(SequenceExprSyntax.self) {
-            return sequence.elements.allSatisfy { element in
-                if element.is(UnresolvedAsExprSyntax.self) || element.is(TypeExprSyntax.self) { return true }
-                return element.as(BinaryOperatorExprSyntax.self).map { $0.operator.text == "+" } ?? appendLeadingText(of: element, to: &text)
+            // `"a" == b` or `flag ? "a" : "b"` starts with none of its literals.
+            let isJoined = sequence.elements.enumerated().allSatisfy { position, element in
+                position.isMultiple(of: 2) || element.is(UnresolvedAsExprSyntax.self) || element.as(BinaryOperatorExprSyntax.self)?.operator.text == "+"
             }
+            return isJoined
+                && sequence.elements.enumerated().allSatisfy { position, element in
+                    !position.isMultiple(of: 2) || element.is(TypeExprSyntax.self) || appendLeadingText(of: element, to: &text)
+                }
         }
         return false
     }
@@ -199,36 +209,47 @@ public struct SwiftScanner {
 
     /// What the string literals of some files could look up, whatever they are passed to.
     struct LiteralUses {
-        private var shapes: Set<ByteKey> = []
-        private var prefixes: Set<ByteKey> = []
+        struct Values {
+            private var shapes: Set<ByteKey> = []
+            private var prefixes: Set<ByteKey> = []
+
+            mutating func add(_ literal: StringLiteralExprSyntax) {
+                if let shape = SwiftScanner.keyShape(of: literal) { shapes.insert(shape) }
+                guard let built = SwiftScanner.builtText(of: literal) else { return }
+                if built.isComplete { shapes.insert(SwiftScanner.keyShape(built.text)) } else { prefixes.insert(ByteKey(built.text)) }
+            }
+
+            func mayBe(_ key: String) -> Bool {
+                shapes.contains(SwiftScanner.keyShape(key)) || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
+            }
+
+            mutating func formUnion(_ other: Values) {
+                shapes.formUnion(other.shapes)
+                prefixes.formUnion(other.prefixes)
+            }
+        }
+
+        private var values = Values()
         /// Text and comment arguments of localization calls. They are uses only when the project
         /// has an initializer of its own that takes them (`String(localized:defaultValue:)`).
-        private var argumentShapes: Set<ByteKey> = []
+        private var arguments = Values()
         private var hasOwnInitializer = false
         /// A file with syntax errors may hide a use, so every key counts as used.
         private var isIncomplete = false
 
-        /// Adds every literal except the text and comment arguments of localization calls.
         mutating func add(source: String) {
             final class Visitor: SyntaxVisitor {
-                var uses = LiteralUses()
+                var values = Values()
+                var arguments = Values()
+                var hasOwnInitializer = false
                 override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-                    if Self.isTextOrComment(node) {
-                        if let shape = SwiftScanner.keyShape(of: node) { uses.argumentShapes.insert(shape) }
-                    } else if let shape = SwiftScanner.keyShape(of: node) {
-                        uses.shapes.insert(shape)
-                        if let built = SwiftScanner.builtText(of: node) {
-                            if built.isComplete { uses.shapes.insert(SwiftScanner.keyShape(built.text)) } else { uses.prefixes.insert(ByteKey(built.text)) }
-                        }
-                    }
+                    if Self.isTextOrComment(node) { arguments.add(node) } else { values.add(node) }
                     return .visitChildren
                 }
+                /// Any type, since an extension may use another name for `String`.
                 override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-                    if ["String", "LocalizedStringResource"].contains(ProjectIndex.enclosingTypeName(of: Syntax(node)) ?? ""),
-                        node.signature.parameterClause.parameters.contains(where: { ["defaultValue", "comment"].contains($0.firstName.text) })
-                    {
-                        uses.hasOwnInitializer = true
-                    }
+                    let labels = node.signature.parameterClause.parameters.map(\.firstName.text)
+                    if ["localized", "_"].contains(labels.first), labels.contains("defaultValue") || labels.contains("comment") { hasOwnInitializer = true }
                     return .visitChildren
                 }
                 /// `defaultValue:` and `comment:` after the literal key of `String(localized:)` and
@@ -252,15 +273,13 @@ public struct SwiftScanner {
             if tree.hasError { isIncomplete = true }
             let visitor = Visitor(viewMode: .sourceAccurate)
             visitor.walk(tree)
-            shapes.formUnion(visitor.uses.shapes)
-            prefixes.formUnion(visitor.uses.prefixes)
-            argumentShapes.formUnion(visitor.uses.argumentShapes)
-            if visitor.uses.hasOwnInitializer { hasOwnInitializer = true }
+            values.formUnion(visitor.values)
+            arguments.formUnion(visitor.arguments)
+            if visitor.hasOwnInitializer { hasOwnInitializer = true }
         }
 
         func mayUse(_ key: String) -> Bool {
-            isIncomplete || shapes.contains(SwiftScanner.keyShape(key)) || hasOwnInitializer && argumentShapes.contains(SwiftScanner.keyShape(key))
-                || prefixes.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
+            isIncomplete || values.mayBe(key) || hasOwnInitializer && arguments.mayBe(key)
         }
     }
 
@@ -494,7 +513,9 @@ private final class ScanVisitor: SyntaxVisitor {
     /// next to it is no plain `String`.
     private func isLocalizedValue(_ expression: ExprSyntax) -> Bool {
         if expression.is(NilLiteralExprSyntax.self) { return true }
-        let type = declaredType(of: expression)?.trimmingCharacters(in: CharacterSet(charactersIn: "?!")).split(separator: ".").last
+        if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isLocalizedValue(inner) }
+        // `SwiftUI.LocalizedStringKey?`, `Optional<LocalizedStringKey>`
+        let type = declaredType(of: expression)?.split(whereSeparator: { ".<>?! ".contains($0) }).last
         return ["LocalizedStringKey", "LocalizedStringResource"].contains(type)
     }
 
@@ -815,9 +836,9 @@ private final class ScanVisitor: SyntaxVisitor {
         if APITables.ignoredCallees.contains(callee) { return nil }
 
         // Localization APIs. `PDF.Text("…")` is a type of its own, whatever its name.
-        // Inside `\(…)`, neither is a `Text` or `NSLocalizedString` the project declares itself.
+        // Inside `\(…)`, a `Text` or `NSLocalizedString` may be one the project declares somewhere.
         let isNested = interpolationDepth > 0
-        let isShadowed = isNested && !isQualified(call.calledExpression) && index.declares(callee, visibleAt: Syntax(call))
+        let isShadowed = isNested && !isQualified(call.calledExpression) && index.declarations.contains(callee)
         let isForeign = isShadowed || isForeignType(call.calledExpression)
         switch callee {
         case _ where isForeign:
@@ -871,7 +892,7 @@ private final class ScanVisitor: SyntaxVisitor {
         }
         // Functions declared in this project with LocalizedStringKey/Resource parameters
         // localize the literal themselves: it is a lookup, by key or by English text.
-        if let type = index.localizedParameters[callee]?[label] {
+        if !isNested, let type = index.localizedParameters[callee]?[label] {
             let api = "\(displayName(callee, call: call))(\(label == "_" ? "" : label + ":"))"
             if type == "LocalizedStringResource" {
                 return Classification(kind: .localizedText, replacement: .resourceValue, api: api, role: roleForName(label == "_" ? callee : label), table: table)
