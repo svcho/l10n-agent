@@ -139,7 +139,7 @@ public enum KeysCommand {
                 let source = try SourceText.read(file)
                 let relative = project.relativePath(file)
                 var edits: [(range: Range<Int>, text: String)] = []
-                // Tests and generated files count too: they would break on a missing key.
+                // Tests, previews, debug-only and generated code count too: they would break on a missing key.
                 for site in scanner.scan(source: source.text, path: relative, includeSkipped: true)
                 where (site.kind == .localizedKey || site.kind == .localizedText) && (site.table ?? "Localizable") == target.tableName
                     && site.key.map({ $0.utf8.elementsEqual(old.utf8) }) == true
@@ -329,7 +329,7 @@ public enum KeysCommand {
         }
         var result: [String] = []
         for file in files {
-            guard let source = try? String(contentsOf: file, encoding: .utf8), source.contains(String(key.prefix(3))) else { continue }
+            guard let source = try? String(contentsOf: file, encoding: .utf8) else { continue }
             let relative = project.relativePath(file)
             let tree = Parser.parse(source: source)
             let visitor = Visitor(key: key, lookups: lookups[relative] ?? [], converter: SourceLocationConverter(fileName: relative, tree: tree))

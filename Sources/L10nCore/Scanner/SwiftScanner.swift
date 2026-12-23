@@ -73,12 +73,13 @@ public struct SwiftScanner {
         isTestFile(path: path, source: source) || isGeneratedFile(source: source)
     }
 
-    /// `includeSkipped` also scans test and generated files (to find every use of a key).
+    /// `includeSkipped` also scans test and generated files, previews and debug-only code (to
+    /// find every use of a key).
     public func scan(source: String, path: String, includeSkipped: Bool = false) -> [StringSite] {
         if !includeSkipped, Self.isSkipped(path: path, source: source) { return [] }
         let tree = Self.parse(source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
-        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index)
+        let visitor = ScanVisitor(path: path, converter: converter, userFacing: userFacing, index: index, includeSkipped: includeSkipped)
         visitor.walk(tree)
         return visitor.sites.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
     }
@@ -89,23 +90,25 @@ private final class ScanVisitor: SyntaxVisitor {
     let converter: SourceLocationConverter
     let userFacing: UserFacingAPIs
     let index: ProjectIndex
+    let includeSkipped: Bool
     var sites: [StringSite] = []
     private var reportedConcatenations: Set<Int> = []
     /// How many `\(…)` segments enclose the current node.
     private var interpolationDepth = 0
 
-    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex) {
+    init(path: String, converter: SourceLocationConverter, userFacing: UserFacingAPIs, index: ProjectIndex, includeSkipped: Bool) {
         self.path = path
         self.converter = converter
         self.userFacing = userFacing
         self.index = index
+        self.includeSkipped = includeSkipped
         super.init(viewMode: .sourceAccurate)
     }
 
     // MARK: Skipped regions
 
     override func visit(_ node: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
-        if let condition = node.condition, node.poundKeyword.tokenKind != .poundElse,
+        if !includeSkipped, let condition = node.condition, node.poundKeyword.tokenKind != .poundElse,
             SwiftScanner.requires(condition, matching: { $0.as(DeclReferenceExprSyntax.self)?.baseName.text == "DEBUG" })
         {
             return .skipChildren
@@ -114,15 +117,15 @@ private final class ScanVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
-        node.macroName.text == "Preview" ? .skipChildren : .visitChildren
+        !includeSkipped && node.macroName.text == "Preview" ? .skipChildren : .visitChildren
     }
 
     override func visit(_ node: MacroExpansionDeclSyntax) -> SyntaxVisitorContinueKind {
-        node.macroName.text == "Preview" ? .skipChildren : .visitChildren
+        !includeSkipped && node.macroName.text == "Preview" ? .skipChildren : .visitChildren
     }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        isPreviewProvider(node.inheritanceClause) ? .skipChildren : .visitChildren
+        !includeSkipped && isPreviewProvider(node.inheritanceClause) ? .skipChildren : .visitChildren
     }
 
     override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
@@ -237,6 +240,8 @@ private final class ScanVisitor: SyntaxVisitor {
             unfixable = "\(context.api) uses \(context.blockingArguments.map { $0 + ":" }.joined(separator: ", ")) which the rewrite cannot keep"
         } else if !hasInterpolation, FormatSpecifier.hasArguments(staticText) {
             unfixable = "the text contains printf-style specifiers; rewrite with interpolation manually"
+        } else if segments.contains(where: Self.isSwiftUIView) {
+            unfixable = "the text interpolates a SwiftUI Text or Image, which a localized String cannot hold; rewrite manually"
         }
         sites.append(
             makeSite(
@@ -256,6 +261,12 @@ private final class ScanVisitor: SyntaxVisitor {
                 typeHints: typeHints,
                 literalContentRange: SwiftScanner.contentRange(of: literal)
             ))
+    }
+
+    /// `\(Text("now").bold())` or `\(Image(systemName: "star"))`: only `LocalizedStringKey` takes these.
+    private static func isSwiftUIView(_ segment: LiteralSegment) -> Bool {
+        guard case .expression(let expression) = segment else { return false }
+        return ["Text(", "Image(", "SwiftUI.Text(", "SwiftUI.Image("].contains(where: expression.hasPrefix)
     }
 
     private func reportConcatenation(root: ExprSyntax, context: Classification) {

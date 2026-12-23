@@ -61,19 +61,39 @@ struct RerunRegressionTests {
         func rename(_ project: Project, updateCode: Bool) throws -> KeyChangeResult {
             try KeysCommand.rename(project: project, from: "home.sub", to: "home.subtitle", updateCode: updateCode)
         }
-        let (root, app) = try project(lookup)
-        #expect(try rename(app, updateCode: false).rejected["home.sub"]?.contains("--update-code") == true)
-        #expect(try rename(app, updateCode: true).filesChanged == ["App/V.swift"])
-        #expect(try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8) == lookup.replacingOccurrences(of: "home.sub", with: "home.subtitle"))
-        #expect(try lint(root, rules: ["L10N004", "L10N106"]).isEmpty)
+        // Code that lint skips would break on a missing key too.
+        for source in [lookup, "#if DEBUG\n" + lookup + "\n#endif", "#Preview {\n" + lookup + "\nText(title)\n}"] {
+            let (root, app) = try project(source)
+            #expect(try rename(app, updateCode: false).rejected["home.sub"]?.contains("--update-code") == true, "\(source)")
+            #expect(try rename(app, updateCode: true).filesChanged == ["App/V.swift"], "\(source)")
+            #expect(try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8) == source.replacingOccurrences(of: "home.sub", with: "home.subtitle"))
+            #expect(try lint(root, rules: ["L10N004", "L10N106"]).isEmpty)
+        }
 
-        // Plain and built strings, and code the scanner skips, still refuse the rename.
-        for source in [#"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, "#if DEBUG\n" + lookup + "\n#endif"] {
+        // Plain and built strings refuse the rename, however the literal is spelled.
+        for source in [#"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#] {
             let (root, app) = try project(source)
             let result = try rename(app, updateCode: true)
             #expect(result.rejected["home.sub"]?.contains("plain or built string") == true, "\(source)")
             #expect(try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8) == source)
         }
+    }
+
+    @Test(arguments: [
+        "#if DEBUG\nlet a = \"\\(String(localized: \"Cancel\"))!\"\n#endif\n", "#Preview { Text(\"Cancel\") }\n",
+        "import XCTest\nlet a = String(localized: \"Cancel\")\n",
+    ])
+    func fixKeepsTextKeysUsedInSkippedCodeLive(skipped: String) throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["Cancel": TestSupport.entry(["de": TestSupport.unit("Abbrechen")], manual: false)]),
+            "App/A.swift": "import SwiftUI\nlet button = Text(\"Cancel\")\n",
+            "App/B.swift": skipped,
+        ])
+        let project = try Project.discover(root: root)
+        let result = try Fixer(project: project).apply(try Fixer(project: project).plan())
+        #expect(result.filesChanged == ["App/A.swift"], "skipped code is not rewritten")
+        #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).entry("Cancel")?.isStale == false)
     }
 
     @Test func fixKeepsTextKeysUsedInsideInterpolationsLive() throws {

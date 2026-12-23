@@ -676,14 +676,15 @@ public struct Fixer {
         result.filesChanged = pendingSources.keys.sorted()
 
         // 3. Catalog changes, only for code edits that were applied.
-        // English-text keys still used by code that was not rewritten stay live.
+        // English-text keys still used by code that was not rewritten (previews, debug-only code
+        // and tests included) stay live.
         var referencedTextKeys: Set<CatalogKey> = []  // table + byte-exact key
         if appliedItems.contains(where: { $0.migrateFrom != nil }) {
             let scanner = Linter(project: project, index: prepared.index).scanner
             for url in project.swiftFiles {
                 let relative = project.relativePath(url)
                 guard let source = pendingSources[relative] ?? (try? SourceText.read(url)) else { continue }
-                for site in scanner.scan(source: source.text, path: relative) where site.kind == .localizedText || site.kind == .localizedKey {
+                for site in scanner.scan(source: source.text, path: relative, includeSkipped: true) where site.kind == .localizedText || site.kind == .localizedKey {
                     if let key = site.key { referencedTextKeys.insert(CatalogKey(catalog: site.table ?? "Localizable", key: ByteKey(key))) }
                 }
             }
