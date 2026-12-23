@@ -451,6 +451,8 @@ private final class ScanVisitor: SyntaxVisitor {
             }
             if let infix = parent.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self) {
                 if op.operator.text == "??", infix.rightOperand.id == expression.id {
+                    // A `??` of the project may return anything.
+                    if isStrict, index.declarations.contains("??") { return }
                     if !isLocalizedValue(infix.leftOperand) { hasOtherValue = true }
                     expression = ExprSyntax(infix)
                     continue
@@ -892,7 +894,7 @@ private final class ScanVisitor: SyntaxVisitor {
     private func classifyArgument(_ argument: LabeledExprSyntax, in call: FunctionCallExprSyntax) -> Classification? {
         // Inside `\(…)` and in code scanned only for uses, just what surely is a lookup counts.
         let isAmbiguous = isAmbiguous(call)
-        guard !(isStrict && (isAmbiguous || hasDynamicTable(call))), var classification = classifyArgumentKind(argument, in: call) else { return nil }
+        guard !(isStrict && (isAmbiguous || mayReadOtherCatalog(call))), var classification = classifyArgumentKind(argument, in: call) else { return nil }
         classification.isAmbiguous = isAmbiguous
         guard classification.replaceWholeCall != nil else { return classification }
         // A whole-call rewrite keeps the table (via the catalog) and the comment (moved to the
@@ -922,7 +924,7 @@ private final class ScanVisitor: SyntaxVisitor {
         let arguments = Array(call.arguments)
         let isFirst = arguments.first?.id == argument.id
         let table = arguments.first { ["table", "tableName"].contains($0.label?.text ?? "") }?
-            .expression.asStaticText
+            .expression.asStaticText.flatMap { $0.isEmpty ? nil : $0 }
 
         if APITables.ignoredCallees.contains(callee) { return nil }
 
@@ -1013,9 +1015,17 @@ private final class ScanVisitor: SyntaxVisitor {
             || !isQualified(call.calledExpression) && index.declarations.contains(callee) || index.mayOverload(callee, call: call)
     }
 
-    /// Whether the table is no literal, so the catalog of the key is unknown.
-    private func hasDynamicTable(_ call: FunctionCallExprSyntax) -> Bool {
-        call.arguments.contains { ["table", "tableName"].contains($0.label?.text ?? "") && !$0.expression.is(NilLiteralExprSyntax.self) && $0.expression.asStaticText == nil }
+    /// Whether the table is no literal, or the bundle not surely the one of the code.
+    private func mayReadOtherCatalog(_ call: FunctionCallExprSyntax) -> Bool {
+        call.arguments.contains { argument in
+            let value = argument.expression.withoutParentheses
+            if value.is(NilLiteralExprSyntax.self) { return false }
+            switch argument.label?.text {
+            case "table", "tableName": return value.asStaticText == nil
+            case "bundle": return !APITables.ownBundles.contains(value.trimmedDescription.filter { !$0.isWhitespace })
+            default: return false
+            }
+        }
     }
 
     /// `SwiftUI.Text`, `SwiftUI.Text.init`; not `Text` or `Text.init`.
@@ -1126,8 +1136,10 @@ private final class ScanVisitor: SyntaxVisitor {
     /// type (`{ count in }`, `for name in`, `if let value`, `case let .x(n)`, `let n = f()`),
     /// the type is unknown rather than taken from an outer declaration.
     private func declaredType(of expression: ExprSyntax) -> String? {
-        guard let name = expression.boundName else { return nil }
-        let membersOnly = expression.is(MemberAccessExprSyntax.self)
+        expression.boundName.flatMap { declaredType(of: $0, membersOnly: expression.is(MemberAccessExprSyntax.self), at: Syntax(expression)) }
+    }
+
+    private func declaredType(of name: String, membersOnly: Bool, at node: Syntax) -> String? {
         func clean(_ type: TypeSyntax) -> String {
             var text = type.trimmedDescription
             for prefix in ["inout ", "borrowing ", "consuming "] where text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
@@ -1143,6 +1155,10 @@ private final class ScanVisitor: SyntaxVisitor {
             for condition in conditions.reversed() {
                 switch condition.condition {
                 case .optionalBinding(let optional):
+                    if optional.initializer == nil, optional.typeAnnotation == nil, Self.binds(Syntax(optional.pattern), name: name) {
+                        // `if let key` unwraps the outer `key`, whose type stays an optional here.
+                        return .some(declaredType(of: name, membersOnly: false, at: Syntax(condition)))
+                    }
                     if let found = binding(in: optional.pattern, type: optional.typeAnnotation?.type) { return found }
                 case .matchingPattern(let matching):
                     if let found = binding(in: matching.pattern, type: matching.typeAnnotation?.type) { return found }
@@ -1170,7 +1186,7 @@ private final class ScanVisitor: SyntaxVisitor {
             return nil
         }
 
-        var current: Syntax = Syntax(expression)
+        var current = node
         while let parent = current.parent {
             if !membersOnly {
                 if let list = parent.as(CodeBlockItemListSyntax.self) {
@@ -1372,8 +1388,12 @@ extension ExprSyntax {
 
     /// The text of a literal without interpolation, in parentheses or not.
     fileprivate var asStaticText: String? {
-        if let tuple = self.as(TupleExprSyntax.self), tuple.elements.count == 1 { return tuple.elements.first?.expression.asStaticText }
-        return self.as(StringLiteralExprSyntax.self)?.representedLiteralValue
+        withoutParentheses.as(StringLiteralExprSyntax.self)?.representedLiteralValue
+    }
+
+    fileprivate var withoutParentheses: ExprSyntax {
+        guard let tuple = self.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first, inner.label == nil else { return self }
+        return inner.expression.withoutParentheses
     }
 }
 

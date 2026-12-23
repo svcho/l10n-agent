@@ -45,6 +45,12 @@ enum APITables {
         "CustomLocalizedStringResourceConvertible", "View", "Equatable", "Hashable", "Sendable", "Codable", "Decodable", "Encodable",
     ]
 
+    /// Bundles that hold the catalogs of the code naming them; any other may be another module's.
+    static let ownBundles: Set<String> = [
+        ".main", "Bundle.main", "Foundation.Bundle.main", ".module", "Bundle.module", "Foundation.Bundle.module", "#bundle",
+        ".atURL(Bundle.module.bundleURL)", ".atURL(Bundle.main.bundleURL)",
+    ]
+
     /// Types of the system whose parameters take no string literal.
     static let nonLiteralTypes: Set<String> = [
         "Date", "Int", "Double", "Float", "CGFloat", "Decimal", "Bool", "URL", "UUID", "Data", "Duration", "Image", "Text", "NSAttributedString",

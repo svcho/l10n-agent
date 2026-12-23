@@ -43,7 +43,8 @@ public struct ProjectIndex: Sendable, Equatable {
     public var files: [String: References] = [:]
 
     struct KeyInitializer: Sendable, Hashable {
-        let extendedType: String
+        /// The extended type and the protocols `Self` must conform to.
+        let extendedTypes: [String]
         let function: String
         /// Type of the key's parameter, empty when it is no plain name.
         let keyType: String
@@ -170,17 +171,30 @@ public struct ProjectIndex: Sendable, Equatable {
         }
     }
 
-    /// Whether an extension of `type` may add an initializer to the type of `function`.
-    private func extends(_ type: String, function: String) -> Bool {
-        let names = resolved(type)
-        if names.contains(function) || !names.isDisjoint(with: protocols.union(APITables.localizationProtocols)) { return true }
-        // Conformances the project adds: `extension Text: @retroactive Identifiable`.
-        let isAdopted = conformances.contains { adopter, adopted in
-            (protocols.contains(adopter) || resolved(adopter).contains(function)) && adopted.contains { !resolved($0).isDisjoint(with: names) }
+    /// The protocols the type of `function` conforms to, those the project adds included
+    /// (`extension Text: Row`, `protocol Row: Identifiable`).
+    private func adoptedProtocols(of function: String) -> Set<String> {
+        var names = APITables.localizationProtocols
+        for (type, adopted) in conformances where resolved(type).contains(function) { names.formUnion(adopted) }
+        while true {
+            let all = names.reduce(into: names) { result, name in
+                result.formUnion(resolved(name))
+                result.formUnion(conformances[name] ?? [])
+            }
+            if all == names { return names }
+            names = all
         }
-        if isAdopted { return true }
-        // Few types of other modules have an `init(localized:)`, so one of an unknown type counts.
-        return APITables.localizationFunctions[function]?.key == "localized" && names.isDisjoint(with: concreteTypes)
+    }
+
+    /// Whether an extension of all of `types` may add an initializer to the type of `function`.
+    private func extends(_ types: [String], function: String) -> Bool {
+        let adopted = adoptedProtocols(of: function)
+        return types.allSatisfy { type in
+            let names = resolved(type)
+            if names.contains(function) || !names.isDisjoint(with: adopted) { return true }
+            // Few types of other modules have an `init(localized:)`, so one of an unknown type counts.
+            return APITables.localizationFunctions[function]?.key == "localized" && names.isDisjoint(with: concreteTypes.union(protocols))
+        }
     }
 
     /// Unless `type` is one of the system that does not.
@@ -194,7 +208,7 @@ public struct ProjectIndex: Sendable, Equatable {
         return hasUnreadDeclarations
             || keyInitializers.contains {
                 $0.function == function && $0.accepts(arguments) && takesLiteral($0.keyType)
-                    && extends($0.extendedType, function: function)
+                    && extends($0.extendedTypes, function: function)
             }
     }
 
@@ -289,7 +303,10 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
-        noteConformances(of: APITables.unescaped(node.name), node.inheritanceClause)
+        let name = APITables.unescaped(node.name)
+        noteConformances(of: name, node.inheritanceClause)
+        // `protocol Row where Self: Identifiable`
+        conformances[name, default: []].formUnion(Self.constraints(of: [node.genericWhereClause]).protocols)
         return .visitChildren
     }
 
@@ -314,21 +331,25 @@ private final class IndexVisitor: SyntaxVisitor {
     /// The types an initializer of an extension of `type` adds to: `Text` for `where Self == SwiftUI.Text`,
     /// else `type` and the protocols of `where Self: View & Equatable`.
     private static func extendedTypes(_ type: TypeSyntax, clauses: [GenericWhereClauseSyntax?]) -> [String] {
-        var types = typeNames(type)
+        let constraints = constraints(of: clauses)
+        return constraints.exact.map { [$0] } ?? typeNames(type) + constraints.protocols
+    }
+
+    /// What `where` clauses ask of `Self`.
+    private static func constraints(of clauses: [GenericWhereClauseSyntax?]) -> (exact: String?, protocols: [String]) {
+        var protocols: [String] = []
         for requirement in clauses.compactMap({ $0 }).flatMap({ Array($0.requirements) }) {
             switch requirement.requirement {
             case .sameTypeRequirement(let same):
                 let sides = [Syntax(same.leftType), Syntax(same.rightType)].map { side in side.as(TypeSyntax.self).map { typeName($0) } ?? "" }
-                guard let index = sides.firstIndex(of: "Self") else { continue }
-                return [sides[1 - index]]
+                if let index = sides.firstIndex(of: "Self") { return (sides[1 - index], []) }
             case .conformanceRequirement(let conformance):
-                guard typeName(conformance.leftType) == "Self" else { continue }
-                types += typeNames(conformance.rightType)
+                if typeName(conformance.leftType) == "Self" { protocols += typeNames(conformance.rightType) }
             default:
                 continue
             }
         }
-        return types
+        return (nil, protocols)
     }
 
     private func record(parameters: FunctionParameterListSyntax, as name: String) {
@@ -340,6 +361,7 @@ private final class IndexVisitor: SyntaxVisitor {
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         record(parameters: node.signature.parameterClause.parameters, as: node.name.text)
+        if node.name.text == "??" { declarations.insert("??") }
         return .visitChildren
     }
 
@@ -363,10 +385,8 @@ private final class IndexVisitor: SyntaxVisitor {
                 guard required.isSubset(of: signature.others) else { continue }
                 // A generic parameter may have any name.
                 let keyType = node.genericParameterClause == nil ? Self.typeName(key.type) : ""
-                for type in types {
-                    keyInitializers.insert(
-                        .init(extendedType: type, function: function, keyType: keyType, required: required, labels: parameters.map { APITables.unescaped($0.firstName) }))
-                }
+                keyInitializers.insert(
+                    .init(extendedTypes: types, function: function, keyType: keyType, required: required, labels: parameters.map { APITables.unescaped($0.firstName) }))
             }
         }
         return .visitChildren
