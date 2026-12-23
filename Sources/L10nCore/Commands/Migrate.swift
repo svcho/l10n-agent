@@ -733,7 +733,8 @@ enum StringsDictFile {
 
     /// Refuses a `%` that Foundation reads as an argument but `FormatSpecifier` does not ("100%
     /// discount" prints an integer, `%arg` is `%a`): the tokens after it would be numbered
-    /// wrongly. A `%` that starts no conversion ("100%!") is text, and grouped numbers (`%'d`) alone keep their numbering.
+    /// wrongly. A `%` that starts no conversion ("100%!") is text, and grouped numbers (`%'d`)
+    /// alone keep their numbering.
     private static func refuseUnreadArguments(_ text: String, tokens: [FormatToken], key: String) throws {
         func fail(_ found: Substring) -> StringsFile.ParseError {
             StringsFile.ParseError(description: "\(key): \"\(found.prefix(12))\" reads an argument in a way that is not supported; write %% for a percent sign")
