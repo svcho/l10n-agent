@@ -1136,9 +1136,17 @@ private final class ScanVisitor: SyntaxVisitor {
                         } else if let guardStatement = item.item.as(GuardStmtSyntax.self), let match = conditionBinding(guardStatement.conditions) {
                             // `guard let` binds for the rest of the block (`if let` does not).
                             found = match
+                        } else if item.item.is(IfConfigDeclSyntax.self), Self.binds(Syntax(item.item), name: name) {
+                            // Which branch is compiled is unknown.
+                            found = .some(nil)
                         }
                     }
                     if let found { return found }
+                }
+                if let conditions = parent.as(ConditionElementListSyntax.self) {
+                    // `if let key = value, use(key)`
+                    let earlier = conditions.filter { $0.position < current.position }
+                    if let match = conditionBinding(earlier) { return match }
                 }
                 if let ifExpression = parent.as(IfExprSyntax.self), current.id == ifExpression.body.id,
                     let match = conditionBinding(ifExpression.conditions)
@@ -1150,7 +1158,7 @@ private final class ScanVisitor: SyntaxVisitor {
                 {
                     return match
                 }
-                if let forStatement = parent.as(ForStmtSyntax.self), current.id == forStatement.body.id,
+                if let forStatement = parent.as(ForStmtSyntax.self), current.id != forStatement.sequence.id,
                     let match = binding(in: forStatement.pattern, type: forStatement.typeAnnotation?.type)
                 {
                     return match
@@ -1160,7 +1168,7 @@ private final class ScanVisitor: SyntaxVisitor {
                 {
                     return nil
                 }
-                if let catchClause = parent.as(CatchClauseSyntax.self), current.id == catchClause.body.id {
+                if let catchClause = parent.as(CatchClauseSyntax.self) {
                     if catchClause.catchItems.isEmpty, name == "error" { return nil }
                     if Self.binds(Syntax(catchClause.catchItems), name: name) { return nil }
                 }
@@ -1172,7 +1180,13 @@ private final class ScanVisitor: SyntaxVisitor {
                     if let parameter = initializer.signature.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).text == name }) {
                         return clean(parameter.type)
                     }
-                } else if let closure = parent.as(ClosureExprSyntax.self) {
+                } else if let subscriptDeclaration = parent.as(SubscriptDeclSyntax.self) {
+                    if let parameter = subscriptDeclaration.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).text == name }) {
+                        return clean(parameter.type)
+                    }
+                } else if let accessor = parent.as(AccessorDeclSyntax.self) {
+                    if accessor.parameters?.name.text == name { return nil }
+                } else if let closure = parent.as(ClosureExprSyntax.self), current.id != closure.signature?.id {
                     switch closure.signature?.parameterClause {
                     case .parameterClause(let clause)?:
                         if let parameter = clause.parameters.first(where: { ($0.secondName ?? $0.firstName).text == name }) {
@@ -1182,6 +1196,10 @@ private final class ScanVisitor: SyntaxVisitor {
                         if shorthand.contains(where: { $0.name.text == name }) { return nil }
                     case nil:
                         break
+                    }
+                    // `[key = value]` names a value of the enclosing scope.
+                    if let capture = closure.signature?.capture?.items.first(where: { $0.name.text == name }), let value = capture.initializer?.value {
+                        return declaredType(of: value)
                     }
                 }
             }

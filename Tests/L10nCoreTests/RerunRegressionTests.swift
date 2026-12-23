@@ -91,6 +91,12 @@ struct RerunRegressionTests {
             #"extension String { init(`localized` id: String, `table`: String) { self = id } }; let a = "\(Swift.String(localized: "home.sub", table: "Localizable"))""#,
             #"typealias LocalizedStringKey = String; let a = "\({ () -> String in let key: LocalizedStringKey = "home.sub"; return key }())""#,
             #"enum SwiftUI { static func Text(_ id: String) -> String { id } }; let a = "\(SwiftUI.Text("home.sub"))""#,
+            #"func f(key: LocalizedStringKey?, other: String?) -> String { { [key = other] in "\(Text(key ?? "home.sub"))" }() }"#,
+            #"func f(key: LocalizedStringKey?) { { [key = load()] in show("\(Text(key ?? "home.sub"))") }() }"#,
+            "func f(key: LocalizedStringKey?) {\n#if DEBUG\nlet key: String? = nil\n#endif\n" + #"show("\(Text(key ?? "home.sub"))") }"#,
+            #"struct A { let key: LocalizedStringKey?; subscript(key: String?) -> String { "\(Text(key ?? "home.sub"))" } }"#,
+            #"func f(key: LocalizedStringKey?) { if let key = load(), "\(Text(key ?? "home.sub"))" == id {} }"#,
+            #"extension CustomStringConvertible where (Self) == (SwiftUI.Text) { init(_ id: String) { self.init(verbatim: id) } }; let a = "\(SwiftUI.Text("home.sub"))""#,
             #"extension CustomStringConvertible where Self == SwiftUI.Text { init(_ id: String) { self.init(verbatim: id) } }; let a = "\(SwiftUI.Text("home.sub"))""#,
             #"extension CustomStringConvertible { init(_ id: String) where Self: Sendable & View { self = make(id) } }; let a = "\(SwiftUI.Text("home.sub"))""#,
             #"typealias Route = URL; extension Route: @retroactive ExpressibleByStringLiteral {}; extension String { init(localized id: URL) { self = "" } }; let a = "\(Swift.String(localized: "home.sub"))""#,
@@ -286,12 +292,21 @@ struct RerunRegressionTests {
         }
     }
 
-    @Test func constraintsOfOtherTypesAddNoOverload() throws {
-        let source = #"extension Array where Element == SwiftUI.Text { init(_ id: String) { self = [] } }; let a = "\(SwiftUI.Text("home.sub"))""#
-        let root = try TestSupport.makeProject([
-            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]), "App/V.swift": source,
-        ])
-        #expect(try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty)
+    @Test func unrelatedDeclarationsLeaveLookupsAlone() throws {
+        let text = #"let a = "\(SwiftUI.Text("home.sub"))""#
+        for source in [
+            "extension Array where Element == SwiftUI.Text { init(_ id: String) { self = [] } }\n" + text,
+            "extension View where Self == Label<Text, Image> { init(_ title: String) { self.init(title, image: title) } }\n" + text,
+            #"func f(key: LocalizedStringKey?) { { [weak self, key] in show("\(Text(key ?? "home.sub"))") }() }"#,
+            #"func f(title: LocalizedStringKey?) { { [key = title] in show("\(Text(key ?? "home.sub"))") }() }"#,
+            #"func f(key: LocalizedStringKey?) { { [key = key] in show("\(Text(key ?? "home.sub"))") }() }"#,
+        ] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]), "App/V.swift": source,
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty, "\(source)")
+        }
     }
 
     @Test func backtickedModulesQualifyLookups() throws {

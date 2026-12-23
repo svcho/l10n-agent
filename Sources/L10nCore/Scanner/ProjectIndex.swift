@@ -274,23 +274,28 @@ private final class IndexVisitor: SyntaxVisitor {
     private static func typeName(_ type: TypeSyntax) -> String {
         if let optional = type.as(OptionalTypeSyntax.self) { return typeName(optional.wrappedType) }
         if let attributed = type.as(AttributedTypeSyntax.self) { return typeName(attributed.baseType) }
+        if let tuple = type.as(TupleTypeSyntax.self), tuple.elements.count == 1, let element = tuple.elements.first { return typeName(element.type) }
         return (type.as(IdentifierTypeSyntax.self)?.name ?? type.as(MemberTypeSyntax.self)?.name).map(APITables.unescaped) ?? ""
     }
 
-    /// `Text` for `where Self == SwiftUI.Text`, `View` and `Equatable` for `where Self: View & Equatable`.
-    private static func constraintsOfSelf(_ clause: GenericWhereClauseSyntax?) -> [String] {
-        (clause?.requirements).map(Array.init)?.flatMap { requirement -> [String] in
-            let sides: [Syntax]
+    /// The types an initializer of an extension of `type` adds to: `Text` for `where Self == SwiftUI.Text`,
+    /// else `type` and the protocols of `where Self: View & Equatable`.
+    private static func extendedTypes(_ type: TypeSyntax, clauses: [GenericWhereClauseSyntax?]) -> [String] {
+        var types = [typeName(type)]
+        for requirement in clauses.compactMap({ $0 }).flatMap({ Array($0.requirements) }) {
             switch requirement.requirement {
-            case .sameTypeRequirement(let same): sides = [Syntax(same.leftType), Syntax(same.rightType)]
-            case .conformanceRequirement(let conformance): sides = [Syntax(conformance.leftType), Syntax(conformance.rightType)]
-            default: return []
+            case .sameTypeRequirement(let same):
+                let sides = [Syntax(same.leftType), Syntax(same.rightType)].map { side in side.as(TypeSyntax.self).map { typeName($0) } ?? "" }
+                guard let index = sides.firstIndex(of: "Self") else { continue }
+                return [sides[1 - index]]
+            case .conformanceRequirement(let conformance):
+                guard typeName(conformance.leftType) == "Self" else { continue }
+                types += conformance.rightType.as(CompositionTypeSyntax.self)?.elements.map { typeName($0.type) } ?? [typeName(conformance.rightType)]
+            default:
+                continue
             }
-            guard sides.contains(where: { $0.trimmedDescription == "Self" }) else { return [] }
-            return sides.flatMap { side in
-                side.as(CompositionTypeSyntax.self)?.elements.map { typeName($0.type) } ?? side.as(TypeSyntax.self).map { [typeName($0)] } ?? []
-            }.filter { $0 != "Self" }
-        } ?? []
+        }
+        return types
     }
 
     private func record(parameters: FunctionParameterListSyntax, as name: String) {
@@ -313,7 +318,7 @@ private final class IndexVisitor: SyntaxVisitor {
         var container = node.parent
         while let parent = container, !parent.isProtocol((any DeclGroupSyntax).self) { container = parent.parent }
         if let container = container?.as(ExtensionDeclSyntax.self) {
-            let types = [Self.typeName(container.extendedType)] + Self.constraintsOfSelf(container.genericWhereClause) + Self.constraintsOfSelf(node.genericWhereClause)
+            let types = Self.extendedTypes(container.extendedType, clauses: [container.genericWhereClause, node.genericWhereClause])
             let parameters = node.signature.parameterClause.parameters
             for (function, signature) in APITables.localizationFunctions {
                 // `init(_ date: Date)` takes no literal, `init(_ text: String, color: Color)` more than the system's.
