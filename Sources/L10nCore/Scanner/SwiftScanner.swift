@@ -904,7 +904,9 @@ private final class ScanVisitor: SyntaxVisitor {
         case "String" where label == "format" && isFirst:
             return Classification(kind: .formatString, replacement: .string, api: "String(format:)", role: "text")
         case "AttributedString" where label == "localized":
-            return Classification(kind: .localizedText, replacement: .swiftUIKey, api: "AttributedString(localized:)", role: "text", table: table)
+            let hasDefault = arguments.contains { $0.label?.text == "defaultValue" }
+            return Classification(
+                kind: .localizedText, replacement: .swiftUIKey, api: "AttributedString(localized:)", role: "text", table: table, hasDefaultValue: hasDefault)
         case "LocalizedStringResource" where label == "_" && isFirst:
             let hasDefault = arguments.contains { $0.label?.text == "defaultValue" }
             return Classification(
@@ -991,7 +993,8 @@ private final class ScanVisitor: SyntaxVisitor {
         let name = member.declName.baseName.text
         if name == "init" { return isForeignType(base) }
         guard name.first?.isUppercase == true else { return false }
-        return base.as(DeclReferenceExprSyntax.self).map { !APITables.systemModules.contains($0.baseName.text) || index.declarations.contains($0.baseName.text) } ?? true
+        guard let module = base.as(DeclReferenceExprSyntax.self).map({ APITables.unescaped($0.baseName) }) else { return true }
+        return !APITables.systemModules.contains(module) || index.declarations.contains(module)
     }
 
     private func calleeName(_ expression: ExprSyntax) -> String {

@@ -277,6 +277,24 @@ struct RerunRegressionTests {
             "App/V.swift": #"let a = ["\(String(localized: "404"))", String(localized: "500", defaultValue: "Server error"), String(localized: "404"), String(localized: "7")]"#,
         ])
         #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])
+        let attributed = #"AttributedString(localized: "500", defaultValue: "Server error")"#
+        for text in [attributed, "\"\\(\(attributed))\""] {
+            try Data("let a = \(text)\n".utf8).write(to: root.appendingPathComponent("App/V.swift"))
+            #expect(try lint(root, rules: ["L10N004", "L10N006"]).isEmpty, "\(text)")
+        }
+    }
+
+    @Test func backtickedModulesQualifyLookups() throws {
+        for call in [#"`Foundation`.NSLocalizedString("home.sub", comment: "")"#, #"`SwiftUI`.Text("home.sub")"#] {
+            for text in [call, "\"\\(\(call))\""] {
+                let root = try TestSupport.makeProject([
+                    "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]), "App/V.swift": "let a = \(text)\n",
+                ])
+                let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+                #expect(result.rejected.isEmpty, "\(text)")
+                #expect(try String(contentsOf: root.appendingPathComponent("App/V.swift"), encoding: .utf8).contains(#""home.new""#), "\(text)")
+            }
+        }
     }
 
     @Test func longConcatenationsStayFast() {
