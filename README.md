@@ -142,7 +142,7 @@ All commands accept `--path <project root>` (default: current directory). `--for
 | L10N103 | stale-translation | warning | Source text changed since the translation was made |
 | L10N104 | format-mismatch | error | Translation's format specifiers differ from the source by argument index or type, or an explicit named-substitution index differs (reordering with `%2$@` is fine) |
 | L10N105 | missing-comment | info | Key without a translator comment |
-| L10N106 | unused-key | info | Xcode marked the key stale, or no Swift file of the project references a manual key: not as a literal, a generated symbol, an interpolated prefix (`"settings.\(name)"`) or a `keys.dynamicPrefixes` entry. Only the Swift files of the catalog's own target count, plus Swift package code and files that see no catalog (shared code often holds keys the app looks up). `InfoPlist` and `AppShortcuts` tables are not checked. |
+| L10N106 | unused-key | info | Xcode marked the key stale, or no Swift file of the project references a manual key: not as a literal, a generated symbol, a built prefix (`"settings.\(name)"`, `"settings." + name`) or a `keys.dynamicPrefixes` entry. Only the Swift files of the catalog's own target count, plus Swift package code and files that see no catalog (shared code often holds keys the app looks up). `InfoPlist` and `AppShortcuts` tables are not checked. |
 | L10N107 | key-style | warning | Manual key violates the configured key style |
 | L10N108 | glossary | warning | Translation does not use the required glossary term (or one of its listed forms) |
 | L10N109 | untranslated-copy | info | Translation identical to the source |

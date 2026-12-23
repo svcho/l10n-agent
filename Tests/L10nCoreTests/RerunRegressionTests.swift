@@ -73,7 +73,8 @@ struct RerunRegressionTests {
         // Plain and built strings refuse the rename, however the literal is spelled.
         for source in [
             #"let a = "\(load("home.sub"))!""#, #"let a = "\(load("home.\(name)"))!""#, #"let a = "\(load("\u{68}ome.sub"))!""#,
-            #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#, "let a = load(\"\"\"\n    ho\\\n    me.sub\n    \"\"\")",
+            #"let a = "home.sub" as Custom.LocalizedStringKey"#, #"let a = load("h\u{6f}me.s\(n)")"#, #"let a = load("home." + name)"#, #"let a = load("ho" + "me." + "sub")"#,
+            "let a = load(\"\"\"\n    ho\\\n    me.sub\n    \"\"\")",
         ] {
             let (root, app) = try project(source)
             let result = try rename(app, updateCode: true)
@@ -88,7 +89,8 @@ struct RerunRegressionTests {
         "let a = \"\\(String(localized: \"Cancel\" as String.LocalizationValue))!\"\n", "let a = Button(\"Cancel\" as LocalizedStringKey) {}\n",
         "let a = String(localized: \"Cancel\" as String /* c */ . LocalizationValue)\n", "let a = \"Cancel\" as LocalizedStringResource\n",
         "let a: String.LocalizationValue = \"Cancel\"\n", "@Parameter(title: \"Cancel\") var a: Int\n", "let a = String(localized: #\"Cancel\"#)\n",
-        "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = Text(1, comment: \"Cancel\")\n", "let a = load(\"Can\\(suffix)\")\n",
+        "let a = field(defaultValue: \"Cancel\")\n", "let a = String(defaultValue: \"Cancel\")\n", "let a = \"\\(load(\"Ca\" + \"ncel\"))\"\n",
+        "let a = Text(1, comment: \"Cancel\")\n", "let a = load(\"Can\\(suffix)\")\n",
         "let a = load(\"Can\\(suffix + )\")\n",
     ])
     func fixKeepsTextKeysUsedInCodeItCannotRewriteLive(skipped: String) throws {
@@ -148,10 +150,10 @@ struct RerunRegressionTests {
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "a.sub": TestSupport.manual("Sub"), "menu.item1": TestSupport.manual("Item"), "version.title": TestSupport.manual("Version"),
-                "edit.title": TestSupport.manual("Edit"),
+                "edit.title": TestSupport.manual("Edit"), "tab.home": TestSupport.manual("Home"),
                 "cafe\u{301}.menu": TestSupport.manual("Menu"),
             ]),
-            "App/V.swift": #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("edit.\(name + )")]"#,
+            "App/V.swift": #"let a = [load("a.\(name)"), load("menu\u{2e}item\(n)"), "v\(number)", load("cafe\("\u{301}.menu")"), load("tab." + name), load("edit.\(name + )")]"#,
         ])
         let project = try Project.discover(root: root)
         #expect(try lint(root, rules: ["L10N106"]).map(\.key) == ["version.title"])

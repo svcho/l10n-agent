@@ -85,20 +85,33 @@ public struct SwiftScanner {
         return ScanVisitor.mergeTextSegments(result)
     }
 
-    /// Decoded text before the first interpolation (`"settings.\(name)"` → `settings.`);
-    /// `nil` without interpolation or without leading text. Errors inside the interpolation
-    /// (a file saved mid-edit) do not hide it.
+    /// Decoded text a literal starts a built string with: up to the first interpolation
+    /// (`"settings.\(name)"` → `settings.`), across literals joined with `+` (`"menu." + name`).
+    /// `nil` for a complete literal or without leading text. Errors inside the interpolation
+    /// (a file saved mid-edit) do not hide it. Expects a tree with unfolded operators.
     static func builtPrefix(of literal: StringLiteralExprSyntax) -> String? {
         var prefix = ""
-        for segment in literal.segments {
-            guard case .stringSegment(let text) = segment else { return prefix.isEmpty ? nil : prefix }
-            if let kind = literal.stringLiteralKind, !text.hasError {
-                text.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &prefix)
-            } else {
-                prefix += text.content.text
+        var isBuilt = false
+        var current: StringLiteralExprSyntax? = literal
+        while let literal = current {
+            for segment in literal.segments {
+                guard case .stringSegment(let text) = segment else { return prefix.isEmpty ? nil : prefix }
+                if let kind = literal.stringLiteralKind, !text.hasError {
+                    text.appendUnescapedLiteralValue(stringLiteralKind: kind, delimiterLength: literal.delimiterLength, to: &prefix)
+                } else {
+                    prefix += text.content.text
+                }
+            }
+            current = nil
+            if let operands = literal.parent?.as(ExprListSyntax.self), let index = operands.index(of: ExprSyntax(literal)) {
+                let rest = operands[operands.index(after: index)...]
+                if rest.first?.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" {
+                    isBuilt = true
+                    current = rest.dropFirst().first?.as(StringLiteralExprSyntax.self)
+                }
             }
         }
-        return nil
+        return isBuilt && !prefix.isEmpty ? prefix : nil
     }
 
     /// Whether a literal with this static prefix may build `key` at runtime. Shorter prefixes
@@ -380,17 +393,17 @@ private final class ScanVisitor: SyntaxVisitor {
     /// Whether syntax and declared types show that `expression` is a SwiftUI `Text` or `Image`.
     /// Best effort: other values stay guessed placeholders, whose fixes need review.
     private func isView(_ expression: ExprSyntax) -> Bool {
-        // Token text only, so spacing and comments do not matter.
-        func spelling(_ node: some SyntaxProtocol) -> String { node.tokens(viewMode: .sourceAccurate).map(\.text).joined() }
         func namesView(_ name: String) -> Bool {
-            let unwrapped = name.replacingOccurrences(of: "Swift.Optional<", with: "").replacingOccurrences(of: "Optional<", with: "").filter { !"?!>".contains($0) }
+            // Token text only, so spacing and comments do not matter.
+            let spelling = Parser.parse(source: name).tokens(viewMode: .sourceAccurate).map(\.text).joined()
+            let unwrapped = spelling.replacingOccurrences(of: "Swift.Optional<", with: "").replacingOccurrences(of: "Optional<", with: "").filter { !"?!>".contains($0) }
             return ["Text", "Image", "SwiftUI.Text", "SwiftUI.Image"].contains(unwrapped)
         }
         let wrapped =
             expression.as(ForceUnwrapExprSyntax.self)?.expression ?? expression.as(OptionalChainingExprSyntax.self)?.expression
             ?? expression.as(TryExprSyntax.self)?.expression ?? expression.as(AwaitExprSyntax.self)?.expression
         if let wrapped { return isView(wrapped) }
-        if let cast = expression.as(AsExprSyntax.self) { return namesView(spelling(cast.type)) }
+        if let cast = expression.as(AsExprSyntax.self) { return namesView(cast.type.trimmedDescription) }
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isView(inner) }
         if let ternary = expression.as(TernaryExprSyntax.self) { return isView(ternary.thenExpression) || isView(ternary.elseExpression) }
         if let infix = expression.as(InfixOperatorExprSyntax.self), let op = infix.operator.as(BinaryOperatorExprSyntax.self), ["+", "??"].contains(op.operator.text) {
@@ -398,10 +411,10 @@ private final class ScanVisitor: SyntaxVisitor {
         }
         if let call = expression.as(FunctionCallExprSyntax.self) {
             let callee = call.calledExpression
-            if namesView(spelling(callee)) { return true }
+            if namesView(callee.trimmedDescription) { return true }
             // `Text.init(…)`, or a modifier on a view (`Text(…).bold()`, `badge.bold()`).
             guard let member = callee.as(MemberAccessExprSyntax.self), let base = member.base else { return false }
-            return member.declName.baseName.text == "init" ? namesView(spelling(base)) : isView(base)
+            return member.declName.baseName.text == "init" ? namesView(base.trimmedDescription) : isView(base)
         }
         return declaredType(of: expression).map(namesView) ?? false
     }

@@ -308,9 +308,11 @@ public enum KeysCommand {
             }
             override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
                 let line = converter.location(for: node.positionAfterSkippingLeadingTrivia).line
-                if node.segments.contains(where: { $0.is(ExpressionSegmentSyntax.self) }) {
-                    let builds = SwiftScanner.builtPrefix(of: node).map { SwiftScanner.mayBuild(key, prefix: $0) } ?? false
-                    if builds || SwiftScanner.keyShape(of: node) == SwiftScanner.keyShape(key) { lines.append(line) }
+                let isInterpolated = node.segments.contains { $0.is(ExpressionSegmentSyntax.self) }
+                if let prefix = SwiftScanner.builtPrefix(of: node), SwiftScanner.mayBuild(key, prefix: prefix) {
+                    lines.append(line)
+                } else if isInterpolated {
+                    if SwiftScanner.keyShape(of: node) == SwiftScanner.keyShape(key) { lines.append(line) }
                 } else if node.representedLiteralValue?.utf8.elementsEqual(key.utf8) == true {
                     let range = SwiftScanner.contentRange(of: node)
                     if range.map({ !lookups.contains($0) }) ?? true { lines.append(line) }

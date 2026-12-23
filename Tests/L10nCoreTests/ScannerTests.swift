@@ -115,7 +115,8 @@ struct ScannerTests {
             "Text(name).bold() + Text(name).italic()", "SwiftUI /* c */ . Text(name).bold()", "icon!", "logo!", "mark!", "icon?.resizable()", "icon ?? other", "value as! Image",
         ] {
             #expect(
-                scan("func f(badge: Text, icon: Image?, logo: Optional<Image>, mark: Swift.Optional<SwiftUI.Image>) { let a = Text(\"\\(\(view)) Favorites\") }").map(\.fixable)
+                scan("func f(badge: Text, icon: Image?, logo: Optional<Image>, mark: Swift.Optional< SwiftUI /* c */ .Image >) { let a = Text(\"\\(\(view)) Favorites\") }").map(
+                    \.fixable)
                     == [false], "\(view)")
         }
         for value in ["item.name", "Assets.Image.count", "Assets.Text(name)", "first + last", "value as! String", "name!"] {
