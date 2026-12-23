@@ -590,6 +590,35 @@ struct RerunRegressionTests {
                 #expect(!result.rejected.isEmpty, "\(kitFiles) \(text)")
             }
         }
+        // A file of an app that the tests of another app compile too, whatever its route says.
+        for (code, isRouted) in [(nested, true), (nested, false)] {
+            let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+            let root = try twoApps(
+                files: [
+                    "AppA/Lookup.swift": code, "AppB/Localizable.xcstrings": catalog,
+                    ".l10n-agent.yml": isRouted ? "catalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppA/Localizable.xcstrings\n" : "",
+                ])
+            for isTested in [false, true] {
+                let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+                if isTested {
+                    try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B3)", with: "files = (B3, B7)")
+                        .write(to: pbxproj, atomically: true, encoding: .utf8)
+                }
+                let result = try KeysCommand.rename(
+                    project: try Project.discover(root: root), from: isTested ? "home.new" : "home.sub", to: isTested ? "home.last" : "home.new",
+                    catalog: "AppA/Localizable.xcstrings", updateCode: true)
+                #expect(result.rejected.isEmpty == !isTested, "\(isRouted)")
+            }
+        }
+        // A framework routed to the app's catalog keeps the keys of its own.
+        let own = try twoApps(
+            kitFiles: "B4, B6",
+            files: [
+                "Kit/Own.swift": "let a = String(localized: \"home.sub\", bundle: #bundle)\n", "AppA/Localizable.xcstrings": empty,
+                ".l10n-agent.yml": routed.replacingOccurrences(of: "catalog: Kit", with: "catalog: AppA"),
+                "Kit/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+        #expect(!(try KeysCommand.remove(project: try Project.discover(root: own), keys: ["home.sub"]).rejected.isEmpty))
         // The route still settles lookups of the catalog it names.
         let root = try twoApps(
             kitFiles: "B4, B6",
@@ -644,7 +673,8 @@ struct RerunRegressionTests {
         var uses = SwiftScanner.LiteralUses()
         uses.add(source: #"let a = "\(4 + 4)4 Not Found""#)
         #expect(!uses.mayUse("444 Not Found"))
-        for (value, text) in [("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0")] {
+        for (value, text) in [("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2")]
+        {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = \"\\(\(value)) items\"")
             #expect(uses.mayUse("\(text) items"), "\(value)")

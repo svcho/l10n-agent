@@ -29,7 +29,6 @@ public struct XcodeSettings: Equatable, Sendable {
             case uiTest
 
             var hasMainBundle: Bool { self == .app || self == .appExtension }
-            var isTest: Bool { self == .unitTest || self == .uiTest }
 
             init(productType: String) {
                 self =
@@ -59,18 +58,16 @@ public struct XcodeSettings: Equatable, Sendable {
         }
     }
 
-    /// The targets whose code a file is. One the app compiles too is not code of its tests.
-    func owners(of file: URL) -> [Target] {
-        let compiling = targets.filter { $0.contains(file) }
-        return compiling.contains { !$0.kind.isTest } ? compiling.filter { !$0.kind.isTest } : compiling
-    }
-
-    /// The targets `Bundle.main` may belong to in code of `owners`; `nil` when it is none of them
-    /// (UI tests run in an app of their own). Which app loads a framework or hosts a test is not read.
-    func hosts(of owners: [Target]) -> [Target]? {
-        if owners.contains(where: { $0.kind == .uiTest }) { return nil }
-        if owners.allSatisfy({ $0.kind == .unitTest }), !owners.isEmpty { return targets.filter { $0.kind == .app } }
-        return targets.filter(\.kind.hasMainBundle)
+    /// The targets whose bundle may be `Bundle.main` in code of `target`; `nil` when it is none of
+    /// them (UI tests run in an app of their own). Which app loads a framework or hosts a test is
+    /// not read. Without a target: code of a package.
+    func hosts(of target: Target?) -> [Target]? {
+        switch target?.kind {
+        case .app, .appExtension: return target.map { [$0] }
+        case .uiTest: return nil
+        case .unitTest: return targets.filter { $0.kind == .app }
+        case .framework, nil: return targets.filter(\.kind.hasMainBundle)
+        }
     }
 
     /// Lets the targets that compile files through a symlink own the files it leads to, also through
@@ -514,7 +511,8 @@ public struct Project: Sendable {
         let others = catalogURLs.filter { $0.deletingPathExtension().lastPathComponent == table && !found.contains($0) }
         guard !others.isEmpty else { return found }
         let compiling = xcode.targets.filter { $0.contains(file) }
-        var readable = compiling.filter { !$0.kind.hasMainBundle }.flatMap { xcode.hosts(of: [$0]) ?? [] }
+        // Code of a framework or test has a bundle of its own too.
+        var readable = compiling.filter { !$0.kind.hasMainBundle }.flatMap { [$0] + (xcode.hosts(of: $0) ?? []) }
         if routedCatalogDirectory(for: file) == nil { readable += compiling }
         return found + others.filter { catalog in readable.contains { $0.contains(catalog) } }
     }

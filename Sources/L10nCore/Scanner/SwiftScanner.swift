@@ -192,8 +192,11 @@ public struct SwiftScanner {
             elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
             let type = elements.last?.as(TypeExprSyntax.self)?.type.trimmedDescription, let text = staticValue(first)
         {
-            if type.contains("Int") { return text }
-            return ["Double", "CGFloat", "TimeInterval"].contains(type) ? Double(text).map { String($0) } : nil
+            switch type.split(separator: ".").last {
+            case "Double", "CGFloat", "TimeInterval", "Float64": return Double(text).map { String($0) }
+            case "Float", "Float16", "Float32": return Float(text).map { String($0) }
+            default: return type.hasSuffix("?") || type.contains("<") ? nil : text  // `Optional(404)`
+            }
         }
         return nil
     }

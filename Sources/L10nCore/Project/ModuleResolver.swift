@@ -6,19 +6,24 @@ final class ModuleResolver {
 
     func module(of file: URL, table: String, project: Project) -> SwiftScanner.Module {
         if isUnderPackage(file, project: project) { return packageModule(of: file, table: table, project: project) }
+        // Every target that compiles the file must read the same catalog, tests too.
         let targets = project.xcode.targets
-        let owners = project.xcode.owners(of: file)
+        let owners = targets.filter { $0.contains(file) }
         let isAppCode = owners.allSatisfy(\.kind.hasMainBundle)
 
         /// Whose bundles have the catalog.
         func module(reading catalog: URL) -> SwiftScanner.Module {
-            let isMain = isInMainBundle(catalog, of: owners, project: project)
+            let users = targets.filter { $0.contains(catalog) }
+            if isAppCode, users.isEmpty || owners.isEmpty { return users.isEmpty || users.contains(where: \.kind.hasMainBundle) ? .app : .unresolved }
+            let isMain = owners.allSatisfy { isInMainBundle(catalog, of: $0, project: project) }
+            // A widget that compiles `Shared.swift` too may have a `Localizable` of its own, or none
+            // and show the key itself.
             return owners.allSatisfy { $0.contains(catalog) } ? (isMain ? .app : .framework) : (isMain ? .withAppCatalog : .unresolved)
         }
         if let route = project.routedCatalogDirectory(for: file) {
+            if isAppCode { return .app }
             // Other tables in the folder may belong to other targets.
             let catalog = route.appendingPathComponent("\(table).xcstrings")
-            if isAppCode { return .app }
             return isUnderPackage(catalog, project: project) ? .unresolved : module(reading: catalog)
         }
         guard !targets.isEmpty else { return .app }
@@ -28,25 +33,15 @@ final class ModuleResolver {
         if owners.contains(where: { $0.kind == .framework }) {
             return owners.allSatisfy { $0.kind == .framework } && catalogs.allSatisfy { catalog in owners.allSatisfy { $0.contains(catalog) } } ? .framework : .unresolved
         }
-        if !isAppCode {
-            let modules = Set(catalogs.map(module(reading:)))
-            return modules.count == 1 ? modules.first! : .unresolved
-        }
-        let isForeign = catalogs.contains { catalog in
-            let users = targets.filter { $0.contains(catalog) }
-            guard !users.isEmpty else { return false }
-            if owners.isEmpty { return !users.contains(where: \.kind.hasMainBundle) }
-            // A widget that compiles `Shared.swift` too may have a `Localizable` of its own, or none
-            // and show the key itself.
-            return !owners.allSatisfy { $0.contains(catalog) }
-        }
-        return isForeign ? .unresolved : .app
+        if catalogs.isEmpty { return isAppCode ? .app : .unresolved }
+        let modules = Set(catalogs.map(module(reading:)))
+        return modules.count == 1 ? modules.first! : .unresolved
     }
 
-    /// Whether `Bundle.main` surely has the catalog in code of `owners`, or of a package: all apps
-    /// that may run it bundle the catalog, or the project has just one and does not tell.
-    private func isInMainBundle(_ catalog: URL, of owners: [XcodeSettings.Target], project: Project) -> Bool {
-        guard let hosts = project.xcode.hosts(of: owners) else { return false }
+    /// Whether `Bundle.main` surely has the catalog in code of a target, or of a package (`nil`):
+    /// all apps that may run it bundle the catalog, or the project has just one and does not tell.
+    private func isInMainBundle(_ catalog: URL, of target: XcodeSettings.Target?, project: Project) -> Bool {
+        guard let hosts = project.xcode.hosts(of: target) else { return false }
         if !project.xcode.targets.contains(where: { $0.contains(catalog) }) { return hosts.count <= 1 }
         return !hosts.isEmpty && hosts.allSatisfy { $0.contains(catalog) }
     }
@@ -57,7 +52,7 @@ final class ModuleResolver {
         if let route = project.routedCatalogDirectory(for: file) {
             let catalog = route.appendingPathComponent("\(table).xcstrings")
             guard isUnderPackage(catalog, project: project) else {
-                return isInMainBundle(catalog, of: [], project: project) ? .withAppCatalog : .unresolved
+                return isInMainBundle(catalog, of: nil, project: project) ? .withAppCatalog : .unresolved
             }
             return owner?.targets.count == 1 && owner == packageOwner(of: catalog, project: project) ? .package : .unresolved
         }
