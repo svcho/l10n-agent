@@ -1121,6 +1121,23 @@ private final class ScanVisitor: SyntaxVisitor {
             return nil
         }
 
+        /// Bindings a statement makes for the rest of its block.
+        func statementBinding(_ item: CodeBlockItemSyntax) -> String?? {
+            if let variable = item.item.as(VariableDeclSyntax.self) {
+                return variable.bindings.reduce(into: String??.none) { found, entry in
+                    if let match = binding(in: entry.pattern, type: entry.typeAnnotation?.type) { found = match }
+                }
+            }
+            // `guard let` binds for the rest of the block (`if let` does not).
+            if let guardStatement = item.item.as(GuardStmtSyntax.self) { return conditionBinding(guardStatement.conditions) }
+            if let conditional = item.item.as(IfConfigDeclSyntax.self) {
+                // Which branch is compiled is unknown.
+                let isBound = conditional.clauses.contains { $0.elements?.as(CodeBlockItemListSyntax.self)?.contains { statementBinding($0) != nil } == true }
+                return isBound ? .some(nil) : nil
+            }
+            return nil
+        }
+
         var current: Syntax = Syntax(expression)
         while let parent = current.parent {
             if !membersOnly {
@@ -1129,17 +1146,7 @@ private final class ScanVisitor: SyntaxVisitor {
                     var found: String??
                     for item in list {
                         if item.id == current.id { break }
-                        if let variable = item.item.as(VariableDeclSyntax.self) {
-                            for entry in variable.bindings {
-                                if let match = binding(in: entry.pattern, type: entry.typeAnnotation?.type) { found = match }
-                            }
-                        } else if let guardStatement = item.item.as(GuardStmtSyntax.self), let match = conditionBinding(guardStatement.conditions) {
-                            // `guard let` binds for the rest of the block (`if let` does not).
-                            found = match
-                        } else if item.item.is(IfConfigDeclSyntax.self), Self.binds(Syntax(item.item), name: name) {
-                            // Which branch is compiled is unknown.
-                            found = .some(nil)
-                        }
+                        if let match = statementBinding(item) { found = match }
                     }
                     if let found { return found }
                 }
@@ -1185,7 +1192,8 @@ private final class ScanVisitor: SyntaxVisitor {
                         return clean(parameter.type)
                     }
                 } else if let accessor = parent.as(AccessorDeclSyntax.self) {
-                    if accessor.parameters?.name.text == name { return nil }
+                    let implicit = ["didSet": "oldValue", "set": "newValue", "willSet": "newValue", "init": "newValue"]
+                    if accessor.parameters?.name.text ?? implicit[accessor.accessorSpecifier.text] == name { return nil }
                 } else if let closure = parent.as(ClosureExprSyntax.self), current.id != closure.signature?.id {
                     switch closure.signature?.parameterClause {
                     case .parameterClause(let clause)?:

@@ -31,6 +31,9 @@ enum APITables {
         guard localizationFunctions[name] != nil || systemModules.contains(name), !parent.is(ImportPathComponentSyntax.self), !parent.is(DeclReferenceExprSyntax.self),
             !parent.is(IdentifierTypeSyntax.self), !parent.is(MemberTypeSyntax.self)
         else { return nil }
+        // Argument labels name nothing: `echo(SwiftUI: "value")`, `func echo(SwiftUI value: String)`.
+        if parent.is(LabeledExprSyntax.self) || parent.is(DeclNameArgumentSyntax.self) || parent.is(EnumCaseParameterSyntax.self) { return nil }
+        if let parameter = parent.as(FunctionParameterSyntax.self), parameter.secondName != nil, parameter.firstName.id == token.id { return nil }
         return name
     }
 

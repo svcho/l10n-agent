@@ -49,6 +49,8 @@ public struct ProjectIndex: Sendable, Equatable {
         let keyType: String
         /// Labels a call must have besides the key's.
         let required: Set<String>
+        /// Labels a call may have.
+        let accepted: Set<String>
     }
 
     public struct References: Sendable, Equatable {
@@ -176,7 +178,8 @@ public struct ProjectIndex: Sendable, Equatable {
         let labels = Set(call.arguments.compactMap { $0.label?.text })
         return hasUnreadDeclarations
             || keyInitializers.contains {
-                $0.function == function && $0.required.isSubset(of: labels) && takesLiteral($0.keyType) && extends($0.extendedType, function: function)
+                $0.function == function && $0.required.isSubset(of: labels) && labels.isSubset(of: $0.accepted) && takesLiteral($0.keyType)
+                    && extends($0.extendedType, function: function)
             }
     }
 
@@ -325,9 +328,10 @@ private final class IndexVisitor: SyntaxVisitor {
                 guard let key = parameters.first(where: { APITables.unescaped($0.firstName) == signature.key }) else { continue }
                 let required = Set(parameters.filter { $0.id != key.id && $0.defaultValue == nil && $0.ellipsis == nil }.map { APITables.unescaped($0.firstName) })
                 guard required.isSubset(of: signature.others) else { continue }
+                let accepted = Set(parameters.map { APITables.unescaped($0.firstName) })
                 // A generic parameter may have any name.
                 let keyType = node.genericParameterClause == nil ? Self.typeName(key.type) : ""
-                for type in types { keyInitializers.insert(.init(extendedType: type, function: function, keyType: keyType, required: required)) }
+                for type in types { keyInitializers.insert(.init(extendedType: type, function: function, keyType: keyType, required: required, accepted: accepted)) }
             }
         }
         return .visitChildren
