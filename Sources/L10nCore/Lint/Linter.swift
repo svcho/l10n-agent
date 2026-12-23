@@ -81,7 +81,7 @@ public struct Linter {
         // A package sees only its own catalogs, unless a route says otherwise.
         scanner.isPackageFile = { [project] path in
             let file = project.root.appendingPathComponent(path)
-            return PackageTarget.directory(for: file, root: project.root) != nil && project.routedCatalogDirectory(for: file) == nil
+            return project.isUnderPackage(file) && project.routedCatalogDirectory(for: file) == nil
         }
         return scanner
     }

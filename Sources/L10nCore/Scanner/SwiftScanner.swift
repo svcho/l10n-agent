@@ -1401,7 +1401,7 @@ extension ExprSyntax {
         withoutParentheses.as(StringLiteralExprSyntax.self)?.representedLiteralValue
     }
 
-    fileprivate var withoutParentheses: ExprSyntax {
+    var withoutParentheses: ExprSyntax {
         guard let tuple = self.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first, inner.label == nil else { return self }
         return inner.expression.withoutParentheses
     }

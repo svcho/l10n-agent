@@ -341,14 +341,30 @@ struct RerunRegressionTests {
 
     @Test func packagesReadTheirOwnCatalogOnlyFromTheirBundle() throws {
         for (bundle, isOwn) in [(", bundle: .module", true), (", bundle: #bundle", true), (", bundle: .main", false), ("", false)] {
-            let source = "let a = \"\\(String(localized: \"home.sub\"\(bundle)))\"\n"
+            for folder in ["Kit/Sources/Kit", "Kit/Custom"] {
+                let source = "let a = \"\\(String(localized: \"home.sub\"\(bundle)))\"\n"
+                let root = try TestSupport.makeProject([
+                    "Kit/Package.swift": "// swift-tools-version: 6.0\n", "\(folder)/V.swift": source,
+                    "\(folder)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                ])
+                let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+                #expect(result.rejected.isEmpty == isOwn, "\(bundle)")
+                #expect(try String(contentsOf: root.appendingPathComponent("\(folder)/V.swift"), encoding: .utf8).contains("home.new") == isOwn, "\(bundle)")
+            }
+        }
+    }
+
+    @Test func renameRefusesFilesThatSeveralCatalogsMayServe() throws {
+        for (other, isRenamed) in [("home.sub", false), ("home.other", true)] {
             let root = try TestSupport.makeProject([
-                "Kit/Package.swift": "// swift-tools-version: 6.0\n", "Kit/Sources/Kit/V.swift": source,
-                "Kit/Sources/Kit/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "FeatureA/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "FeatureB/Localizable.xcstrings": TestSupport.catalogJSON([other: TestSupport.manual("Sub")]),
+                "Sources/V.swift": #"let a = "\(String(localized: "home.sub"))""#,
             ])
-            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
-            #expect(result.rejected.isEmpty == isOwn, "\(bundle)")
-            #expect(try String(contentsOf: root.appendingPathComponent("Kit/Sources/Kit/V.swift"), encoding: .utf8).contains("home.new") == isOwn, "\(bundle)")
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "FeatureA/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed)
+            #expect(isRenamed || result.rejected["home.sub"]?.contains("Sources/V.swift (FeatureB/Localizable.xcstrings)") == true)
         }
     }
 
@@ -357,6 +373,7 @@ struct RerunRegressionTests {
             "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
             "App/A.swift": #"let a = "\(String(localized: "404", defaultValue: "Page not found"))""#,
             "App/B.swift": #"let b = ["\(String(localized: "404"))", String(localized: "404"), String(localized: "7")]"#,
+            "App/C.swift": #"let c = [String(localized: ("500"), defaultValue: "Server error"), String(localized: "500"), track("7", value: 1)]"#,
         ])
         #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])
     }

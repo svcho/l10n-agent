@@ -135,7 +135,11 @@ public enum KeysCommand {
             var found = 0
             var manual: [String] = []
             var lookupRanges: [String: Set<ByteRange>] = [:]  // file → literal ranges that are lookups
-            for file in project.swiftFiles where project.catalogURLs(forTable: target.tableName, file: file).map(\.standardizedFileURL).contains(target.url.standardizedFileURL) {
+            var shared: [String] = []  // files whose lookups may also read the key from another catalog
+            for file in project.swiftFiles {
+                let owners = project.catalogURLs(forTable: target.tableName, file: file)
+                guard owners.contains(where: { $0.standardizedFileURL == target.url.standardizedFileURL }) else { continue }
+                let foundBefore = found
                 let source = try SourceText.read(file)
                 let relative = project.relativePath(file)
                 var edits: [(range: Range<Int>, text: String)] = []
@@ -158,6 +162,9 @@ public enum KeysCommand {
                         edits.append((range, newSymbol))
                     }
                 }
+                if found > foundBefore, let other = owners.first(where: { $0.standardizedFileURL != target.url.standardizedFileURL && catalogs.mayContain(old, $0) }) {
+                    shared.append("\(relative) (\(project.relativePath(other)))")
+                }
                 guard updateCode, !edits.isEmpty else { continue }
                 var bytes = Array(source.text.utf8)
                 for edit in edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
@@ -171,6 +178,9 @@ public enum KeysCommand {
             }
             if found > 0, !updateCode {
                 return reject("\(found) reference(s) in code use \"\(old)\"; pass --update-code to rewrite them too")
+            }
+            if !shared.isEmpty {
+                return reject("\(shared.joined(separator: ", ")) may read \"\(old)\" from another catalog too; add a catalogRoutes entry to \(L10nConfig.fileName)")
             }
             if !manual.isEmpty {
                 return reject("raw, multiline or interpolated literals use \"\(old)\" (\(manual.joined(separator: ", "))); change them by hand first")
@@ -248,6 +258,11 @@ public enum KeysCommand {
             guard let catalog = try? StringCatalog.load(url) else { return nil }
             loaded[path] = catalog
             return catalog
+        }
+
+        /// Whether a catalog has `key` or cannot be read.
+        mutating func mayContain(_ key: String, _ url: URL) -> Bool {
+            load(project.relativePath(url), url)?.contains(key) != false
         }
 
         mutating func update(_ path: String, _ catalog: StringCatalog) {

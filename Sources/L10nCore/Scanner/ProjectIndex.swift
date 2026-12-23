@@ -425,11 +425,26 @@ private final class IndexVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    /// `String(localized: "404", defaultValue: "Page not found")`, `NSLocalizedString("404", value: …)`,
+    /// `bundle.localizedString(forKey: "404", value: …)`
+    private static func hasDefaultValue(_ call: FunctionCallExprSyntax) -> Bool {
+        var callee = call.calledExpression
+        if let member = callee.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init" {
+            // `.init("404", defaultValue: …)` for a `LocalizedStringResource`.
+            guard let base = member.base else { return call.arguments.contains { $0.label?.text == "defaultValue" } }
+            callee = base
+        }
+        let token = callee.as(DeclReferenceExprSyntax.self)?.baseName ?? callee.as(MemberAccessExprSyntax.self)?.declName.baseName
+        guard let name = token.map(APITables.unescaped) else { return false }
+        let labels = call.arguments.map { $0.label?.text ?? "_" }
+        if name == "localizedString" { return labels.first == "forKey" && labels.contains("value") }
+        guard let signature = APITables.localizationFunctions[name], labels.first == signature.key else { return false }
+        return labels.contains(name == "NSLocalizedString" ? "value" : "defaultValue")
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        // `String(localized: "404", defaultValue: "Page not found")`, `NSLocalizedString("404", value: …)`
-        if node.arguments.contains(where: { ["defaultValue", "value"].contains($0.label?.text) }), let first = node.arguments.first,
-            ["localized", nil].contains(first.label?.text),
-            let literal = first.expression.as(StringLiteralExprSyntax.self), let shape = SwiftScanner.keyShape(of: literal)
+        if let first = node.arguments.first, Self.hasDefaultValue(node), let literal = first.expression.withoutParentheses.as(StringLiteralExprSyntax.self),
+            let shape = SwiftScanner.keyShape(of: literal)
         {
             keysWithDefault.insert(shape)
         }
