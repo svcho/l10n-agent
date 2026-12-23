@@ -482,7 +482,7 @@ public struct Linter {
     func referenceFiles(for catalog: StringCatalog) -> [URL] {
         let url = catalog.url.standardizedFileURL
         return project.swiftFiles.filter { file in
-            let candidates = project.catalogURLs(forTable: catalog.tableName, file: file).map(\.standardizedFileURL)
+            let candidates = project.servingCatalogURLs(forTable: catalog.tableName, file: file).map(\.standardizedFileURL)
             return candidates.contains(url) || candidates.isEmpty || PackageTarget.directory(for: file, root: project.root) != nil
         }
     }

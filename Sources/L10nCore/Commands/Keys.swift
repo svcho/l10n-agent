@@ -137,7 +137,7 @@ public enum KeysCommand {
             var lookupRanges: [String: Set<ByteRange>] = [:]  // file → literal ranges that are lookups
             var shared: [String] = []  // files whose lookups may also read the key from another catalog
             for file in project.swiftFiles {
-                let owners = project.catalogURLs(forTable: target.tableName, file: file)
+                let owners = project.servingCatalogURLs(forTable: target.tableName, file: file)
                 guard owners.contains(where: { $0.standardizedFileURL == target.url.standardizedFileURL }) else { continue }
                 let foundBefore = found
                 let source = try SourceText.read(file)
@@ -179,7 +179,9 @@ public enum KeysCommand {
                 return reject("\(found) reference(s) in code use \"\(old)\"; pass --update-code to rewrite them too")
             }
             if !shared.isEmpty {
-                return reject("\(shared.joined(separator: ", ")) may read \"\(old)\" or \"\(new)\" from another catalog too; add a catalogRoutes entry to \(L10nConfig.fileName)")
+                return reject(
+                    "\(shared.joined(separator: ", ")) may read \"\(old)\" or \"\(new)\" from another catalog too; rename the key by hand in every catalog, or add a catalogRoutes entry to \(L10nConfig.fileName) when the code reads only this one"
+                )
             }
             if !manual.isEmpty {
                 return reject("raw, multiline or interpolated literals use \"\(old)\" (\(manual.joined(separator: ", "))); change them by hand first")

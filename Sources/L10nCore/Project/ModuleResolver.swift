@@ -10,10 +10,15 @@ final class ModuleResolver {
         let isFramework = owners.contains(where: \.isFramework)
         if let route = project.routedCatalogDirectory(for: file) {
             guard isPackage || isFramework else { return .app }
-            let catalogs = project.catalogURLs.filter { $0.deletingLastPathComponent().standardizedFileURL.path == route.path }
-            return catalogs.contains { catalog in
-                isUnderPackage(catalog, project: project) || project.xcode.targets.contains { $0.isFramework && $0.contains(catalog) }
-            } ? (isPackage ? .package : .framework) : .withAppCatalog
+            // Other tables in the folder may belong to other targets.
+            let catalog = route.appendingPathComponent("\(table).xcstrings")
+            if isUnderPackage(catalog, project: project) {
+                let isSamePackage = PackageTarget.manifest(containing: catalog, root: project.root) == PackageTarget.manifest(containing: file, root: project.root)
+                return isPackage && isSamePackage ? .package : .unresolved
+            }
+            let users = project.xcode.targets.filter { $0.contains(catalog) }
+            if !users.contains(where: \.isFramework) { return .withAppCatalog }
+            return isFramework && owners.allSatisfy { $0.contains(catalog) } ? .framework : .unresolved
         }
         // A package sees only the catalogs of its target, which a target with a folder of its own choice hides.
         if isPackage { return PackageTarget.directory(for: file, root: project.root) == nil ? .unresolved : .package }
@@ -28,12 +33,9 @@ final class ModuleResolver {
             let users = project.xcode.targets.filter { $0.contains(catalog) }
             guard !users.isEmpty else { return false }
             if owners.isEmpty { return users.allSatisfy(\.isFramework) }
-            // A widget compiles `Shared.swift` too, but has a `Localizable` of its own.
-            let others = owners.filter { !$0.contains(catalog) }
-            return others.count == owners.count
-                || others.contains { other in
-                    project.catalogURLs.contains { $0.deletingPathExtension().lastPathComponent == table && other.contains($0) }
-                }
+            // A widget that compiles `Shared.swift` too may have a `Localizable` of its own, or none
+            // and show the key itself.
+            return !owners.allSatisfy { $0.contains(catalog) }
         }
         return isForeign ? .unresolved : .app
     }

@@ -445,6 +445,17 @@ public struct Project: Sendable {
         return appCandidates
     }
 
+    /// The catalogs a file may read a table from at runtime: also those its other targets bundle,
+    /// when an app shares it with a widget. An explicit route decides alone.
+    func servingCatalogURLs(forTable table: String, file: URL) -> [URL] {
+        let found = catalogURLs(forTable: table, file: file)
+        guard routedCatalogDirectory(for: file) == nil else { return found }
+        let others = catalogURLs.filter { $0.deletingPathExtension().lastPathComponent == table && !found.contains($0) }
+        guard !others.isEmpty else { return found }
+        let owners = xcode.targets.filter { $0.contains(file) }
+        return found + others.filter { catalog in owners.contains { $0.contains(catalog) } }
+    }
+
     static let genericFolderNames: Set<String> = [
         "Sources", "Source", "Resources", "Resource", "src", "res", "Shared", "Localization", "Localizations", "Supporting Files",
     ]

@@ -412,7 +412,7 @@ struct RerunRegressionTests {
               E1 = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = T2; membershipExceptions = (Shared.swift); };
             }; }
             """
-        for (file, widgetTable, isRenamed) in [("Shared.swift", "Localizable", false), ("Shared.swift", "Widget", true), ("Own.swift", "Localizable", true)] {
+        for (file, widgetTable, isRenamed) in [("Shared.swift", "Localizable", false), ("Shared.swift", "Widget", false), ("Own.swift", "Localizable", true)] {
             let root = try TestSupport.makeProject([
                 "App.xcodeproj/project.pbxproj": shared, "App/\(file)": #"let a = "\(String(localized: "x.1", bundle: .main))""#,
                 "App/Localizable.xcstrings": TestSupport.catalogJSON(["x.1": TestSupport.manual("Text")]),
@@ -422,6 +422,28 @@ struct RerunRegressionTests {
                 project: try Project.discover(root: root), from: "x.1", to: "home.new", catalog: "App/Localizable.xcstrings", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(file) \(widgetTable)")
         }
+        // Un-nested lookups and symbols of a shared file, whichever catalog the key is renamed in.
+        for (code, catalog, widgetKey, isRenamed) in [
+            ("String(localized: .homeSub)", "App", "home.sub", false), ("String(localized: \"home.sub\")", "App", "home.sub", false),
+            ("String(localized: .homeSub)", "Widget", "home.sub", false), ("String(localized: .homeSub)", "App", "home.other", true),
+        ] {
+            let root = try TestSupport.makeProject([
+                "App.xcodeproj/project.pbxproj": shared.replacingOccurrences(
+                    of: "objects = {", with: "objects = { C1 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { STRING_CATALOG_GENERATE_SYMBOLS = YES; }; };"),
+                ".l10n-agent.yml": "codeStyle: symbols\n", "App/Shared.swift": "let a = \(code)\n",
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "Widget/Localizable.xcstrings": TestSupport.catalogJSON([widgetKey: TestSupport.manual("Sub")]),
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "\(catalog)/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(code) \(catalog) \(widgetKey)")
+        }
+        // A key only the widget has, used by the file it shares.
+        let widgetOnly = try TestSupport.makeProject([
+            "App.xcodeproj/project.pbxproj": shared, "App/Shared.swift": "let a = String(localized: \"home.sub\")\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "Widget/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+        ])
+        #expect(!(try KeysCommand.remove(project: try Project.discover(root: widgetOnly), keys: ["home.sub"]).rejected.isEmpty))
         // Another table of the framework next to an app file.
         let tables = try TestSupport.makeProject([
             "App.xcodeproj/project.pbxproj": framework.replacingOccurrences(of: "UIResources/Localizable", with: "UI/Settings"),
@@ -454,6 +476,50 @@ struct RerunRegressionTests {
             ])
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(catalog) \(bundle)")
+        }
+    }
+
+    @Test func routesDecideByTheOwnerOfTheTable() throws {
+        let pbxproj = """
+            // !$*UTF8*$!
+            { objects = {
+              T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.framework"; buildPhases = (P1); fileSystemSynchronizedGroups = (G1); };
+              T2 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P2); };
+              G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = Core; sourceTree = "<group>"; };
+              F1 = { isa = PBXFileReference; path = Shared/Settings.xcstrings; sourceTree = "<group>"; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+              F2 = { isa = PBXFileReference; path = Shared/Localizable.xcstrings; sourceTree = "<group>"; }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+              P1 = { isa = PBXResourcesBuildPhase; files = (B1); }; P2 = { isa = PBXResourcesBuildPhase; files = (B2); };
+            }; }
+            """
+        for (table, bundle, isRenamed) in [
+            ("Localizable", "#bundle", false), ("Localizable", ".main", true), ("Settings", "#bundle", true), ("Settings", ".main", false),
+        ] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": "catalogRoutes:\n  - files: \"Core/**\"\n    catalog: Shared/Localizable.xcstrings\n", "App.xcodeproj/project.pbxproj": pbxproj,
+                "Core/V.swift": "let a = \"\\(String(localized: \"home.sub\", table: \"\(table)\", bundle: \(bundle)))\"\n",
+                "Shared/\(table).xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "Shared/\(table == "Settings" ? "Localizable" : "Settings").xcstrings": TestSupport.catalogJSON([:]),
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(table) \(bundle)")
+        }
+        // The catalog of another package.
+        let packages = try TestSupport.makeProject([
+            ".l10n-agent.yml": "catalogRoutes:\n  - files: \"KitA/**\"\n    catalog: KitB/Localizable.xcstrings\n", "KitA/Package.swift": "", "KitB/Package.swift": "",
+            "KitA/V.swift": #"let a = "\(String(localized: "home.sub", bundle: .module))""#,
+            "KitB/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+        ])
+        #expect(!(try KeysCommand.rename(project: try Project.discover(root: packages), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty))
+    }
+
+    @Test func qualifiedBundlesAreTheSystems() throws {
+        for (declaration, isRenamed) in [("Bundle", true), ("Foundation", false)] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "App/V.swift": "enum \(declaration) {}\nlet a = \"\\(String(localized: \"home.sub\", bundle: Foundation.Bundle.main))\"\n",
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(declaration)")
         }
     }
 

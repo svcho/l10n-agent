@@ -1068,7 +1068,7 @@ private final class ScanVisitor: SyntaxVisitor {
         }
         // `Text(LocalizedStringKey("a.key"), tableName: "Settings")`: a key on its own may go anywhere.
         if calleeName(call.calledExpression) == "LocalizedStringKey", textShowing(call) == nil { return true }
-        if bundle?.contains("Bundle.") == true, index.declarations.contains("Bundle") { return true }
+        if let bundle, bundle.contains("Bundle."), index.declarations.contains(bundle.hasPrefix("Foundation.") ? "Foundation" : "Bundle") { return true }
         switch module(forTable: table) {
         case .app: return bundle.map { $0 != "#bundle" && !APITables.mainBundles.contains($0) } ?? false
         case .package: return bundle.map { !APITables.packageBundles.contains($0) } ?? true
