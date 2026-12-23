@@ -18,6 +18,8 @@ public struct SwiftScanner {
         case app
         /// Code of a Swift package, which has a bundle of its own.
         case package
+        /// Code of a Swift package routed to the app's catalog.
+        case packageWithAppCatalog
         /// Code of a Swift package in a folder of its own choice, whose catalogs are not known.
         case unresolvedPackage
     }
@@ -1050,6 +1052,7 @@ private final class ScanVisitor: SyntaxVisitor {
         switch module {
         case .app: return bundle.map { !APITables.moduleBundles.contains($0) && !APITables.mainBundles.contains($0) } ?? false
         case .package: return bundle.map { !APITables.moduleBundles.contains($0) } ?? true
+        case .packageWithAppCatalog: return bundle.map { !APITables.mainBundles.contains($0) } ?? false
         case .unresolvedPackage: return true
         }
     }

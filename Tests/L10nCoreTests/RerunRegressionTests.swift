@@ -358,6 +358,18 @@ struct RerunRegressionTests {
         }
     }
 
+    @Test func routedPackagesReadTheRoutedCatalog() throws {
+        for (catalog, bundle, isRenamed) in [("Kit/Custom", ".module", true), ("Kit/Custom", ".main", false), ("App", ".module", false), ("App", ".main", true)] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": "catalogRoutes:\n  - files: \"Kit/**\"\n    catalog: \(catalog)/Localizable.xcstrings\n",
+                "Kit/Package.swift": "// swift-tools-version: 6.0\n", "Kit/Custom/V.swift": "let a = \"\\(String(localized: \"home.sub\", bundle: \(bundle)))\"\n",
+                "\(catalog)/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(catalog) \(bundle)")
+        }
+    }
+
     @Test func renameRefusesSymbolsAnotherCatalogGeneratesToo() throws {
         for (other, isRenamed) in [("homeSub", false), ("home.other", true)] {
             let root = try TestSupport.makeProject([

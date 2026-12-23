@@ -81,7 +81,10 @@ public struct Linter {
         // A package sees only its own catalogs, unless a route says otherwise.
         scanner.module = { [project] path in
             let file = project.root.appendingPathComponent(path)
-            guard project.isUnderPackage(file), project.routedCatalogDirectory(for: file) == nil else { return .app }
+            guard project.isUnderPackage(file) else { return .app }
+            if let route = project.routedCatalogDirectory(for: file) {
+                return project.isUnderPackage(route.appendingPathComponent("Localizable.xcstrings")) ? .package : .packageWithAppCatalog
+            }
             return PackageTarget.directory(for: file, root: project.root) == nil ? .unresolvedPackage : .package
         }
         return scanner
