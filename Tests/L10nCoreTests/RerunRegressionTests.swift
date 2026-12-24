@@ -751,6 +751,9 @@ struct RerunRegressionTests {
         for (code, status) in [
             (#"let a = Text("\(total)")"#, FixStatus.needsReview), (#"let a = "\(Text("\(total)"))""#, .needsReview),
             (#"let a = Text("\(total, specifier: "%lf")")"#, .ready), (#"let a = "\(Text("7"))""#, .ready),
+            (#"let a = Text("\(items.count)")"#, .ready), (#"struct Metrics { let count: Int }; let a = "\(Text("\(metrics.count)"))""#, .ready),
+            (#"struct Metrics { let count: Int32 }; let a = "\(Text("\(metrics.count)"))""#, .needsReview), (#"let a = Text("\(short(items.count))")"#, .needsReview),
+            (#"let a = Text("\(items?.count)")"#, .needsReview),
         ] {
             let root = try TestSupport.makeProject(["App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": code + "\n"])
             let items = try Fixer(project: try Project.discover(root: root)).plan().items.filter { $0.doNotTranslate == true }
@@ -811,6 +814,22 @@ struct RerunRegressionTests {
                     catalog: "Sources/Kit/Draft/Localizable.xcstrings", updateCode: true)
                 #expect(result.rejected.isEmpty == !hasOther, "\(isRouted)")
             }
+        }
+    }
+
+    @Test func manifestsForSwiftVersionsMustAgree() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        for (version, isRenamed) in [
+            (#"Target.target(name: "Kit", path: "Sources", sources: ["Kit"], resources: [.process("OtherResources")])"#, false), (#"Target.target(name: "Kit")"#, true),
+        ] {
+            let root = try TestSupport.makeProject([
+                "Package.swift": #"let targets = [Target.target(name: "Kit")]"#, "Package@swift-6.0.swift": "let targets = [\(version)]",
+                "Sources/Kit/V.swift": #"let a = "\(String(localized: "home.sub", bundle: .module))""#, "Sources/Kit/Localizable.xcstrings": catalog,
+                "Sources/OtherResources/Localizable.xcstrings": catalog,
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "Sources/Kit/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(version)")
         }
     }
 
@@ -932,7 +951,8 @@ struct RerunRegressionTests {
         }
         for (literal, isUse) in [
             (#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\((404)) Not Found""#, true), (#""\((404).self) Not Found""#, true),
-            (#""\(404 as Int) Not Found""#, true), (#""\(404 as Double) Not Found""#, false),
+            (#""\(404 as Int) Not Found""#, true), (#""\((404 as Int?)!) Not Found""#, true), (#""\((404 as Double?)!) Not Found""#, false),
+            (#""\(404 as Double) Not Found""#, false),
             (#""\(4 + 4) Not Found""#, false), (#""\(405) Not Found""#, false),
         ] {
             var uses = SwiftScanner.LiteralUses()
@@ -1058,7 +1078,7 @@ struct RerunRegressionTests {
                 "Package.swift": "let package = Package(name: \"Kit\", targets: [\(manifest)])\n", path: "",
                 "Package@swift-6.0.swift": #"let targets = [Target.target(name: "Kit", path: "Version6")]"#,
             ])
-            let folders = PackageTarget.targetFolders(manifest: root.appendingPathComponent("Package.swift"))
+            let folders = PackageTarget.targetFolders(manifest: root.appendingPathComponent("Package.swift")).flatMap(\.self)
             #expect(PackageTarget.contains(path, in: folders) == isPackage, "\(manifest) \(path)")
         }
     }

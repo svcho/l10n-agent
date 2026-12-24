@@ -2,7 +2,7 @@ import Foundation
 
 /// Tells whose bundle and catalogs a source file has. Keeps what it reads from package manifests.
 final class ModuleResolver {
-    private var targetFolders: [URL: [PackageTarget.Folder]] = [:]  // manifest → folders of its targets
+    private var targetFolders: [URL: [[PackageTarget.Folder]]] = [:]  // manifest → folders of its targets, for each Swift version
     /// Every catalog of the project, those `include` and `exclude` hide too; `nil` when a folder cannot be read.
     private var allCatalogs: [URL]??
 
@@ -111,7 +111,10 @@ final class ModuleResolver {
     /// several the target leaves out by `exclude:` or `resources:` is not read.
     private func isOnlyCatalog(_ catalog: URL, of owner: PackageOwner?, project: Project) -> Bool {
         packageOwner(of: catalog, project: project) == owner
-            && !hasOther(of: catalog, in: project) { packageOwner(of: $0, project: project) == owner }
+            && !hasOther(of: catalog, in: project) { other in
+                guard PackageTarget.manifest(containing: other, root: project.root) == owner?.manifest else { return false }
+                return packageOwner(of: other, project: project).map { $0 == owner } ?? true
+            }
     }
 
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets
@@ -126,7 +129,7 @@ final class ModuleResolver {
             return folder.hasPrefix(package) && path.hasPrefix(folder)
         }
         guard isInXcodeFolder else { return true }
-        return PackageTarget.contains(String(path.dropFirst(package.count)), in: folders(manifest: manifest))
+        return PackageTarget.contains(String(path.dropFirst(package.count)), in: folders(manifest: manifest).flatMap(\.self))
     }
 
     private struct PackageOwner: Equatable {
@@ -138,18 +141,21 @@ final class ModuleResolver {
     }
 
     /// The targets whose folder in the manifest holds `file`; `nil` when the manifest computes a
-    /// name or folder, which may be this one.
+    /// name or folder, which may be this one, or those for other Swift versions tell another.
     private func packageOwner(of file: URL, project: Project) -> PackageOwner? {
         guard let manifest = PackageTarget.manifest(containing: file, root: project.root) else { return nil }
         let folders = folders(manifest: manifest)
-        guard folders.allSatisfy({ $0.path != nil && $0.target != nil }) else { return nil }
+        guard folders.joined().allSatisfy({ $0.path != nil && $0.target != nil }) else { return nil }
         let path = String(file.standardizedFileURL.path.dropFirst(manifest.deletingLastPathComponent().path.count + 1))
-        let holding = folders.filter { $0.contains(path) }
-        guard let deepest = holding.map(\.components).max(by: { $0.count < $1.count }) else { return PackageOwner(manifest: manifest) }
-        return PackageOwner(manifest: manifest, folder: deepest, targets: Set(holding.compactMap(\.target)))
+        let owners = folders.map { folders in
+            let holding = folders.filter { $0.contains(path) }
+            guard let deepest = holding.map(\.components).max(by: { $0.count < $1.count }) else { return PackageOwner(manifest: manifest) }
+            return PackageOwner(manifest: manifest, folder: deepest, targets: Set(holding.compactMap(\.target)))
+        }
+        return owners.allSatisfy { $0 == owners.first } ? owners.first : nil
     }
 
-    private func folders(manifest: URL) -> [PackageTarget.Folder] {
+    private func folders(manifest: URL) -> [[PackageTarget.Folder]] {
         if let known = targetFolders[manifest] { return known }
         let folders = PackageTarget.targetFolders(manifest: manifest)
         targetFolders[manifest] = folders

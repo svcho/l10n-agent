@@ -39,6 +39,8 @@ public struct ProjectIndex: Sendable, Equatable {
     /// Shapes of the keys some call gives a default value (they stand for text of their own), with
     /// the types it is declared to make (`let copy: Copy = .init("404", defaultValue: …)`).
     var keysWithDefault: [ByteKey: Set<String>] = [:]
+    /// Whether the project declares a `count` that may not be an `Int`.
+    var hasOtherCount = false
     /// Set when some file could not be read, which may declare anything.
     var hasUnreadDeclarations = false
     /// The same literal, prefix and identifier sets per file (standardized path), so key
@@ -165,6 +167,7 @@ public struct ProjectIndex: Sendable, Equatable {
         conformances.merge(visitor.conformances) { $0.union($1) }
         protocols.formUnion(visitor.protocols)
         keysWithDefault.merge(visitor.keysWithDefault) { $0.union($1) }
+        hasOtherCount = hasOtherCount || visitor.hasOtherCount
     }
 
     /// `type` and every name it may stand for.
@@ -302,12 +305,30 @@ private final class IndexVisitor: SyntaxVisitor {
     var protocols: Set<String> = []
     var keysWithDefault: [ByteKey: Set<String>] = [:]
     var references: [String: (total: Int, logging: Int)] = [:]
+    var hasOtherCount = false
 
     init() { super.init(viewMode: .sourceAccurate) }
 
     static func localizedType(_ type: String) -> String? {
         let base = type.hasSuffix("?") ? String(type.dropLast()) : type
         return ["LocalizedStringKey", "LocalizedStringResource"].contains(base) ? base : nil
+    }
+
+    override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
+        if let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier, node.parent?.parent?.parent?.is(MemberBlockItemSyntax.self) == true {
+            noteCount(name, node.typeAnnotation?.type, isInteger: node.initializer?.value.is(IntegerLiteralExprSyntax.self) == true)
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: TupleTypeElementSyntax) -> SyntaxVisitorContinueKind {
+        if let name = node.firstName { noteCount(name, node.type, isInteger: false) }
+        return .visitChildren
+    }
+
+    private func noteCount(_ name: TokenSyntax, _ type: TypeSyntax?, isInteger: Bool) {
+        guard APITables.unescaped(name) == "count" else { return }
+        if type.map({ !["Int", "Swift.Int"].contains($0.trimmedDescription) }) ?? !isInteger { hasOtherCount = true }
     }
 
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {

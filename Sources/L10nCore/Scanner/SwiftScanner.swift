@@ -180,8 +180,10 @@ public struct SwiftScanner {
     }
 
     /// The text of a number or `true` in an interpolation.
-    private static func staticValue(_ expression: ExprSyntax) -> String? {
+    private static func staticValue(_ expression: ExprSyntax, isUnwrapped: Bool = false) -> String? {
         let value = expression.withoutParentheses
+        // `(404 as Int?)!`
+        if let unwrap = value.as(ForceUnwrapExprSyntax.self) { return staticValue(unwrap.expression, isUnwrapped: true) }
         if let inner = selfBase(of: value) { return staticValue(inner) }
         if let integer = value.as(IntegerLiteralExprSyntax.self) {
             let digits = integer.literal.text.replacing("_", with: "")
@@ -194,8 +196,9 @@ public struct SwiftScanner {
         // `404 as Int`, but not `404 as Double`.
         if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
             elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
-            let type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined(), let text = staticValue(first)
+            var type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined(), let text = staticValue(first)
         {
+            if isUnwrapped, type.hasSuffix("?") { type.removeLast() }
             switch type.split(separator: ".").last {
             case "Double", "CGFloat", "TimeInterval", "Float64": return Double(text).map { String($0) }
             case "Float", "Float32": return Float(text).map { String($0) }
@@ -1540,6 +1543,22 @@ public enum PlaceholderGuess {
         "UInt": "%llu", "UInt64": "%llu", "UInt32": "%u", "UInt16": "%hu", "UInt8": "%hhu",
         "Double": "%lf", "Float": "%f", "String": "%@", "Substring": "%@",
     ]
+
+    /// Whether the specifier surely is the one Xcode extracts: the file declares the type, or the
+    /// value is a literal or the `count` of a collection. Stricter than `confident`, since no one
+    /// checks a key that only the catalog gets.
+    static func isKnown(_ expression: String, declaredType: String?, index: ProjectIndex) -> Bool {
+        if let declaredType, typeSpecifiers[declaredType.replacingOccurrences(of: "Swift.", with: "")] != nil { return true }
+        guard let arguments = Parser.parse(source: "f(\(expression))").statements.first?.item.as(FunctionCallExprSyntax.self)?.arguments,
+            arguments.count == 1, let argument = arguments.first, argument.label == nil
+        else { return false }
+        let value = argument.expression.withoutParentheses
+        if let member = value.as(MemberAccessExprSyntax.self) {
+            return member.declName.baseName.text == "count" && member.base != nil && !index.hasOtherCount && !index.hasUnreadDeclarations && !expression.contains("?.")
+        }
+        let number = value.as(PrefixOperatorExprSyntax.self).flatMap { $0.operator.text == "-" ? $0.expression : nil } ?? value
+        return number.is(IntegerLiteralExprSyntax.self) || number.is(FloatLiteralExprSyntax.self) || value.is(StringLiteralExprSyntax.self)
+    }
 
     /// `declaredType` is the type the file declares for the expression, if known.
     public static func guess(_ expression: String, declaredType: String? = nil) -> Guess {

@@ -70,7 +70,7 @@ public struct Fixer {
 
                 if site.kind == .nonText, let key = site.key {
                     // No code change: the extracted key becomes a "Don't translate" entry.
-                    let isGuessed = Self.guessesKey(of: site)
+                    let isGuessed = Self.guessesKey(of: site, index: linter.index)
                     items.append(
                         FixItem(
                             id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
@@ -201,8 +201,13 @@ public struct Fixer {
     }
 
     /// Whether the key of a literal has a specifier that is only guessed.
-    private static func guessesKey(of site: StringSite) -> Bool {
-        placeholders(for: site).contains { !$0.confident && SwiftScanner.literalSpecifier($0.expression) == nil }
+    private static func guessesKey(of site: StringSite, index: ProjectIndex) -> Bool {
+        var hints = site.typeHints[...]
+        return site.segments.contains { segment in
+            guard case .expression(let expression) = segment else { return false }
+            let type = hints.popFirst() ?? nil
+            return !PlaceholderGuess.isKnown(expression, declaredType: type, index: index) && SwiftScanner.literalSpecifier(expression) == nil
+        }
     }
 
     static func placeholders(for site: StringSite) -> [FixPlaceholder] {
