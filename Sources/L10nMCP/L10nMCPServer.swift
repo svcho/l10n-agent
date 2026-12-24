@@ -49,8 +49,12 @@ public struct L10nMCPServer: Sendable {
         await server.withMethodHandler(ListTools.self) { _ in
             .init(tools: tools)
         }
-        await server.withMethodHandler(CallTool.self) { params in
-            await self.call(name: params.name, arguments: params.arguments ?? [:])
+        await server.withMethodHandler(ToolCall.self) { params in
+            switch params.arguments {
+            case .none: return await self.call(name: params.name, arguments: [:])
+            case .some(.object(let arguments)): return await self.call(name: params.name, arguments: arguments)
+            default: return self.failure("arguments must be an object; omit it to call \(params.name) without arguments")
+            }
         }
     }
 

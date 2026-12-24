@@ -271,6 +271,9 @@ struct MCPServerTests {
             #expect(isError == true, "\(argument): \(value)")
             #expect(text(content).contains("\(argument)") && text(content).contains("must be"), "\(text(content))")
         }
+        // The SDK's own `CallTool` reads `"arguments": null` as omission.
+        let result = try await client.send(ToolCall.request(.init(name: "l10n_accept", arguments: .null))).value
+        #expect(result.isError == true && text(result.content).contains("arguments must be an object"), "\(text(result.content))")
         #expect(try bytes(root, ".l10n-agent/fingerprints.json") == fingerprints)
     }
 
@@ -298,6 +301,8 @@ struct MCPServerTests {
     @Test func valuesOutsideTheDeclaredSchemaAreRefused() async throws {
         let root = try makeProject()
         defer { try? FileManager.default.removeItem(at: root) }
+        // A translator that is refused without a request: the test stays offline even when it fails.
+        try "locales: [de]\ntranslator:\n  baseURL: https://translator.invalid\n".write(to: root.appendingPathComponent(".l10n-agent.yml"), atomically: true, encoding: .utf8)
         let client = try await connect(root: root)
         let calls: [(tool: String, arguments: [String: Value], message: String)] = [
             ("l10n_lint", ["scope": "catalog"], "scope must be one of all, code, catalogs"),
