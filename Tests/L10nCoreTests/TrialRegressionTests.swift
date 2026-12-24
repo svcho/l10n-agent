@@ -151,7 +151,7 @@ struct TrialRegressionTests {
                 }
                 """, path: "S.swift")
         let placeholders = sites.map { Fixer.placeholders(for: $0) }
-        #expect(placeholders.map { $0.map(\.specifier) } == [["%u"], ["%lld", "%lf"], ["%hhd"]])
+        #expect(placeholders.map { $0.map(\.specifier) } == [["%u"], ["%lld", "%lf"], ["%d"]])
         #expect(placeholders.allSatisfy { $0.allSatisfy(\.confident) })
     }
 

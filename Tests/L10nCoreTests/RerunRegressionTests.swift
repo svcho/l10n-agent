@@ -758,6 +758,7 @@ struct RerunRegressionTests {
             (#"typealias Int = Int32; struct Page { let count: Int }; let a = Text("\(page.count)")"#, .needsReview),
             (#"typealias Int = Int32; let total: Int = 4; let a = Text("\(total)")"#, .needsReview),
             (#"typealias Int = Int32; let total: Swift.Int = 4; let a = Text("\(total)")"#, .ready),
+            (#"struct Swift { typealias Int = Int32 }; let total: Swift.Int = 4; let a = Text("\(total)")"#, .needsReview),
             (#"let m = (count: Int32(7), on: true); let a = Text("\(m.count)")"#, .needsReview),
             (#"let a = Text("\(n, specifier: "%" + "lld")")"#, .needsReview), (#"let a = Text("\(n, specifier: ("%lld"))")"#, .ready),
             (#"@dynamicMemberLookup struct Record { subscript(dynamicMember name: String) -> String { name } }; let a = Text("\(record.count)")"#, .needsReview),
@@ -821,6 +822,20 @@ struct RerunRegressionTests {
                     catalog: "Sources/Kit/Draft/Localizable.xcstrings", updateCode: true)
                 #expect(result.rejected.isEmpty == !hasOther, "\(isRouted)")
             }
+        }
+    }
+
+    /// What `swiftc -emit-localized-strings` of Xcode 27.3 extracts for a value of each type.
+    @Test func typesHaveTheSpecifierXcodeExtracts() {
+        for (types, specifier) in [
+            (["Int", "Int64"], "%lld"), (["Int32", "Int16", "Int8"], "%d"), (["UInt", "UInt64"], "%llu"), (["UInt32", "UInt16", "UInt8"], "%u"),
+            (["Double", "CGFloat"], "%lf"), (["Float"], "%f"), (["String", "Substring"], "%@"),
+        ] {
+            for type in types { #expect(PlaceholderGuess.guess("value", declaredType: type) == .init(specifier: specifier, confident: true), "\(type)") }
+        }
+        for code in [#"Text("\(level)")"#, #""\(String(localized: "\(level)"))""#] {
+            let sites = SwiftScanner().scan(source: "func label(_ level: Int16) { let a = \(code) }\n", path: "V.swift")
+            #expect(sites.map(\.key) == ["%d"], "\(code)")
         }
     }
 
@@ -998,7 +1013,9 @@ struct RerunRegressionTests {
             ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"), ("-0 as Double", "0.0"), ("-0.0", "-0.0"), ("404 as Int?", "Optional(404)"),
             ("2 as Optional<Double>", "Optional(2.0)"), ("(404 as Int??)!", "Optional(404)"),
             (#""a" as String?"#, #"Optional("a")"#), (#"("a" as String?)!"#, "a"),
-            (#""a" as String??"#, #"Optional(Optional("a"))"#), (#"("a" as Optional<String?>)!"#, #"Optional("a")"#), ("true.self as NSNumber", "1"),
+            (#""a" as String??"#, #"Optional(Optional("a"))"#), (#"("a" as Optional<String?>)!"#, #"Optional("a")"#), (#"("a" as String??)!!"#, "a"),
+            (#""a" as Any?"#, #"Optional("a")"#), ("404 as Any?", "Optional(404)"), (#"("a" as String?) as Any?"#, #"Optional("a")"#), ("((2 as Double??)!)!", "2.0"),
+            (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
             var uses = SwiftScanner.LiteralUses()

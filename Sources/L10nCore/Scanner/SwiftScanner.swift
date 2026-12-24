@@ -179,42 +179,61 @@ public struct SwiftScanner {
         }
     }
 
-    /// The text of a number or `true` in an interpolation.
-    private static func staticValue(_ expression: ExprSyntax, isUnwrapped: Bool = false) -> String? {
+    /// The text an interpolation shows for a number, `true` or a value cast to an optional
+    /// (`Optional(404)`, `Optional("Cancel")`).
+    private static func staticValue(_ expression: ExprSyntax) -> String? {
+        guard let value = knownValue(expression), value.layers > 0 || !value.isString else { return nil }
+        return (0..<value.layers).reduce(value.isString ? value.text.debugDescription : value.text) { shown, _ in "Optional(\(shown))" }
+    }
+
+    /// A literal behind parentheses, casts and `!`, and how many optionals wrap it.
+    private struct KnownValue {
+        var text: String
+        var isString = false
+        var layers = 0
+    }
+
+    private static func knownValue(_ expression: ExprSyntax) -> KnownValue? {
         let value = expression.withoutParentheses
         // `(404 as Int?)!`
-        if let unwrap = value.as(ForceUnwrapExprSyntax.self) { return staticValue(unwrap.expression, isUnwrapped: true) }
-        if let inner = selfBase(of: value) { return staticValue(inner, isUnwrapped: isUnwrapped) }
+        if let unwrap = value.as(ForceUnwrapExprSyntax.self) {
+            guard var inner = knownValue(unwrap.expression), inner.layers > 0 else { return nil }
+            inner.layers -= 1
+            return inner
+        }
+        if let inner = selfBase(of: value) { return knownValue(inner) }
         if let integer = value.as(IntegerLiteralExprSyntax.self) {
             let digits = integer.literal.text.replacing("_", with: "")
             let radix = ["0x": 16, "0o": 8, "0b": 2][digits.prefix(2)]
-            return UInt64(radix == nil ? digits[...] : digits.dropFirst(2), radix: radix ?? 10).map { String($0) }
+            return UInt64(radix == nil ? digits[...] : digits.dropFirst(2), radix: radix ?? 10).map { KnownValue(text: String($0)) }
         }
-        if let float = value.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue.map { String($0) } }
-        if let boolean = value.as(BooleanLiteralExprSyntax.self) { return boolean.literal.text }
-        if let negative = value.as(PrefixOperatorExprSyntax.self), negative.operator.text == "-" { return staticValue(negative.expression).map { $0 == "0" ? $0 : "-" + $0 } }
+        if let float = value.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue.map { KnownValue(text: String($0)) } }
+        if let boolean = value.as(BooleanLiteralExprSyntax.self) { return KnownValue(text: boolean.literal.text) }
+        if let negative = value.as(PrefixOperatorExprSyntax.self), negative.operator.text == "-" {
+            guard let inner = knownValue(negative.expression), !inner.isString, inner.layers == 0 else { return nil }
+            return KnownValue(text: inner.text == "0" ? "0" : "-" + inner.text)
+        }
         // `404 as Int`, but not `404 as Double`.
         if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
             elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
-            let type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined()
+            var type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined()
         {
-            if let text = staticValue(first) { return Self.text(text, as: type, isUnwrapped: isUnwrapped) }
+            var layers = 0
+            while let wrapped = wrappedType(type) { (type, layers) = (wrapped, layers + 1) }
+            if var inner = knownValue(first) {
+                inner.layers = max(inner.layers, layers)
+                if inner.isString { return inner }
+                return Self.text(inner.text, as: type).map { KnownValue(text: $0, layers: inner.layers) }
+            }
             var text = ""
-            // `"Cancel" as String?` shows quotes too.
-            guard var wrapped = wrappedType(type), appendLeadingText(of: first, to: &text) else { return nil }
-            var layers = isUnwrapped ? 0 : 1
-            while let inner = wrappedType(wrapped) { (wrapped, layers) = (inner, layers + 1) }
-            guard layers > 0, ["String", "Swift.String"].contains(wrapped) else { return nil }
-            return (0..<layers).reduce(text.debugDescription) { shown, _ in "Optional(\(shown))" }
+            guard ["String", "Substring", "Character", "Any", "AnyHashable"].contains(type.split(separator: ".").last), appendLeadingText(of: first, to: &text) else { return nil }
+            return KnownValue(text: text, isString: true, layers: layers)
         }
         return nil
     }
 
-    /// What an interpolation shows for a number or boolean cast to `type`: `Optional(404)` for `Int?`.
-    private static func text(_ text: String, as type: String, isUnwrapped: Bool) -> String? {
-        if let wrapped = wrappedType(type) {
-            return Self.text(text, as: wrapped, isUnwrapped: false).map { isUnwrapped ? $0 : "Optional(\($0))" }
-        }
+    /// What an interpolation shows for a number or boolean cast to `type`.
+    private static func text(_ text: String, as type: String) -> String? {
         switch type.split(separator: ".").last {
         case "Double", "CGFloat", "TimeInterval", "Float64": return Double(text).map { String($0) }
         case "Float", "Float32": return Float(text).map { String($0) }
@@ -1557,11 +1576,12 @@ public enum PlaceholderGuess {
         public var confident: Bool
     }
 
-    /// Specifiers `String.LocalizationValue` uses for interpolated values of these types.
+    /// Specifiers `String.LocalizationValue` and `LocalizedStringKey` use for interpolated values of
+    /// these types, as the compiler extracts them.
     public static let typeSpecifiers: [String: String] = [
-        "Int": "%lld", "Int64": "%lld", "Int32": "%d", "Int16": "%hd", "Int8": "%hhd",
-        "UInt": "%llu", "UInt64": "%llu", "UInt32": "%u", "UInt16": "%hu", "UInt8": "%hhu",
-        "Double": "%lf", "Float": "%f", "String": "%@", "Substring": "%@",
+        "Int": "%lld", "Int64": "%lld", "Int32": "%d", "Int16": "%d", "Int8": "%d",
+        "UInt": "%llu", "UInt64": "%llu", "UInt32": "%u", "UInt16": "%u", "UInt8": "%u",
+        "Double": "%lf", "CGFloat": "%lf", "Float": "%f", "String": "%@", "Substring": "%@",
     ]
 
     /// Whether the specifier surely is the one Xcode extracts: the file declares the type, or the
@@ -1569,7 +1589,9 @@ public enum PlaceholderGuess {
     /// checks a key that only the catalog gets.
     static func isKnown(_ expression: String, declaredType: String?, index: ProjectIndex) -> Bool {
         // `typealias Int = Int32`
-        func isShadowed(_ type: String) -> Bool { index.aliases[type] != nil || index.concreteTypes.contains(type) }
+        func isShadowed(_ type: String) -> Bool {
+            type.hasPrefix("Swift.") ? index.declarations.contains("Swift") : index.aliases[type] != nil || index.concreteTypes.contains(type)
+        }
         if let declaredType, typeSpecifiers[declaredType.replacingOccurrences(of: "Swift.", with: "")] != nil { return !isShadowed(declaredType) }
         guard let arguments = Parser.parse(source: "f(\(expression))").statements.first?.item.as(FunctionCallExprSyntax.self)?.arguments,
             let argument = arguments.first, argument.label == nil
