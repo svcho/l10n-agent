@@ -272,9 +272,27 @@ struct MCPServerTests {
             #expect(text(content).contains("\(argument)") && text(content).contains("must be"), "\(text(content))")
         }
         // The SDK's own `CallTool` reads `"arguments": null` as omission.
-        let result = try await client.send(ToolCall.request(.init(name: "l10n_accept", arguments: .null))).value
+        let result = try await client.send(ToolCall.request(params(#"{"name":"l10n_accept","arguments":null}"#))).value
         #expect(result.isError == true && text(result.content).contains("arguments must be an object"), "\(text(result.content))")
+        let unknown = try await client.send(ToolCall.request(params(#"{"name":"l10n_nope","arguments":null}"#))).value
+        #expect(unknown.isError == true && text(unknown.content).contains("Unknown tool"), "\(text(unknown.content))")
         #expect(try bytes(root, ".l10n-agent/fingerprints.json") == fingerprints)
+    }
+
+    /// Everything but `"arguments": null` is decoded as the SDK does.
+    @Test func toolCallsKeepTheSDKsChecks() throws {
+        for json in [#"{"name":"l10n_accept"}"#, #"{"name":"l10n_accept","arguments":{"keys":["a"]},"_meta":{"progressToken":1}}"#] {
+            let decoded = try params(json)
+            #expect(try decoded.call == JSONDecoder().decode(CallTool.Parameters.self, from: Data(json.utf8)))
+            #expect(!decoded.hasNullArguments)
+        }
+        for json in [#"{"name":"l10n_accept","_meta":"bad"}"#, #"{"name":"l10n_accept","arguments":[]}"#, #"{"arguments":{}}"#] {
+            #expect(throws: DecodingError.self, "\(json)") { try params(json) }
+        }
+    }
+
+    func params(_ json: String) throws -> ToolCall.Parameters {
+        try JSONDecoder().decode(ToolCall.Parameters.self, from: Data(json.utf8))
     }
 
     /// Misspelled fields of a list item were dropped while the call reported success.

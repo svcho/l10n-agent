@@ -65,25 +65,30 @@ enum ArgumentSchema {
     }
 }
 
-/// `tools/call` as the SDK's `CallTool`, except that `"arguments": null` is not read as omission.
+/// `tools/call` decoded by the SDK's `CallTool`, which reads `"arguments": null` as omission;
+/// this one also tells the two apart.
 enum ToolCall: Method {
     static let name = CallTool.name
     typealias Result = CallTool.Result
 
     struct Parameters: Codable, Hashable, Sendable {
-        var name: String
-        var arguments: Value?
+        let call: CallTool.Parameters
+        let hasNullArguments: Bool
 
-        init(name: String, arguments: Value? = nil) {
-            self.name = name
-            self.arguments = arguments
+        enum CodingKeys: CodingKey {
+            case arguments
         }
 
         init(from decoder: Decoder) throws {
+            call = try CallTool.Parameters(from: decoder)
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            name = try container.decode(String.self, forKey: .name)
-            // Not `? … : nil`: `Value` has a `nil` literal of its own, which means `null`.
-            if container.contains(.arguments) { arguments = try container.decode(Value.self, forKey: .arguments) }
+            hasNullArguments = container.contains(.arguments) && call.arguments == nil
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try call.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            if hasNullArguments { try container.encodeNil(forKey: .arguments) }
         }
     }
 }
