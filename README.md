@@ -228,7 +228,7 @@ or in `.mcp.json`:
 { "mcpServers": { "l10n-agent": { "command": "l10n-agent", "args": ["mcp"] } } }
 ```
 
-Tools: `l10n_lint`, `l10n_status`, `l10n_plan_fixes`, `l10n_apply_fixes`, `l10n_translate`, `l10n_set_translations`, `l10n_add_keys` (also `shouldTranslate: false` for *Don't translate* keys), `l10n_accept`, `l10n_migrate_strings`, `l10n_remove_keys` (unused keys only; there is no force over MCP), `l10n_rename_key`. Arguments that do not match the schema a tool declares are refused before anything runs: undeclared or misspelled names (also inside list items, such as `keys[0].should_translate`), missing or wrongly typed values, unknown `scope` values, and an explicit `null` (omit an optional argument instead).
+Tools: `l10n_lint`, `l10n_status`, `l10n_plan_fixes`, `l10n_apply_fixes`, `l10n_translate`, `l10n_set_translations`, `l10n_add_keys` (also `shouldTranslate: false` for *Don't translate* keys), `l10n_accept`, `l10n_migrate_strings`, `l10n_remove_keys` (unused keys only; there is no force over MCP), `l10n_rename_key`. Arguments that do not match the schema a tool declares are refused before anything runs: undeclared or misspelled names (also inside list items, such as `keys[0].should_translate`), missing or wrongly typed values, unknown `scope` values, and an explicit `null` (omit an optional argument instead). Fields inside a fix plan are checked by `l10n_apply_fixes` itself.
 
 An agent can lint, plan fixes, rename keys or improve comments in the plan, and apply it. It can then run the local translator or supply its own translations. Its translations are validated for placeholder parity, accepted only for target locales, and written as `needs_review`. All paths are confined to the project root, including through symlinks.
 
