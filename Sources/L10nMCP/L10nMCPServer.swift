@@ -263,20 +263,12 @@ public struct L10nMCPServer: Sendable {
     }
 
     func call(name: String, arguments: [String: Value]) async -> CallTool.Result {
-        // Arguments the tool does not declare are refused, never silently ignored (there is,
-        // for example, deliberately no `force` for l10n_remove_keys).
-        if let tool = Self.tools.first(where: { $0.name == name }), case .object(let schema) = tool.inputSchema,
-            case .object(let properties)? = schema["properties"]
+        // Arguments that do not match the declared schema are refused, never silently ignored
+        // (there is, for example, deliberately no `force` for l10n_remove_keys).
+        if let tool = Self.tools.first(where: { $0.name == name }),
+            let problem = ArgumentSchema.problem(tool: name, arguments: arguments, schema: tool.inputSchema)
         {
-            let unknown = Set(arguments.keys).subtracting(properties.keys)
-            if !unknown.isEmpty {
-                return failure("Unknown argument(s) for \(name): \(unknown.sorted().joined(separator: ", "))")
-            }
-        }
-        // `catalog` is optional, but an explicit null is not the same as omitting it: decoding
-        // would turn both into nil and silently widen acceptance to every catalog.
-        if name == "l10n_accept", let catalog = arguments["catalog"], catalog.stringValue == nil {
-            return failure("catalog must be a string when supplied; omit it to accept every matching catalog")
+            return failure(problem)
         }
         guard Self.mutatingTools.contains(name) else {
             return await perform(name: name, arguments: arguments)

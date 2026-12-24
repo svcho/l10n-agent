@@ -259,4 +259,82 @@ struct MCPServerTests {
         #expect(text(content).contains("string"))
         #expect(try bytes(root, ".l10n-agent/fingerprints.json") == fingerprints)
     }
+
+    /// A `null` selector is not omission: `keys: null` accepted every key.
+    @Test func acceptRefusesNullSelectors() async throws {
+        let (root, client) = try await makeStaleTwoCatalogProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fingerprints = try bytes(root, ".l10n-agent/fingerprints.json")
+
+        for (argument, value) in [("keys", Value.null), ("locales", .null), ("keys", [.null]), ("keys", "color.name.blue")] {
+            let (content, isError) = try await client.callTool(name: "l10n_accept", arguments: [argument: value])
+            #expect(isError == true, "\(argument): \(value)")
+            #expect(text(content).contains("\(argument)") && text(content).contains("must be"), "\(text(content))")
+        }
+        #expect(try bytes(root, ".l10n-agent/fingerprints.json") == fingerprints)
+    }
+
+    /// Misspelled fields of a list item were dropped while the call reported success.
+    @Test func undeclaredFieldsOfListItemsAreRefusedBeforeAnythingIsWritten() async throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await connect(root: root)
+        let catalog = try bytes(root, "App/Localizable.xcstrings")
+
+        let (added, addError) = try await client.callTool(
+            name: "l10n_add_keys",
+            arguments: ["keys": [["key": "profile.name", "value": "Name"], ["key": "list.separator", "value": "•", "should_translate": false]]])
+        #expect(addError == true)
+        #expect(text(added).contains("Unknown argument(s) for l10n_add_keys: keys[1].should_translate"), "\(text(added))")
+
+        let (set, setError) = try await client.callTool(
+            name: "l10n_set_translations",
+            arguments: ["translations": [["key": "home.title", "locale": "de", "value": "Start", "catalogue": "App/Localizable.xcstrings"]]])
+        #expect(setError == true)
+        #expect(text(set).contains("translations[0].catalogue"), "\(text(set))")
+        #expect(try bytes(root, "App/Localizable.xcstrings") == catalog)
+    }
+
+    @Test func valuesOutsideTheDeclaredSchemaAreRefused() async throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await connect(root: root)
+        let calls: [(tool: String, arguments: [String: Value], message: String)] = [
+            ("l10n_lint", ["scope": "catalog"], "scope must be one of all, code, catalogs"),
+            ("l10n_translate", ["dry_run": .null], "dry_run must be a boolean, not null"),
+            ("l10n_rename_key", ["from": "home.title"], "Missing argument(s) for l10n_rename_key: to"),
+            ("l10n_set_translations", ["translations": [["key": "home.title"]]], "Missing argument(s) for l10n_set_translations: translations[0].locale"),
+            (
+                "l10n_set_translations", ["translations": [["key": "home.title", "locale": "de", "forms": ["other": 1]]]],
+                "translations[0].forms.other must be a string, not a number"
+            ),
+        ]
+        for call in calls {
+            let (content, isError) = try await client.callTool(name: call.tool, arguments: call.arguments)
+            #expect(isError == true && text(content).contains(call.message), "\(call.tool): \(text(content))")
+        }
+
+        // The SDK decodes `data:` URLs to their own case; they are strings all the same.
+        let (content, isError) = try await client.callTool(
+            name: "l10n_add_keys", arguments: ["keys": [["key": "profile.sample", "value": .data(mimeType: "text/plain", Data("x".utf8))]]])
+        #expect(isError == false && text(content).contains("profile.sample"), "\(text(content))")
+    }
+
+    /// Every keyword a tool declares must be one the server enforces.
+    @Test func declaredSchemasUseOnlyEnforcedKeywords() {
+        func check(_ schema: Value, _ path: String) {
+            guard case .object(let object) = schema else {
+                Issue.record("\(path) is not an object schema")
+                return
+            }
+            let unknown = Set(object.keys).subtracting(["type", "enum", "required", "properties", "additionalProperties", "items", "description"])
+            #expect(unknown.isEmpty, "\(path): \(unknown.sorted())")
+            let type = object["type"]?.stringValue ?? ""
+            #expect(["object", "array", "string", "boolean"].contains(type), "\(path): type \(type)")
+            for (name, property) in object["properties"]?.objectValue ?? [:] { check(property, "\(path).\(name)") }
+            if let items = object["items"] { check(items, "\(path)[]") }
+            if let additional = object["additionalProperties"], additional != false { check(additional, "\(path).*") }
+        }
+        for tool in L10nMCPServer.tools { check(tool.inputSchema, tool.name) }
+    }
 }
