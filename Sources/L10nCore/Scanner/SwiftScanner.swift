@@ -203,10 +203,10 @@ public struct SwiftScanner {
                 case "Float16": return Float16(text).map { String($0) }
             #endif
             case "Decimal", "NSNumber", "NSDecimalNumber":
-                if UInt64(text) != nil { return text }
-                if first.withoutParentheses.is(BooleanLiteralExprSyntax.self) { return text == "true" ? "1" : "0" }
+                if UInt64(text) != nil || Int64(text) != nil { return text }
+                if text == "true" || text == "false" { return text == "true" ? "1" : "0" }
                 // `Decimal` traps on infinity.
-                guard let number = Double(text), number.magnitude < 1e100 else { return nil }
+                guard let number = Double(text), number.isFinite else { return nil }
                 return type.hasSuffix("NSNumber") ? "\(NSNumber(value: number))" : "\(Decimal(number))"
             default: return type.hasSuffix("?") || type.contains("<") ? nil : text  // `Optional(404)`
             }

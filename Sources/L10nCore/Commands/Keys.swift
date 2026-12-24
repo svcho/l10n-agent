@@ -162,9 +162,12 @@ public enum KeysCommand {
                 found += symbols.count
                 edits += symbols.map { ($0, newSymbol) }
                 if found > foundBefore {
-                    // A route to this catalog settles which one the lookups read.
+                    // A route to this catalog settles which one the lookups read. Symbols break the
+                    // build of any target that compiles the file and generates them from another one.
                     let isSettled = !isShared && project.routedCatalogDirectory(for: file) != nil
-                    let others = isSettled ? [] : owners.filter { $0.standardizedFileURL != target.url.standardizedFileURL }
+                    let compiling = project.xcode.targets.filter { $0.contains(file) }
+                    let others = owners.filter { $0.standardizedFileURL != target.url.standardizedFileURL }
+                        .filter { other in !isSettled || !symbols.isEmpty && compiling.contains { $0.contains(other) } }
                     if let other = others.first(where: { catalogs.mayServe([old, new], symbols: !symbols.isEmpty, $0) }) ?? (isShared ? others.first ?? target.url : nil) {
                         shared.append("\(relative) (\(project.relativePath(other)))")
                     }

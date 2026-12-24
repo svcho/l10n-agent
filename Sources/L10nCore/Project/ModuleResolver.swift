@@ -16,7 +16,13 @@ final class ModuleResolver {
         /// Whose bundles have the catalog.
         func module(reading catalog: URL) -> SwiftScanner.Module {
             let users = targets.filter { $0.contains(catalog) }
-            if isAppCode, users.isEmpty || owners.isEmpty { return users.isEmpty || users.contains(where: \.kind.hasMainBundle) ? .app : .unresolved }
+            if owners.isEmpty { return users.isEmpty || users.contains(where: \.kind.hasMainBundle) ? .app : .unresolved }
+            // No target has a catalog of the table: the project does not tell.
+            if isAppCode, users.isEmpty,
+                !project.catalogURLs.contains(where: { other in other.lastPathComponent == catalog.lastPathComponent && owners.contains { $0.contains(other) } })
+            {
+                return .app
+            }
             let isMain = owners.allSatisfy { isInMainBundle(catalog, of: $0, project: project) }
             // A widget that compiles `Shared.swift` too may have a `Localizable` of its own, or none
             // and show the key itself.
@@ -42,11 +48,10 @@ final class ModuleResolver {
     }
 
     /// Whether `Bundle.main` surely has the catalog in code of a target, or of a package (`nil`):
-    /// all apps that may run it bundle the catalog, or the project has just one and does not tell.
+    /// all apps that may run it bundle the catalog, or no Xcode project tells.
     private func isInMainBundle(_ catalog: URL, of target: XcodeSettings.Target?, project: Project) -> Bool {
         guard let hosts = project.xcode.hosts(of: target) else { return false }
-        if !project.xcode.targets.contains(where: { $0.contains(catalog) }) { return hosts.count <= 1 }
-        return !hosts.isEmpty && hosts.allSatisfy { bundles(catalog, in: $0, project: project) }
+        return hosts.isEmpty ? project.xcode.targets.isEmpty : hosts.allSatisfy { bundles(catalog, in: $0, project: project) }
     }
 
     /// Whether the catalog is the only one of its table a target bundles. Several, one for each

@@ -592,7 +592,8 @@ struct RerunRegressionTests {
     }
 
     @Test func targetsWithACatalogForEachPlatformAreAmbiguous() throws {
-        for (files, isRenamed) in [("B2, B7", true), ("B1, B2, B7", false)] {
+        // The last two leave the catalog out of the app, which bundles another or none.
+        for (files, isRenamed) in [("B2, B7", true), ("B1, B2, B7", false), ("B1, B7", false), ("B7", false)] {
             for route in ["", "catalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppB/Localizable.xcstrings\n"] {
                 let root = try twoApps(files: [
                     "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub"))""#, ".l10n-agent.yml": route,
@@ -603,9 +604,41 @@ struct RerunRegressionTests {
                     .write(to: pbxproj, atomically: true, encoding: .utf8)
                 let result = try KeysCommand.rename(
                     project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "AppB/Localizable.xcstrings", updateCode: true)
-                #expect(result.rejected.isEmpty == (isRenamed && !route.isEmpty), "\(files) \(route)")
+                #expect(result.rejected.isEmpty == isRenamed || route.isEmpty, "\(files) \(route)")
+                let source = try String(contentsOf: root.appendingPathComponent("AppA/Lookup.swift"), encoding: .utf8)
+                #expect(source.contains("home.new") == (isRenamed && !route.isEmpty), "\(files) \(route)")
             }
         }
+    }
+
+    @Test func routedSymbolsOfSeveralCatalogsAreNotRenamed() throws {
+        for (files, isRenamed) in [("B2, B7", true), ("B1, B2, B7", false)] {
+            for code in ["let a = String(localized: .homeSub)\n", #"let a = "\(String(localized: .homeSub))""#] {
+                let root = try twoApps(files: [
+                    "AppA/Lookup.swift": code, "AppB/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                    ".l10n-agent.yml": "codeStyle: symbols\ncatalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppB/Localizable.xcstrings\n",
+                ])
+                let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+                try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B1, B7)", with: "files = (\(files))")
+                    .write(to: pbxproj, atomically: true, encoding: .utf8)
+                let result = try KeysCommand.rename(
+                    project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "AppB/Localizable.xcstrings", updateCode: true)
+                #expect(result.rejected.isEmpty == isRenamed, "\(files) \(code)")
+            }
+        }
+    }
+
+    @Test func catalogsNoTargetBundlesAreNotReadNextToABundledOne() throws {
+        let root = try twoApps(files: [
+            "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub"))""#,
+            "AppB/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+        ])
+        // The app bundles `AppB/Localizable.xcstrings`; the one next to the code is a draft.
+        let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+        try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B1, B7)", with: "files = (B2, B7)")
+            .write(to: pbxproj, atomically: true, encoding: .utf8)
+        let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+        #expect(!result.rejected.isEmpty)
     }
 
     @Test func hostCatalogsStayProtectedWhateverElseReadsAFile() throws {
@@ -739,7 +772,8 @@ struct RerunRegressionTests {
         for (value, text) in [
             ("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2"),
             ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"), ("1.0 as Decimal", "1"), ("1.5 as NSNumber", "1.5"),
-            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"),
+            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"), ("true.self as NSNumber", "1"),
+            ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = \"\\(\(value)) items\"")
