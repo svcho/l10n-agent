@@ -202,9 +202,12 @@ public struct SwiftScanner {
             #if arch(arm64)
                 case "Float16": return Float16(text).map { String($0) }
             #endif
-            case "Decimal": return UInt64(text) != nil ? text : Double(text).map { Decimal($0).description }
-            case "NSNumber", "NSDecimalNumber":
-                return UInt64(text) != nil ? text : Double(text).map { type.hasSuffix("NSNumber") ? "\(NSNumber(value: $0))" : "\(NSDecimalNumber(value: $0))" }
+            case "Decimal", "NSNumber", "NSDecimalNumber":
+                if UInt64(text) != nil { return text }
+                if first.withoutParentheses.is(BooleanLiteralExprSyntax.self) { return text == "true" ? "1" : "0" }
+                // `Decimal` traps on infinity.
+                guard let number = Double(text), number.magnitude < 1e100 else { return nil }
+                return type.hasSuffix("NSNumber") ? "\(NSNumber(value: number))" : "\(Decimal(number))"
             default: return type.hasSuffix("?") || type.contains("<") ? nil : text  // `Optional(404)`
             }
         }

@@ -20,7 +20,7 @@ final class ModuleResolver {
             let isMain = owners.allSatisfy { isInMainBundle(catalog, of: $0, project: project) }
             // A widget that compiles `Shared.swift` too may have a `Localizable` of its own, or none
             // and show the key itself.
-            return owners.allSatisfy { $0.contains(catalog) } ? (isMain ? .app : .framework) : (isMain ? .withAppCatalog : .unresolved)
+            return owners.allSatisfy { bundles(catalog, in: $0, project: project) } ? (isMain ? .app : .framework) : (isMain ? .withAppCatalog : .unresolved)
         }
         if let route = project.routedCatalogDirectory(for: file) {
             // Other tables in the folder may belong to other targets, and a widget that compiles
@@ -33,7 +33,8 @@ final class ModuleResolver {
         // The catalog next to a file may be that of another target.
         let catalogs = project.catalogURLs(forTable: table, file: file)
         if owners.contains(where: { $0.kind == .framework }) {
-            return owners.allSatisfy { $0.kind == .framework } && catalogs.allSatisfy { catalog in owners.allSatisfy { $0.contains(catalog) } } ? .framework : .unresolved
+            return owners.allSatisfy { $0.kind == .framework } && catalogs.allSatisfy { catalog in owners.allSatisfy { bundles(catalog, in: $0, project: project) } }
+                ? .framework : .unresolved
         }
         if catalogs.isEmpty { return isAppCode ? .app : .unresolved }
         let modules = Set(catalogs.map(module(reading:)))
@@ -45,7 +46,16 @@ final class ModuleResolver {
     private func isInMainBundle(_ catalog: URL, of target: XcodeSettings.Target?, project: Project) -> Bool {
         guard let hosts = project.xcode.hosts(of: target) else { return false }
         if !project.xcode.targets.contains(where: { $0.contains(catalog) }) { return hosts.count <= 1 }
-        return !hosts.isEmpty && hosts.allSatisfy { $0.contains(catalog) }
+        return !hosts.isEmpty && hosts.allSatisfy { bundles(catalog, in: $0, project: project) }
+    }
+
+    /// Whether the catalog is the only one of its table a target bundles. Several, one for each
+    /// platform, leave open which one a build reads.
+    private func bundles(_ catalog: URL, in target: XcodeSettings.Target, project: Project) -> Bool {
+        target.contains(catalog)
+            && !project.catalogURLs.contains {
+                $0.lastPathComponent == catalog.lastPathComponent && $0.standardizedFileURL.path != catalog.standardizedFileURL.path && target.contains($0)
+            }
     }
 
     /// A package reads only the catalogs of its target, or the app's by a route.

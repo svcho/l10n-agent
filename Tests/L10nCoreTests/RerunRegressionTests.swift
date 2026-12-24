@@ -591,6 +591,23 @@ struct RerunRegressionTests {
         #expect(!(try KeysCommand.remove(project: try Project.discover(root: root), keys: ["home.sub"]).rejected.isEmpty))
     }
 
+    @Test func targetsWithACatalogForEachPlatformAreAmbiguous() throws {
+        for (files, isRenamed) in [("B2, B7", true), ("B1, B2, B7", false)] {
+            for route in ["", "catalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppB/Localizable.xcstrings\n"] {
+                let root = try twoApps(files: [
+                    "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub"))""#, ".l10n-agent.yml": route,
+                    "AppB/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                ])
+                let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+                try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B1, B7)", with: "files = (\(files))")
+                    .write(to: pbxproj, atomically: true, encoding: .utf8)
+                let result = try KeysCommand.rename(
+                    project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "AppB/Localizable.xcstrings", updateCode: true)
+                #expect(result.rejected.isEmpty == (isRenamed && !route.isEmpty), "\(files) \(route)")
+            }
+        }
+    }
+
     @Test func hostCatalogsStayProtectedWhateverElseReadsAFile() throws {
         let nested = #"let a = "\(String(localized: "home.sub"))""#
         let empty = TestSupport.catalogJSON([:])
@@ -702,6 +719,11 @@ struct RerunRegressionTests {
     }
 
     @Test func numbersInsideInterpolationsAreText() {
+        for number in ["1e309", "1e300", "-1e309", "1e-300"] {
+            var uses = SwiftScanner.LiteralUses()
+            uses.add(source: "let a = \"\\(\(number) as Decimal) \\(\(number) as NSNumber) \\(\(number) as Float)\"")
+            #expect(!uses.mayUse("home.sub"))
+        }
         for (literal, isUse) in [
             (#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\((404)) Not Found""#, true), (#""\((404).self) Not Found""#, true),
             (#""\(404 as Int) Not Found""#, true), (#""\(404 as Double) Not Found""#, false),
@@ -717,7 +739,7 @@ struct RerunRegressionTests {
         for (value, text) in [
             ("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2"),
             ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"), ("1.0 as Decimal", "1"), ("1.5 as NSNumber", "1.5"),
-            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"),
+            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"),
         ] {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = \"\\(\(value)) items\"")
