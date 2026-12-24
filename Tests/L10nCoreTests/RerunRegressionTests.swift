@@ -755,6 +755,7 @@ struct RerunRegressionTests {
             (#"struct Metrics { let count: Int32 }; let a = "\(Text("\(metrics.count)"))""#, .needsReview), (#"let a = Text("\(short(items.count))")"#, .needsReview),
             (#"let a = Text("\(items?.count)")"#, .needsReview), (#"let m = (count: Int32(7), on: true); let a = Text("\(m.count)")"#, .needsReview),
             (#"let a = Text("\(n, specifier: "%" + "lld")")"#, .needsReview), (#"let a = Text("\(n, specifier: ("%lld"))")"#, .ready),
+            (#"@dynamicMemberLookup struct Record { subscript(dynamicMember name: String) -> String { name } }; let a = Text("\(record.count)")"#, .needsReview),
         ] {
             let root = try TestSupport.makeProject(["App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": code + "\n"])
             let items = try Fixer(project: try Project.discover(root: root)).plan().items.filter { $0.doNotTranslate == true }
@@ -821,7 +822,7 @@ struct RerunRegressionTests {
     @Test func literalsInKeysHaveTheSpecifierXcodeExtracts() {
         for (value, specifier) in [
             ("42", "%lld"), ("(42)", "%lld"), ("1_000", "%lld"), ("0x20", "%lld"), ("-7", "%lld"), ("2.5", "%lf"), ("-(2.5)", "%lf"), ("1e3", "%lf"), (#""a""#, "%@"),
-            (#""abc".count"#, "%lld"), (#""a" + name"#, "%@"),
+            (#""abc".count"#, "%lld"), ("(items.count /* loaded */)", "%lld"), ("items?.count", "%lld"), (#""a" + name"#, "%@"),
         ] {
             #expect(PlaceholderGuess.guess(value) == .init(specifier: specifier, confident: true), "\(value)")
         }
@@ -975,7 +976,7 @@ struct RerunRegressionTests {
         for (literal, isUse) in [
             (#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\((404)) Not Found""#, true), (#""\((404).self) Not Found""#, true),
             (#""\(404 as Int) Not Found""#, true), (#""\((404 as Int?)!) Not Found""#, true), (#""\((404 as Double?)!) Not Found""#, false),
-            (#""\((404 as Optional<Int>)!) Not Found""#, true), (#""\((404 as Int?).self!) Not Found""#, true),
+            (#""\(404 as Int?) Not Found""#, false), (#""\((404 as Optional<Int>)!) Not Found""#, true), (#""\((404 as Int?).self!) Not Found""#, true),
             (#""\(404 as Double) Not Found""#, false),
             (#""\(4 + 4) Not Found""#, false), (#""\(405) Not Found""#, false),
         ] {
@@ -989,7 +990,9 @@ struct RerunRegressionTests {
         for (value, text) in [
             ("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2"),
             ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"), ("1.0 as Decimal", "1"), ("1.5 as NSNumber", "1.5"),
-            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"), ("-0 as Double", "0.0"), ("-0.0", "-0.0"), ("true.self as NSNumber", "1"),
+            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"), ("-0 as Double", "0.0"), ("-0.0", "-0.0"), ("404 as Int?", "Optional(404)"),
+            ("2 as Optional<Double>", "Optional(2.0)"), ("(404 as Int??)!", "Optional(404)"),
+            (#""a" as String?"#, #"Optional("a")"#), (#"("a" as String?)!"#, "a"), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
             var uses = SwiftScanner.LiteralUses()

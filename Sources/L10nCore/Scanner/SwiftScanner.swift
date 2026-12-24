@@ -196,26 +196,43 @@ public struct SwiftScanner {
         // `404 as Int`, but not `404 as Double`.
         if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
             elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
-            var type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined(), let text = staticValue(first)
+            let type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined()
         {
-            if isUnwrapped, type.hasSuffix("?") { type.removeLast() }
-            if isUnwrapped, let wrapped = type.wholeMatch(of: /(?:Swift\.)?Optional<(.+)>/) { type = String(wrapped.1) }
-            switch type.split(separator: ".").last {
-            case "Double", "CGFloat", "TimeInterval", "Float64": return Double(text).map { String($0) }
-            case "Float", "Float32": return Float(text).map { String($0) }
-            #if arch(arm64)
-                case "Float16": return Float16(text).map { String($0) }
-            #endif
-            case "Decimal", "NSNumber", "NSDecimalNumber":
-                if UInt64(text) != nil || Int64(text) != nil { return text }
-                if text == "true" || text == "false" { return text == "true" ? "1" : "0" }
-                // `Decimal` traps on infinity.
-                guard let number = Double(text), number.isFinite else { return nil }
-                return type.hasSuffix("NSNumber") ? "\(NSNumber(value: number))" : "\(Decimal(number))"
-            default: return type.hasSuffix("?") || type.contains("<") ? nil : text  // `Optional(404)`
+            if let text = staticValue(first) { return Self.text(text, as: type, isUnwrapped: isUnwrapped) }
+            var text = ""
+            // `"Cancel" as String?` shows quotes too.
+            if !isUnwrapped, let wrapped = wrappedType(type), ["String", "Swift.String"].contains(wrapped), appendLeadingText(of: first, to: &text) {
+                return "Optional(\(text.debugDescription))"
             }
         }
         return nil
+    }
+
+    /// What an interpolation shows for a number or boolean cast to `type`: `Optional(404)` for `Int?`.
+    private static func text(_ text: String, as type: String, isUnwrapped: Bool) -> String? {
+        if let wrapped = wrappedType(type) {
+            return Self.text(text, as: wrapped, isUnwrapped: false).map { isUnwrapped ? $0 : "Optional(\($0))" }
+        }
+        switch type.split(separator: ".").last {
+        case "Double", "CGFloat", "TimeInterval", "Float64": return Double(text).map { String($0) }
+        case "Float", "Float32": return Float(text).map { String($0) }
+        #if arch(arm64)
+            case "Float16": return Float16(text).map { String($0) }
+        #endif
+        case "Decimal", "NSNumber", "NSDecimalNumber":
+            if UInt64(text) != nil || Int64(text) != nil { return text }
+            if text == "true" || text == "false" { return text == "true" ? "1" : "0" }
+            // `Decimal` traps on infinity.
+            guard let number = Double(text), number.isFinite else { return nil }
+            return type.hasSuffix("NSNumber") ? "\(NSNumber(value: number))" : "\(Decimal(number))"
+        default: return type.contains("<") ? nil : text
+        }
+    }
+
+    /// `Int` for `Int?` and `Optional<Int>`.
+    private static func wrappedType(_ type: String) -> String? {
+        if type.hasSuffix("?") { return String(type.dropLast()) }
+        return type.wholeMatch(of: /(?:Swift\.)?Optional<(.+)>/).map { String($0.1) }
     }
 
     /// Appends the static text `expression` starts with (literals, parentheses, casts, `+`) and
@@ -1558,18 +1575,18 @@ public enum PlaceholderGuess {
             return option.expression.withoutParentheses.as(StringLiteralExprSyntax.self)?.representedLiteralValue != nil
         }
         guard arguments.count == 1 else { return false }
-        if literalSpecifier(of: expression) != nil { return true }
-        let value = argument.expression.withoutParentheses
-        guard let member = value.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "count", member.base != nil else { return false }
+        guard parsedSpecifier(of: expression) != nil else { return false }
+        guard argument.expression.withoutParentheses.is(MemberAccessExprSyntax.self) else { return true }
         return !index.hasOtherCount && !index.hasUnreadDeclarations && !expression.contains("?.")
     }
 
-    /// The specifier of a literal: `42`, `(1_000)`, `-0.5`, `"text"`.
-    private static func literalSpecifier(of expression: String) -> String? {
-        guard let first = expression.first(where: { !$0.isWhitespace }), first.isNumber || "(-\"#".contains(first) else { return nil }
+    /// The specifier of a literal (`42`, `(1_000)`, `-0.5`, `"text"`) or of `items.count`.
+    private static func parsedSpecifier(of expression: String) -> String? {
+        guard let first = expression.first(where: { !$0.isWhitespace }), first.isNumber || "(-\"#".contains(first) || expression.contains("count") else { return nil }
         guard let item = Parser.parse(source: "(\(expression))").statements.first?.item.as(ExprSyntax.self) else { return nil }
         let value = item.withoutParentheses
         if value.is(StringLiteralExprSyntax.self) { return "%@" }
+        if let member = value.as(MemberAccessExprSyntax.self) { return APITables.unescaped(member.declName.baseName) == "count" && member.base != nil ? "%lld" : nil }
         let number = value.as(PrefixOperatorExprSyntax.self).flatMap { $0.operator.text == "-" ? $0.expression.withoutParentheses : nil } ?? value
         return number.is(IntegerLiteralExprSyntax.self) ? "%lld" : number.is(FloatLiteralExprSyntax.self) ? "%lf" : nil
     }
@@ -1580,8 +1597,8 @@ public enum PlaceholderGuess {
             return Guess(specifier: specifier, confident: true)
         }
         let trimmed = expression.trimmingCharacters(in: .whitespaces)
-        if let specifier = literalSpecifier(of: trimmed) { return Guess(specifier: specifier, confident: true) }
-        if trimmed.hasSuffix(".count") || trimmed.hasSuffix(".count)") { return Guess(specifier: "%lld", confident: true) }
+        if let specifier = parsedSpecifier(of: trimmed) { return Guess(specifier: specifier, confident: true) }
+        if trimmed.hasSuffix(".count)") { return Guess(specifier: "%lld", confident: true) }
         if trimmed.hasPrefix("\"") { return Guess(specifier: "%@", confident: true) }
         let lastIdentifier = trimmed.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" }).last.map(String.init) ?? trimmed
         let word = APITables.lastCamelWord(lastIdentifier)

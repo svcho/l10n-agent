@@ -326,6 +326,17 @@ private final class IndexVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    /// `record.count` may go to `subscript(dynamicMember:)`.
+    override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
+        if node.attributeName.trimmedDescription.hasSuffix("dynamicMemberLookup") { hasOtherCount = true }
+        return .visitChildren
+    }
+
+    override func visit(_ node: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
+        noteCount(node.name, nil, isInteger: false)
+        return .visitChildren
+    }
+
     /// `(count: Int32(7), enabled: true)`
     override func visit(_ node: TupleExprSyntax) -> SyntaxVisitorContinueKind {
         for element in node.elements {
