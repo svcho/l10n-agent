@@ -485,7 +485,7 @@ public struct Linter {
         let url = catalog.url.standardizedFileURL
         return project.swiftFiles.filter { file in
             let candidates = project.servingCatalogURLs(forTable: catalog.tableName, file: file).map(\.standardizedFileURL)
-            return candidates.contains(url) || candidates.isEmpty || modules.isUnderPackage(file, project: project)
+            return candidates.contains(url) || project.catalogURLs(forTable: catalog.tableName, file: file).isEmpty || modules.isUnderPackage(file, project: project)
         }
     }
 

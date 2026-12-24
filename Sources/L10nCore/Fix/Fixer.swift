@@ -71,11 +71,13 @@ public struct Fixer {
                 if site.kind == .nonText, let key = site.key {
                     // No code change: the extracted key becomes a "Don't translate" entry.
                     let isGuessed = Self.guessesKey(of: site, index: linter.index)
+                    let hasText = Self.hasText(key, in: catalog)
                     items.append(
                         FixItem(
                             id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
-                            status: isGuessed ? .needsReview : .ready,
-                            reason: isGuessed ? "placeholder types are guessed from names; confirm that Xcode extracts \"\(key)\"" : nil,
+                            status: hasText ? .skipped : isGuessed ? .needsReview : .ready,
+                            reason: hasText
+                                ? "\(catalogPath) has text for \"\(key)\"" : isGuessed ? "placeholder types are guessed from names; confirm that Xcode extracts \"\(key)\"" : nil,
                             original: site.originalCode, key: key, comment: "", sourceValue: key,
                             placeholders: [], catalog: catalogPath, replacement: site.originalCode, context: site.context,
                             api: site.api, role: site.role, enclosingType: site.enclosingType, range: site.replaceRange,
@@ -197,7 +199,15 @@ public struct Fixer {
         for case .expression(let expression) in site.segments where SwiftScanner.hasInterpolationOptions(expression) {
             return "a generated symbol cannot format \\(\(expression)); rewrite manually"
         }
+        if let type = site.typeHints.compactMap(\.self).first(where: { PlaceholderGuess.hasNoSymbolArgument($0) }) {
+            return "a generated symbol takes no \(type); convert the value and rewrite manually"
+        }
         return nil
+    }
+
+    /// Whether the source value of `key` is text to translate (`404` → "Page not found").
+    private static func hasText(_ key: String, in catalog: StringCatalog) -> Bool {
+        catalog.entry(key)?.localization(catalog.sourceLanguage)?.hasTranslatableText() == true
     }
 
     /// Whether the key of a literal has a specifier that is only guessed.
@@ -264,15 +274,15 @@ public struct Fixer {
     /// `nil` when several catalogs could own the file and nothing disambiguates them.
     func catalogURL(for site: StringSite, fileURL: URL) -> URL? {
         let inPackage = PackageTarget.directory(for: fileURL, root: project.root) != nil
+        // A key that stays in the code is read from its own table only, whatever `catalog:` says.
+        func holds(_ catalog: URL) -> Bool { site.kind != .nonText || catalog.deletingPathExtension().lastPathComponent == "Localizable" }
         if site.table == nil, !inPackage {
             // No explicit table: the configured catalog, else the file's default catalog
             // (nearest Localizable.xcstrings, or the project's only catalog).
-            if let configured = project.config.catalog {
-                return project.root.appendingPathComponent(configured).standardizedFileURL
-            }
+            if let configured = project.config.catalog.map({ project.root.appendingPathComponent($0).standardizedFileURL }), holds(configured) { return configured }
             let localizable = project.catalogURLs(forTable: "Localizable", file: fileURL)
             if localizable.count == 1 { return localizable[0] }
-            if localizable.isEmpty, let fallback = project.defaultCatalogURL(for: fileURL),
+            if localizable.isEmpty, let fallback = project.defaultCatalogURL(for: fileURL), holds(fallback),
                 PackageTarget.directory(for: fallback, root: project.root) == nil
             {
                 return fallback
@@ -547,7 +557,10 @@ public struct Fixer {
                 item.placeholders = []
                 item.replacement = site.originalCode
                 item.doNotTranslate = true
-                _ = try loadCatalog(catalogPath, into: &prepared)
+                guard !Self.hasText(key, in: try loadCatalog(catalogPath, into: &prepared)) else {
+                    skip("\(catalogPath) has text for \"\(key)\"")
+                    continue
+                }
                 prepared.accepted.append((index, item))
                 continue
             }

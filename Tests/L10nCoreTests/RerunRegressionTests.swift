@@ -1106,6 +1106,8 @@ struct RerunRegressionTests {
             (#"(try? "a")!"#, "a"), (#"try! "a""#, "a"), (#"("a" as String?) as? String"#, #"Optional("a")"#),
             (#"("a" as String) as NSString?"#, "Optional(a)"),
             (#""a" as NSString"#, "a"),
+            ("404 as Int as Any", "404"), ("2 as Double as Any?", "Optional(2.0)"), (#""a" as NSString as Any?"#, "Optional(a)"), ("try! 404", "404"),
+            ("await 404 as Double", "404.0"), ("unsafe 404", "404"), ("try await 404 as Int?", "Optional(404)"),
             (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
@@ -1224,7 +1226,7 @@ struct RerunRegressionTests {
                 "Package.swift": "let package = Package(name: \"Kit\", targets: [\(manifest)])\n", path: "",
                 "Package@swift-6.0.swift": #"let targets = [Target.target(name: "Kit", path: "Version6")]"#,
             ])
-            let folders = PackageTarget.targetFolders(manifest: root.appendingPathComponent("Package.swift")).flatMap(\.self)
+            let folders = PackageTarget.targetFolders(manifest: root.appendingPathComponent("Package.swift"), root: root).flatMap(\.self)
             #expect(PackageTarget.contains(path, in: folders) == isPackage, "\(manifest) \(path)")
         }
     }
@@ -1263,9 +1265,103 @@ struct RerunRegressionTests {
             "App/C.swift":
                 #"let c = [String(localized: ("500"), defaultValue: "Server error"), String(localized: "500"), track("7", value: 1)]; let d: Option = .init("7", defaultValue: "x"); let e: LocalizedStringResource = .init("8", defaultValue: "x"); let f = [Text("8"), Text("9"), Text("10")]"#,
             "App/E.swift": #"typealias Copy = LocalizedStringResource; let h: Copy = .init("9", defaultValue: "x"); let i = Copy("10", defaultValue: "x")"#,
+            "App/F.swift":
+                #"typealias Message = String; let j: String = .init(localized: "11", defaultValue: "x"); let k = Message(localized: "12", defaultValue: "x"); let l = LocalizedStringResource("13" as StaticString, defaultValue: "x"); let m = AttributedString(localized: ("14" as String.LocalizationValue), defaultValue: "x"); let n = [Text("11"), Text("12"), Text("13")]"#,
             "App/D.swift": #"let g = ["\(NSLocalizedString("\(code)", comment: ""))", NSLocalizedString("\(code)", comment: "")]"#,
         ])
         #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])
+    }
+
+    @Test func filesThatSeeNoCatalogCountForEveryCatalog() throws {
+        for code in [#"let a = String(localized: "home.sub", bundle: feature)"#, #"let a = "\(String(localized: "home.sub", bundle: feature))""#] {
+            let root = try TestSupport.makeProject([
+                "App/App.xcodeproj/project.pbxproj": """
+                // !$*UTF8*$!
+                { objects = {
+                  T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P1); };
+                  F1 = { isa = PBXFileReference; path = V.swift; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+                  F2 = { isa = PBXFileReference; path = ../Resources/Localizable.xcstrings; }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+                  P1 = { isa = PBXSourcesBuildPhase; files = (B1, B2); };
+                }; }
+                """,
+                "App/V.swift": code, "Resources/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+                "Framework/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+            let project = try Project.discover(root: root)
+            #expect(try lint(root, rules: ["L10N106"]).isEmpty, "\(code)")
+            #expect(try KeysCommand.remove(project: project, keys: ["home.sub"]).removed.isEmpty, "\(code)")
+        }
+    }
+
+    @Test func symbolRewritesNeedArgumentsTheSymbolTakes() throws {
+        for (type, isReady) in [("Int", true), ("CGFloat", true), ("Swift.UInt32", true), ("UInt8", false), ("Int64", false), ("Swift.Int16", false), ("Substring", false)] {
+            for style in ["symbols", "literal"] {
+                let root = try TestSupport.makeProject([
+                    ".l10n-agent.yml": "codeStyle: \(style)\n", "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+                    "App/V.swift": "import SwiftUI\nfunc row(_ value: \(type)) -> Text { Text(\"Level \\(value) reached\") }\n",
+                ])
+                let project = try Project.discover(root: root)
+                var plan = try Fixer(project: project).plan()
+                #expect(plan.items.map(\.status) == [isReady || style == "literal" ? .ready : .skipped], "\(type) \(style)")
+                plan.items[0].status = .ready
+                #expect(try Fixer(project: project).apply(plan).applied.isEmpty == (!isReady && style == "symbols"), "\(type) \(style)")
+            }
+        }
+    }
+
+    @Test func interpolatedVersionsAreNoText() throws {
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": #"let a = [Text("v\(major).\(minor)"), Text("v.1")]"#,
+        ])
+        #expect(try lint(root, rules: ["L10N002", "L10N003", "L10N004"]).map(\.key) == ["v.1"])
+    }
+
+    @Test func doNotTranslateMarksOnlyTheTableTheCodeReads() throws {
+        let errors = TestSupport.catalogJSON(["404": TestSupport.manual("Page not found")])
+        for config in ["", "catalog: App/Errors.xcstrings\n"] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": config, "App/Errors.xcstrings": errors, "App/V.swift": "import SwiftUI\nlet a = Text(\"404\")\n",
+            ])
+            let fixer = Fixer(project: try Project.discover(root: root))
+            var plan = try fixer.plan()
+            #expect(plan.items.map(\.catalog) == ["App/Localizable.xcstrings"])
+            plan.items[0].catalog = "App/Errors.xcstrings"
+            #expect(try fixer.apply(plan).applied.isEmpty)
+            _ = try fixer.apply(try fixer.plan())
+            #expect(try String(contentsOf: root.appendingPathComponent("App/Errors.xcstrings"), encoding: .utf8) == errors)
+            #expect(try lint(root, rules: ["L10N006"]).isEmpty)
+        }
+        // A plan never hides text the key gained since.
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": "import SwiftUI\nlet a = Text(\"404\")\n",
+        ])
+        let plan = try Fixer(project: try Project.discover(root: root)).plan()
+        #expect(plan.items.map(\.status) == [.ready])
+        try errors.write(to: root.appendingPathComponent("App/Localizable.xcstrings"), atomically: true, encoding: .utf8)
+        #expect(try Fixer(project: try Project.discover(root: root)).apply(plan).applied.isEmpty)
+    }
+
+    @Test func manifestsOutsideTheProjectAreNotRead() throws {
+        let outside = try TestSupport.makeProject(["Package.swift": #"let targets = [Target.target(name: "Kit", path: "Custom")]"#])
+        for name in ["Package.swift", "Package@swift-6.0.swift"] {
+            let root = try TestSupport.makeProject(["App/V.swift": "", "Package.swift": #"let targets = [Target.target(name: "Kit", path: "Custom")]"#])
+            let link = root.appendingPathComponent(name)
+            try? FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside.appendingPathComponent("Package.swift"))
+            let folders = PackageTarget.targetFolders(manifest: root.appendingPathComponent("Package.swift"), root: root)
+            #expect(folders.contains([PackageTarget.Folder()]), "\(name): unknown, not read")
+        }
+    }
+
+    @Test func alternativesWithCustomInterpolationsMayBeStrings() throws {
+        for (other, isRenamed) in [(#""\(uppercase: user)""#, false), (#""\(date, style: .date)""#, true), (#""Hi \(user)""#, true)] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "App/V.swift": "let a = Text(\"\\(Text(flag ? \"home.sub\" : \(other)))\")\n",
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(other)")
+        }
     }
 
     @Test func backtickedModulesQualifyLookups() throws {

@@ -38,12 +38,15 @@ public enum PackageTarget {
 
     /// The folders targets may have by their `path:`, or the default ones; one without a path for
     /// a computed path or a manifest that cannot be read. Manifests for one Swift version
-    /// (`Package@swift-6.0.swift`) count too, each on its own.
-    static func targetFolders(manifest: URL) -> [[Folder]] {
+    /// (`Package@swift-6.0.swift`) count too, each on its own. One that links out of `root` is not read.
+    static func targetFolders(manifest: URL, root: URL) -> [[Folder]] {
         let folder = manifest.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [manifest.lastPathComponent]
         return names.filter { $0 == manifest.lastPathComponent || $0.hasPrefix("Package@swift-") && $0.hasSuffix(".swift") }
-            .map { declaredFolders(manifest: folder.appendingPathComponent($0)) }
+            .map { name in
+                let path = folder.appendingPathComponent(name).standardizedFileURL.path
+                return (try? PathUtil.resolveInside(path, root: root)).map(declaredFolders) ?? [Folder()]
+            }
     }
 
     /// Whether one of `folders` may hold the file at `path`.

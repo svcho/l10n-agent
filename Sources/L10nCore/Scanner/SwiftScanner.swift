@@ -228,6 +228,13 @@ public struct SwiftScanner {
             let isComplete = appendLeadingText(of: covered, to: &text)
             return isComplete || !text.isEmpty ? KnownValue(text: text, isString: true, isComplete: isComplete, layers: 1) : nil
         }
+        // `try! 404`, `await 404 as Any`: these cover what follows them and keep its value.
+        let leading = value.as(SequenceExprSyntax.self)?.elements.first ?? value
+        if let inner = leading.as(TryExprSyntax.self)?.expression ?? leading.as(AwaitExprSyntax.self)?.expression ?? leading.as(UnsafeExprSyntax.self)?.expression {
+            guard var sequence = value.as(SequenceExprSyntax.self) else { return knownValue(inner) }
+            sequence.elements[sequence.elements.startIndex] = inner
+            return knownValue(ExprSyntax(sequence))
+        }
         if let integer = value.as(IntegerLiteralExprSyntax.self) {
             let digits = integer.literal.text.replacing("_", with: "")
             let radix = ["0x": 16, "0o": 8, "0b": 2][digits.prefix(2)]
@@ -239,10 +246,9 @@ public struct SwiftScanner {
             guard let inner = knownValue(negative.expression), !inner.isString, inner.layers == 0 else { return nil }
             return KnownValue(text: inner.text == "0" ? "0" : "-" + inner.text)
         }
-        // `404 as Int`, but not `404 as Double`.
-        if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
-            let cast = elements.dropFirst().first?.as(UnresolvedAsExprSyntax.self),
-            var type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined()
+        // `404 as Int`, but not `404 as Double`; `404 as Int as Any` is `(404 as Int) as Any`.
+        if let (first, cast, target) = lastCast(of: value),
+            var type = target.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined()
         {
             var layers = 0
             while let wrapped = wrappedType(type) { (type, layers) = (wrapped, layers + 1) }
@@ -275,6 +281,16 @@ public struct SwiftScanner {
             return isComplete || !text.isEmpty ? KnownValue(text: text, isString: true, isObject: isObject, isComplete: isComplete, layers: layers) : nil
         }
         return nil
+    }
+
+    /// The last of the casts an unfolded `value` consists of, and the value it casts.
+    private static func lastCast(of value: ExprSyntax) -> (value: ExprSyntax, cast: UnresolvedAsExprSyntax, type: ExprSyntax)? {
+        guard var sequence = value.as(SequenceExprSyntax.self), let first = sequence.elements.first, let type = sequence.elements.last else { return nil }
+        let casts = sequence.elements.enumerated().filter { !$0.offset.isMultiple(of: 2) }.map { $0.element.as(UnresolvedAsExprSyntax.self) }
+        guard let last = casts.last, let cast = last, casts.allSatisfy({ $0 != nil }) else { return nil }
+        guard casts.count > 1 else { return (first, cast, type) }
+        sequence.elements = ExprListSyntax(sequence.elements.dropLast(2))
+        return (ExprSyntax(sequence), cast, type)
     }
 
     /// The text of a number or boolean after a successful `as?`: `NSNumber` converts between them.
@@ -687,8 +703,8 @@ private final class ScanVisitor: SyntaxVisitor {
             }
             return
         }
-        // One letter is no prose, but it can be a key (`x.1`).
-        guard letters >= 2 || context.kind == .localizedText && !isAmbiguous && KeyPolicy.looksSemantic(Self.xcodeKey(for: segments)) else { return }
+        // One letter is no prose, but it can be a key (`x.1`, not `v\(major).\(minor)`).
+        guard letters >= 2 || context.kind == .localizedText && !isAmbiguous && typeHints.isEmpty && KeyPolicy.looksSemantic(Self.xcodeKey(for: segments)) else { return }
 
         var kind = context.kind
         var key: String?
@@ -791,11 +807,20 @@ private final class ScanVisitor: SyntaxVisitor {
         return APITables.systemModules.contains(names[0]) && !index.declarations.contains(names[0])
     }
 
-    /// Whether `expression` is a string literal, or parentheses and ternaries of only those.
+    /// Labels of the interpolations SwiftUI and Foundation declare.
+    private static let interpolationLabels: Set<String> = [
+        "format", "specifier", "formatter", "placeholder", "style", "timerInterval", "pauseTime", "countsDown", "showsHours",
+    ]
+
+    /// Whether `expression` is a string literal, or parentheses and ternaries of only those. One
+    /// with an interpolation of the project's own (`"\(uppercase: name)"`) may be a plain `String`.
     private static func isLiteralChoice(_ expression: ExprSyntax) -> Bool {
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isLiteralChoice(inner) }
         if let ternary = expression.as(TernaryExprSyntax.self) { return isLiteralChoice(ternary.thenExpression) && isLiteralChoice(ternary.elseExpression) }
-        return expression.is(StringLiteralExprSyntax.self)
+        return expression.as(StringLiteralExprSyntax.self)?.segments.allSatisfy { segment in
+            guard case .expressionSegment(let interpolation) = segment else { return true }
+            return interpolation.expressions.allSatisfy { $0.label.map { Self.interpolationLabels.contains(APITables.unescaped($0)) } ?? true }
+        } ?? false
     }
 
     /// The label of an interpolation `String.LocalizationValue` lacks (`\(date, style: .relative)`,
@@ -1647,6 +1672,13 @@ public enum PlaceholderGuess {
         "UInt": "%llu", "UInt64": "%llu", "UInt32": "%u", "UInt16": "%u", "UInt8": "%u",
         "Double": "%lf", "CGFloat": "%lf", "Float": "%f", "String": "%@", "Substring": "%@",
     ]
+
+    /// Whether values of `type` do not fit the argument of a generated symbol: `%lld` makes an
+    /// `Int`, `%d` an `Int32`, `%@` a `String`, and only `CGFloat` converts by itself.
+    static func hasNoSymbolArgument(_ type: String) -> Bool {
+        let name = type.replacingOccurrences(of: "Swift.", with: "")
+        return typeSpecifiers[name] != nil && !["Int", "UInt", "Int32", "UInt32", "Double", "CGFloat", "Float", "String"].contains(name)
+    }
 
     /// Whether the specifier surely is the one Xcode extracts: the file declares the type, or the
     /// value is a literal or the `count` of a collection. Stricter than `confident`, since no one

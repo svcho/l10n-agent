@@ -115,7 +115,7 @@ final class ModuleResolver {
         guard PackageTarget.manifest(containing: catalog, root: project.root) == owner.manifest else { return false }
         if owner.targets.isEmpty { return packageOwner(of: catalog, project: project).map { $0 == owner } ?? true }
         let path = String(catalog.standardizedFileURL.path.dropFirst(owner.manifest.deletingLastPathComponent().path.count + 1))
-        return folders(manifest: owner.manifest).joined().contains { $0.path == nil || $0.contains(path) && $0.target.map(owner.targets.contains) ?? true }
+        return folders(manifest: owner.manifest, root: project.root).joined().contains { $0.path == nil || $0.contains(path) && $0.target.map(owner.targets.contains) ?? true }
     }
 
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets
@@ -130,7 +130,7 @@ final class ModuleResolver {
             return folder.hasPrefix(package) && path.hasPrefix(folder)
         }
         guard isInXcodeFolder else { return true }
-        return PackageTarget.contains(String(path.dropFirst(package.count)), in: folders(manifest: manifest).flatMap(\.self))
+        return PackageTarget.contains(String(path.dropFirst(package.count)), in: folders(manifest: manifest, root: project.root).flatMap(\.self))
     }
 
     private struct PackageOwner: Equatable {
@@ -145,7 +145,7 @@ final class ModuleResolver {
     /// name or folder, which may be this one, or those for other Swift versions tell another.
     private func packageOwner(of file: URL, project: Project) -> PackageOwner? {
         guard let manifest = PackageTarget.manifest(containing: file, root: project.root) else { return nil }
-        let folders = folders(manifest: manifest)
+        let folders = folders(manifest: manifest, root: project.root)
         guard folders.joined().allSatisfy({ $0.path != nil && $0.target != nil }) else { return nil }
         let path = String(file.standardizedFileURL.path.dropFirst(manifest.deletingLastPathComponent().path.count + 1))
         let owners = folders.map { folders in
@@ -156,9 +156,9 @@ final class ModuleResolver {
         return owners.allSatisfy { $0 == owners.first } ? owners.first : nil
     }
 
-    private func folders(manifest: URL) -> [[PackageTarget.Folder]] {
+    private func folders(manifest: URL, root: URL) -> [[PackageTarget.Folder]] {
         if let known = targetFolders[manifest] { return known }
-        let folders = PackageTarget.targetFolders(manifest: manifest)
+        let folders = PackageTarget.targetFolders(manifest: manifest, root: root)
         targetFolders[manifest] = folders
         return folders
     }

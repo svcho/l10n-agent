@@ -203,9 +203,11 @@ public struct ProjectIndex: Sendable, Equatable {
         }
     }
 
+    private static let typesWithDefaultValue: Set<String> = ["LocalizedStringResource", "String", "AttributedString"]
+
     /// Whether some call gives `key` a default value.
     func hasDefaultValue(_ key: String) -> Bool {
-        keysWithDefault[SwiftScanner.keyShape(key)]?.contains { resolved($0).contains("LocalizedStringResource") } == true
+        keysWithDefault[SwiftScanner.keyShape(key)]?.contains { !resolved($0).isDisjoint(with: Self.typesWithDefaultValue) } == true
     }
 
     /// The protocols the type of `function` conforms to, those the project adds included
@@ -520,7 +522,7 @@ private final class IndexVisitor: SyntaxVisitor {
         var callee = call.calledExpression
         if let member = callee.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init" {
             guard let base = member.base else {
-                guard labels.first == "_", labels.contains("defaultValue") else { return nil }
+                guard let key = labels.first, ["_", "localized"].contains(key), labels.contains("defaultValue") else { return nil }
                 // An argument may be a resource; a variable says what it is.
                 return call.parent?.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self)?.typeAnnotation.map { typeName($0.type) } ?? resource
             }
@@ -530,18 +532,28 @@ private final class IndexVisitor: SyntaxVisitor {
         guard let name = token.map(APITables.unescaped) else { return nil }
         if name == "localizedString" || name == "NSLocalizedString" {
             // An interpolated key is a finished string at runtime, not a format.
-            let isStatic = call.arguments.first?.expression.withoutParentheses.as(StringLiteralExprSyntax.self)?.representedLiteralValue != nil
+            let isStatic = call.arguments.first.flatMap { keyLiteral($0.expression) }?.representedLiteralValue != nil
             return isStatic && labels.first == (name == "localizedString" ? "forKey" : "_") && labels.contains("value") ? resource : nil
         }
         guard let signature = APITables.localizationFunctions[name] else {
-            // Maybe an alias: `Copy("404", defaultValue: …)`
-            return labels.first == "_" && labels.contains("defaultValue") ? name : nil
+            // Maybe an alias: `Copy("404", defaultValue: …)`, `Message(localized: "404", defaultValue: …)`
+            return labels.first.map(["_", "localized"].contains) == true && labels.contains("defaultValue") ? name : nil
         }
         return labels.first == signature.key && labels.contains("defaultValue") ? resource : nil
     }
 
+    /// The literal of a key, also behind parentheses and casts (`"404" as StaticString`).
+    private static func keyLiteral(_ expression: ExprSyntax) -> StringLiteralExprSyntax? {
+        let value = expression.withoutParentheses
+        if let cast = value.as(AsExprSyntax.self) { return keyLiteral(cast.expression) }
+        if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true, elements.count == 3 {
+            return elements.first.flatMap(keyLiteral)
+        }
+        return value.as(StringLiteralExprSyntax.self)
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        if let first = node.arguments.first, let type = Self.typeWithDefaultValue(node), let literal = first.expression.withoutParentheses.as(StringLiteralExprSyntax.self),
+        if let first = node.arguments.first, let type = Self.typeWithDefaultValue(node), let literal = Self.keyLiteral(first.expression),
             let shape = SwiftScanner.keyShape(of: literal)
         {
             keysWithDefault[shape, default: []].insert(type)
