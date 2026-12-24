@@ -206,7 +206,7 @@ public struct Fixer {
         return site.segments.contains { segment in
             guard case .expression(let expression) = segment else { return false }
             let type = hints.popFirst() ?? nil
-            return !PlaceholderGuess.isKnown(expression, declaredType: type, index: index) && SwiftScanner.literalSpecifier(expression) == nil
+            return !PlaceholderGuess.isKnown(expression, declaredType: type, index: index)
         }
     }
 

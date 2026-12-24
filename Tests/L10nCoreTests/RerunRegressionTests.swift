@@ -753,7 +753,8 @@ struct RerunRegressionTests {
             (#"let a = Text("\(total, specifier: "%lf")")"#, .ready), (#"let a = "\(Text("7"))""#, .ready),
             (#"let a = Text("\(items.count)")"#, .ready), (#"struct Metrics { let count: Int }; let a = "\(Text("\(metrics.count)"))""#, .ready),
             (#"struct Metrics { let count: Int32 }; let a = "\(Text("\(metrics.count)"))""#, .needsReview), (#"let a = Text("\(short(items.count))")"#, .needsReview),
-            (#"let a = Text("\(items?.count)")"#, .needsReview),
+            (#"let a = Text("\(items?.count)")"#, .needsReview), (#"let m = (count: Int32(7), on: true); let a = Text("\(m.count)")"#, .needsReview),
+            (#"let a = Text("\(n, specifier: "%" + "lld")")"#, .needsReview), (#"let a = Text("\(n, specifier: ("%lld"))")"#, .ready),
         ] {
             let root = try TestSupport.makeProject(["App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": code + "\n"])
             let items = try Fixer(project: try Project.discover(root: root)).plan().items.filter { $0.doNotTranslate == true }
@@ -814,6 +815,28 @@ struct RerunRegressionTests {
                     catalog: "Sources/Kit/Draft/Localizable.xcstrings", updateCode: true)
                 #expect(result.rejected.isEmpty == !hasOther, "\(isRouted)")
             }
+        }
+    }
+
+    @Test func literalsInKeysHaveTheSpecifierXcodeExtracts() {
+        for (value, specifier) in [
+            ("42", "%lld"), ("(42)", "%lld"), ("1_000", "%lld"), ("0x20", "%lld"), ("-7", "%lld"), ("2.5", "%lf"), ("-(2.5)", "%lf"), ("1e3", "%lf"), (#""a""#, "%@"),
+            (#""abc".count"#, "%lld"), (#""a" + name"#, "%@"),
+        ] {
+            #expect(PlaceholderGuess.guess(value) == .init(specifier: specifier, confident: true), "\(value)")
+        }
+    }
+
+    @Test func catalogsInFoldersOfInnerTargetsMayBelongToTheOuterOne() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        for (path, isRenamed) in [("Sources/A/Feature", false), ("Sources/B", true)] {
+            let root = try TestSupport.makeProject([
+                "Package.swift": "let targets = [Target.target(name: \"A\", path: \"Sources/A\"), .target(name: \"B\", path: \"\(path)\")]",
+                "Sources/A/V.swift": #"let a = "\(String(localized: "home.sub", bundle: .module))""#, "Sources/A/Localizable.xcstrings": catalog,
+                "\(path)/Localizable.xcstrings": catalog, ".l10n-agent.yml": "exclude: [\"\(path)/*.xcstrings\"]\n",
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(path)")
         }
     }
 
@@ -952,6 +975,7 @@ struct RerunRegressionTests {
         for (literal, isUse) in [
             (#""\(404) Not Found""#, true), (#""\(4_04) Not Found""#, true), (#""\((404)) Not Found""#, true), (#""\((404).self) Not Found""#, true),
             (#""\(404 as Int) Not Found""#, true), (#""\((404 as Int?)!) Not Found""#, true), (#""\((404 as Double?)!) Not Found""#, false),
+            (#""\((404 as Optional<Int>)!) Not Found""#, true), (#""\((404 as Int?).self!) Not Found""#, true),
             (#""\(404 as Double) Not Found""#, false),
             (#""\(4 + 4) Not Found""#, false), (#""\(405) Not Found""#, false),
         ] {

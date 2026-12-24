@@ -111,10 +111,15 @@ final class ModuleResolver {
     /// several the target leaves out by `exclude:` or `resources:` is not read.
     private func isOnlyCatalog(_ catalog: URL, of owner: PackageOwner?, project: Project) -> Bool {
         packageOwner(of: catalog, project: project) == owner
-            && !hasOther(of: catalog, in: project) { other in
-                guard PackageTarget.manifest(containing: other, root: project.root) == owner?.manifest else { return false }
-                return packageOwner(of: other, project: project).map { $0 == owner } ?? true
-            }
+            && !hasOther(of: catalog, in: project) { other in owner.map { mayOwn(other, $0, project: project) } ?? true }
+    }
+
+    /// Whether targets of `owner` may bundle a catalog, also one in the folder of a target inside theirs.
+    private func mayOwn(_ catalog: URL, _ owner: PackageOwner, project: Project) -> Bool {
+        guard PackageTarget.manifest(containing: catalog, root: project.root) == owner.manifest else { return false }
+        if owner.targets.isEmpty { return packageOwner(of: catalog, project: project).map { $0 == owner } ?? true }
+        let path = String(catalog.standardizedFileURL.path.dropFirst(owner.manifest.deletingLastPathComponent().path.count + 1))
+        return folders(manifest: owner.manifest).joined().contains { $0.path == nil || $0.contains(path) && $0.target.map(owner.targets.contains) ?? true }
     }
 
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets

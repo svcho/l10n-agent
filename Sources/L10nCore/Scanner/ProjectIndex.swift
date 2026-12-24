@@ -326,6 +326,14 @@ private final class IndexVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    /// `(count: Int32(7), enabled: true)`
+    override func visit(_ node: TupleExprSyntax) -> SyntaxVisitorContinueKind {
+        for element in node.elements {
+            if let label = element.label { noteCount(label, nil, isInteger: element.expression.is(IntegerLiteralExprSyntax.self)) }
+        }
+        return .visitChildren
+    }
+
     private func noteCount(_ name: TokenSyntax, _ type: TypeSyntax?, isInteger: Bool) {
         guard APITables.unescaped(name) == "count" else { return }
         if type.map({ !["Int", "Swift.Int"].contains($0.trimmedDescription) }) ?? !isInteger { hasOtherCount = true }

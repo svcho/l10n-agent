@@ -184,7 +184,7 @@ public struct SwiftScanner {
         let value = expression.withoutParentheses
         // `(404 as Int?)!`
         if let unwrap = value.as(ForceUnwrapExprSyntax.self) { return staticValue(unwrap.expression, isUnwrapped: true) }
-        if let inner = selfBase(of: value) { return staticValue(inner) }
+        if let inner = selfBase(of: value) { return staticValue(inner, isUnwrapped: isUnwrapped) }
         if let integer = value.as(IntegerLiteralExprSyntax.self) {
             let digits = integer.literal.text.replacing("_", with: "")
             let radix = ["0x": 16, "0o": 8, "0b": 2][digits.prefix(2)]
@@ -199,6 +199,7 @@ public struct SwiftScanner {
             var type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined(), let text = staticValue(first)
         {
             if isUnwrapped, type.hasSuffix("?") { type.removeLast() }
+            if isUnwrapped, let wrapped = type.wholeMatch(of: /(?:Swift\.)?Optional<(.+)>/) { type = String(wrapped.1) }
             switch type.split(separator: ".").last {
             case "Double", "CGFloat", "TimeInterval", "Float64": return Double(text).map { String($0) }
             case "Float", "Float32": return Float(text).map { String($0) }
@@ -1550,14 +1551,27 @@ public enum PlaceholderGuess {
     static func isKnown(_ expression: String, declaredType: String?, index: ProjectIndex) -> Bool {
         if let declaredType, typeSpecifiers[declaredType.replacingOccurrences(of: "Swift.", with: "")] != nil { return true }
         guard let arguments = Parser.parse(source: "f(\(expression))").statements.first?.item.as(FunctionCallExprSyntax.self)?.arguments,
-            arguments.count == 1, let argument = arguments.first, argument.label == nil
+            let argument = arguments.first, argument.label == nil
         else { return false }
-        let value = argument.expression.withoutParentheses
-        if let member = value.as(MemberAccessExprSyntax.self) {
-            return member.declName.baseName.text == "count" && member.base != nil && !index.hasOtherCount && !index.hasUnreadDeclarations && !expression.contains("?.")
+        if arguments.count == 2, let option = arguments.last, option.label.map(APITables.unescaped) == "specifier" {
+            // Xcode extracts nothing for a computed one.
+            return option.expression.withoutParentheses.as(StringLiteralExprSyntax.self)?.representedLiteralValue != nil
         }
-        let number = value.as(PrefixOperatorExprSyntax.self).flatMap { $0.operator.text == "-" ? $0.expression : nil } ?? value
-        return number.is(IntegerLiteralExprSyntax.self) || number.is(FloatLiteralExprSyntax.self) || value.is(StringLiteralExprSyntax.self)
+        guard arguments.count == 1 else { return false }
+        if literalSpecifier(of: expression) != nil { return true }
+        let value = argument.expression.withoutParentheses
+        guard let member = value.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "count", member.base != nil else { return false }
+        return !index.hasOtherCount && !index.hasUnreadDeclarations && !expression.contains("?.")
+    }
+
+    /// The specifier of a literal: `42`, `(1_000)`, `-0.5`, `"text"`.
+    private static func literalSpecifier(of expression: String) -> String? {
+        guard let first = expression.first(where: { !$0.isWhitespace }), first.isNumber || "(-\"#".contains(first) else { return nil }
+        guard let item = Parser.parse(source: "(\(expression))").statements.first?.item.as(ExprSyntax.self) else { return nil }
+        let value = item.withoutParentheses
+        if value.is(StringLiteralExprSyntax.self) { return "%@" }
+        let number = value.as(PrefixOperatorExprSyntax.self).flatMap { $0.operator.text == "-" ? $0.expression.withoutParentheses : nil } ?? value
+        return number.is(IntegerLiteralExprSyntax.self) ? "%lld" : number.is(FloatLiteralExprSyntax.self) ? "%lf" : nil
     }
 
     /// `declaredType` is the type the file declares for the expression, if known.
@@ -1566,10 +1580,9 @@ public enum PlaceholderGuess {
             return Guess(specifier: specifier, confident: true)
         }
         let trimmed = expression.trimmingCharacters(in: .whitespaces)
-        if Int(trimmed) != nil { return Guess(specifier: "%lld", confident: true) }
-        if Double(trimmed) != nil { return Guess(specifier: "%lf", confident: true) }
-        if trimmed.hasPrefix("\"") { return Guess(specifier: "%@", confident: true) }
+        if let specifier = literalSpecifier(of: trimmed) { return Guess(specifier: specifier, confident: true) }
         if trimmed.hasSuffix(".count") || trimmed.hasSuffix(".count)") { return Guess(specifier: "%lld", confident: true) }
+        if trimmed.hasPrefix("\"") { return Guess(specifier: "%@", confident: true) }
         let lastIdentifier = trimmed.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" }).last.map(String.init) ?? trimmed
         let word = APITables.lastCamelWord(lastIdentifier)
         if ["count", "total", "number", "index", "quantity", "amount", "n", "num", "size", "age", "days", "hours", "minutes", "seconds"].contains(word) {
