@@ -75,9 +75,11 @@ public struct Fixer {
                     items.append(
                         FixItem(
                             id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
-                            status: hasText ? .skipped : isGuessed ? .needsReview : .ready,
-                            reason: hasText
-                                ? "\(catalogPath) has text for \"\(key)\"" : isGuessed ? "placeholder types are guessed from names; confirm that Xcode extracts \"\(key)\"" : nil,
+                            status: hasText || !site.fixable ? .skipped : isGuessed ? .needsReview : .ready,
+                            reason: site.unfixableReason
+                                ?? (hasText
+                                    ? "\(catalogPath) has text for \"\(key)\""
+                                    : isGuessed ? "placeholder types are guessed from names; confirm that Xcode extracts \"\(key)\"" : nil),
                             original: site.originalCode, key: key, comment: "", sourceValue: key,
                             placeholders: [], catalog: catalogPath, replacement: site.originalCode, context: site.context,
                             api: site.api, role: site.role, enclosingType: site.enclosingType, range: site.replaceRange,

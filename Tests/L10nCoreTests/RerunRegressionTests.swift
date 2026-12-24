@@ -1354,6 +1354,26 @@ struct RerunRegressionTests {
         #expect(try Fixer(project: try Project.discover(root: root)).apply(plan).applied.isEmpty)
     }
 
+    @Test func computedTablesAndBundlesAreNotMarked() throws {
+        let approved = TestSupport.catalogJSON(["404": ["localizations": ["de": TestSupport.unit("404")]]])
+        for (arguments, isMarked) in [
+            ("tableName: table, comment: \"\"", false), ("bundle: feature, comment: \"\"", false), ("tableName: nil, bundle: .main, comment: \"\"", true), ("comment: \"\"", true),
+        ] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": approved, "App/Errors.xcstrings": approved, "App/V.swift": "let a = NSLocalizedString(\"404\", \(arguments))\n",
+            ])
+            let fixer = Fixer(project: try Project.discover(root: root))
+            var plan = try fixer.plan()
+            #expect(plan.items.map(\.status) == [isMarked ? .ready : .skipped], "\(arguments)")
+            plan.items[0].status = .ready
+            #expect(try fixer.apply(plan).applied.isEmpty != isMarked, "\(arguments)")
+            #expect(try String(contentsOf: root.appendingPathComponent("App/Localizable.xcstrings"), encoding: .utf8) == approved || isMarked, "\(arguments)")
+            #expect(try lint(root, rules: ["L10N006"]).count == (isMarked ? 0 : 1), "\(arguments)")
+            try TestSupport.catalogJSON(["404": ["shouldTranslate": false]]).write(to: root.appendingPathComponent("App/Errors.xcstrings"), atomically: true, encoding: .utf8)
+            #expect(try lint(root, rules: ["L10N006"]).isEmpty, "marked by hand in its catalog")
+        }
+    }
+
     @Test func manifestsOutsideTheProjectAreNotRead() throws {
         let outside = try TestSupport.makeProject(["Package.swift": #"let targets = [Target.target(name: "Kit", path: "Custom")]"#])
         for name in ["Package.swift", "Package@swift-6.0.swift"] {
@@ -1371,7 +1391,7 @@ struct RerunRegressionTests {
         for (other, extra, isRenamed) in [
             (#""\(uppercase: user)""#, "", false), (#""\(date, style: .date)""#, "", true), (#""Hi \(user)""#, "", false), (#""Hi \(user)""#, "let user: String\n", true),
             (#""Is \(isOn)""#, "let isOn: Bool\n", false), (#""\(items.count) items""#, "", true), (#""Price \(price, format: "%.2f")""#, format, false),
-            (#""Price \(price, format: .number)""#, "", true),
+            (#""Price \(price, format: .number)""#, "", true), (#""Price \(price, "USD")""#, "", false),
         ] {
             let root = try TestSupport.makeProject([
                 "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
@@ -1385,6 +1405,14 @@ struct RerunRegressionTests {
             "App/V.swift": format + #"let a = Text("\(Text(flag ? "Free" : "Price \(price, format: "%.2f")"))")"#,
         ])
         #expect(try lint(root, rules: ["L10N002"]).map(\.key) == [], "neither branch is surely a lookup")
+        for (declaration, reported) in [
+            ("", ["Costs %@"]), ("extension String.StringInterpolation { mutating func appendInterpolation(_ money: Money, digits: Int = 2) {} }\n", []),
+        ] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": declaration + #"let a = Text("\(Text("Costs \(price)"))")"#,
+            ])
+            #expect(try lint(root, rules: ["L10N002"]).compactMap(\.key) == reported)
+        }
     }
 
     @Test func xcodeProjectsOutsideTheRootAreNotRead() throws {

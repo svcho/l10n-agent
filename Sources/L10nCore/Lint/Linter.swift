@@ -55,6 +55,9 @@ struct FileKeys {
     var keys: [String: Set<ByteKey>] = [:]
     /// Keys marked "Don't translate" (`shouldTranslate: false`).
     var doNotTranslate: [String: Set<ByteKey>] = [:]
+    /// Keys marked Don't translate or with text of their own in any catalog, for calls whose
+    /// table or bundle is computed.
+    var settledAnywhere: Set<ByteKey> = []
     var hasOwnText: [String: Set<ByteKey>] = [:]
 
     func contains(_ key: String, table: String?) -> Bool {
@@ -212,6 +215,9 @@ public struct Linter {
             result.hasOwnText[table] = urls.reduce(into: Set<ByteKey>()) { $0.formUnion(catalogs.hasOwnText[$1] ?? []) }
             result.doNotTranslate[table] = urls.reduce(into: Set<ByteKey>()) { $0.formUnion(catalogs.doNotTranslate[$1] ?? []) }
         }
+        if sites.contains(where: { $0.kind == .nonText && !$0.fixable }) {
+            for keys in [catalogs.hasOwnText, catalogs.doNotTranslate].flatMap(\.values) { result.settledAnywhere.formUnion(keys) }
+        }
         return result
     }
 
@@ -253,10 +259,13 @@ public struct Linter {
             // `String(localized: "404", defaultValue: "Page not found")` has text of its own, wherever it is.
             if let key = site.key, !site.hasDefaultValue, !index.hasDefaultValue(key) {
                 let table = site.table ?? "Localizable"
-                if keys.hasOwnText[table]?.contains(ByteKey(key)) != true, !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
+                // Which catalog a computed table or bundle leads to is not known.
+                let isSettled = !site.fixable && keys.settledAnywhere.contains(ByteKey(key))
+                if !isSettled, keys.hasOwnText[table]?.contains(ByteKey(key)) != true, !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
                     add(
-                        Rules.nonTextLiteral, "\(quoted) has no text to translate but \(site.api) extracts it as a key; mark it Don't translate (fix) or use Text(verbatim:)",
-                        fixable: true)
+                        Rules.nonTextLiteral,
+                        "\(quoted) has no text to translate but \(site.api) extracts it as a key; mark it Don't translate\(site.fixable ? " (fix)" : " in its catalog") or use Text(verbatim:)",
+                        fixable: site.fixable)
                 }
             }
         case .localizedText:

@@ -697,7 +697,9 @@ private final class ScanVisitor: SyntaxVisitor {
                         node: Syntax(literal), replaceNode: Syntax(literal), kind: .nonText, context: context.replacement,
                         api: context.api, role: context.role, segments: segments,
                         key: Self.xcodeKey(for: segments, typeHints: typeHints), table: context.table,
-                        hasDefaultValue: context.hasDefaultValue, unfixableReason: nil, codeComment: context.codeComment, typeHints: typeHints,
+                        hasDefaultValue: context.hasDefaultValue,
+                        unfixableReason: context.readsUnknownCatalog ? "the table or bundle is only known at runtime; mark the key Don't translate in its catalog" : nil,
+                        codeComment: context.codeComment, typeHints: typeHints,
                         literalContentRange: SwiftScanner.contentRange(of: literal)
                     ))
             }
@@ -818,22 +820,30 @@ private final class ScanVisitor: SyntaxVisitor {
         let value = expression.withoutParentheses
         if let ternary = value.as(TernaryExprSyntax.self) { return isLiteralChoice(ternary.thenExpression) && isLiteralChoice(ternary.elseExpression) }
         guard let literal = value.as(StringLiteralExprSyntax.self), !hasOwnInterpolation(literal) else { return false }
-        return literal.segments.allSatisfy { segment in
+        return !showsUnknownValue(literal)
+    }
+
+    /// Whether `literal` interpolates a lone value that the file does not tell to be one
+    /// `LocalizedStringKey` takes.
+    private func showsUnknownValue(_ literal: StringLiteralExprSyntax) -> Bool {
+        literal.segments.contains { segment in
             guard case .expressionSegment(let interpolation) = segment, interpolation.expressions.count == 1, let value = interpolation.expressions.first?.expression
-            else { return true }
+            else { return false }
             let type = declaredType(of: value)
-            return type?.hasSuffix("Substring") != true && PlaceholderGuess.isKnown(value.trimmedDescription, declaredType: type, index: index) || isView(value)
+            return type?.hasSuffix("Substring") == true || !PlaceholderGuess.isKnown(value.trimmedDescription, declaredType: type, index: index) && !isView(value)
         }
     }
 
-    /// Whether `literal` has an interpolation the project may declare (`"\(name, uppercase: true)"`),
-    /// which `LocalizedStringKey` lacks.
+    /// Whether `literal` has an interpolation the project may declare (`"\(name, uppercase: true)"`,
+    /// `"\(price, "USD")"`), which `LocalizedStringKey` lacks.
     private func hasOwnInterpolation(_ literal: StringLiteralExprSyntax) -> Bool {
-        literal.segments.contains { segment in
+        if index.interpolationLabels.contains("_"), showsUnknownValue(literal) { return true }
+        return literal.segments.contains { segment in
             guard case .expressionSegment(let interpolation) = segment else { return false }
-            return interpolation.expressions.compactMap { $0.label.map(APITables.unescaped) }.contains {
-                !Self.interpolationLabels.contains($0) || index.interpolationLabels.contains($0)
-            }
+            return interpolation.expressions.dropFirst().contains { $0.label == nil }
+                || interpolation.expressions.compactMap { $0.label.map(APITables.unescaped) }.contains {
+                    !Self.interpolationLabels.contains($0) || index.interpolationLabels.contains($0)
+                }
         }
     }
 
@@ -995,6 +1005,8 @@ private final class ScanVisitor: SyntaxVisitor {
         var takesPlainString = false
         /// The call may be one of the project's (`isAmbiguous(_:)`) or read another catalog.
         var isAmbiguous = false
+        /// The table is no literal, or the bundle none of the code's own.
+        var readsUnknownCatalog = false
         /// Found by a label or name on an unknown API only.
         var heuristic = false
     }
@@ -1125,6 +1137,15 @@ private final class ScanVisitor: SyntaxVisitor {
         let isAmbiguous = isAmbiguous(call) || mayReadOtherCatalog(call)
         guard !(isStrict && isAmbiguous), var classification = classifyArgumentKind(argument, in: call) else { return nil }
         classification.isAmbiguous = isAmbiguous
+        classification.readsUnknownCatalog = call.arguments.contains { other in
+            let value = other.expression.withoutParentheses
+            guard other.id != argument.id, !value.is(NilLiteralExprSyntax.self) else { return false }
+            switch other.label?.text {
+            case "table", "tableName": return value.asStaticText == nil
+            case "bundle": return !APITables.isOwnBundle(value.tokens(viewMode: .sourceAccurate).map(\.text).joined())
+            default: return false
+            }
+        }
         if classification.api == "LocalizedStringKey", let comment = textShowing(call)?.arguments.dropFirst().first?.expression.asStaticText {
             classification.codeComment = comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : comment
         }

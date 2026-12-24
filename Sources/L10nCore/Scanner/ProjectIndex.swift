@@ -29,7 +29,8 @@ public struct ProjectIndex: Sendable, Equatable {
     var declarations: Set<String> = []
     /// Initializers of extensions that may stand in for a function of the system (`String(localized:)`).
     var keyInitializers: Set<KeyInitializer> = []
-    /// Argument labels of the project's own interpolations (`appendInterpolation(_:format:)`).
+    /// Argument labels of the project's own interpolations (`appendInterpolation(_:format:)`); `_`
+    /// for one that takes a lone value (`appendInterpolation(_ price: Money)`).
     var interpolationLabels: Set<String> = []
     /// Names declared with `typealias` and what they stand for.
     var aliases: [String: Set<String>] = [:]
@@ -459,7 +460,9 @@ private final class IndexVisitor: SyntaxVisitor {
         record(parameters: node.signature.parameterClause.parameters, as: node.name.text)
         if node.name.text == "??" { declarations.insert("??") }
         if APITables.unescaped(node.name) == "appendInterpolation" {
-            interpolationLabels.formUnion(node.signature.parameterClause.parameters.map { APITables.unescaped($0.firstName) })
+            let parameters = node.signature.parameterClause.parameters
+            interpolationLabels.formUnion(parameters.map { APITables.unescaped($0.firstName) }.filter { $0 != "_" })
+            if parameters.first?.firstName.text == "_", parameters.dropFirst().allSatisfy({ $0.defaultValue != nil }) { interpolationLabels.insert("_") }
         }
         return .visitChildren
     }
