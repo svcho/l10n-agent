@@ -861,6 +861,23 @@ struct RerunRegressionTests {
         }
     }
 
+    @Test func bundleAccessorsOfTheProjectMayLeadElsewhere() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        for (declaration, isRenamed) in [
+            ("extension LocalizedStringResource.BundleDescription { static var module: Self { .atURL(Shared.url) } }", false),
+            ("extension Bundle { static let module = Shared.bundle }", false), ("struct Plan { static let module = 1 }", true),
+        ] {
+            let root = try TestSupport.makeProject([
+                "Package.swift": #"let targets = [Target.target(name: "Feature"), .target(name: "Shared")]"#, "Sources/Feature/Module.swift": declaration,
+                "Sources/Feature/V.swift": #"let a = "\(LocalizedStringResource("home.sub", bundle: .module))""#,
+                "Sources/Feature/Localizable.xcstrings": catalog, "Sources/Shared/Localizable.xcstrings": catalog,
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "Sources/Feature/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(declaration)")
+        }
+    }
+
     @Test func manifestsForSwiftVersionsMustAgree() throws {
         let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
         for (version, isRenamed) in [
@@ -1015,6 +1032,7 @@ struct RerunRegressionTests {
             (#""a" as String?"#, #"Optional("a")"#), (#"("a" as String?)!"#, "a"),
             (#""a" as String??"#, #"Optional(Optional("a"))"#), (#"("a" as Optional<String?>)!"#, #"Optional("a")"#), (#"("a" as String??)!!"#, "a"),
             (#""a" as Any?"#, #"Optional("a")"#), ("404 as Any?", "Optional(404)"), (#"("a" as String?) as Any?"#, #"Optional("a")"#), ("((2 as Double??)!)!", "2.0"),
+            (#""a" as NSString?"#, "Optional(a)"), (#"("a" as NSString) as Any?"#, "Optional(a)"), ("2.0 as AnyObject?", "Optional(2)"), (#""a" as NSString"#, "a"),
             (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {

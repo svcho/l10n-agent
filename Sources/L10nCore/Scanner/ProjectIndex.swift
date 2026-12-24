@@ -316,6 +316,10 @@ private final class IndexVisitor: SyntaxVisitor {
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         if let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier, node.parent?.parent?.parent?.is(MemberBlockItemSyntax.self) == true {
+            // `extension LocalizedStringResource.BundleDescription { static var module: Self { … } }`
+            if ["Bundle", "NSBundle", "BundleDescription"].contains(Self.enclosingTypeName(of: Syntax(node))) {
+                declarations.insert("Bundle.\(APITables.unescaped(name))")
+            }
             noteCount(name, node.typeAnnotation?.type, isInteger: node.initializer?.value.is(IntegerLiteralExprSyntax.self) == true)
         }
         return .visitChildren

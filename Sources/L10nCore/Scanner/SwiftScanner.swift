@@ -183,13 +183,15 @@ public struct SwiftScanner {
     /// (`Optional(404)`, `Optional("Cancel")`).
     private static func staticValue(_ expression: ExprSyntax) -> String? {
         guard let value = knownValue(expression), value.layers > 0 || !value.isString else { return nil }
-        return (0..<value.layers).reduce(value.isString ? value.text.debugDescription : value.text) { shown, _ in "Optional(\(shown))" }
+        return (0..<value.layers).reduce(value.isString && !value.isObject ? value.text.debugDescription : value.text) { shown, _ in "Optional(\(shown))" }
     }
 
     /// A literal behind parentheses, casts and `!`, and how many optionals wrap it.
     private struct KnownValue {
         var text: String
         var isString = false
+        /// An `NSString` shows no quotes: `Optional(Cancel)`.
+        var isObject = false
         var layers = 0
     }
 
@@ -220,14 +222,17 @@ public struct SwiftScanner {
         {
             var layers = 0
             while let wrapped = wrappedType(type) { (type, layers) = (wrapped, layers + 1) }
+            let name = type.split(separator: ".").last
+            let isObject = ["NSString", "NSObject", "AnyObject"].contains(name)
             if var inner = knownValue(first) {
                 inner.layers = max(inner.layers, layers)
+                inner.isObject = inner.isObject || isObject
                 if inner.isString { return inner }
                 return Self.text(inner.text, as: type).map { KnownValue(text: $0, layers: inner.layers) }
             }
             var text = ""
-            guard ["String", "Substring", "Character", "Any", "AnyHashable"].contains(type.split(separator: ".").last), appendLeadingText(of: first, to: &text) else { return nil }
-            return KnownValue(text: text, isString: true, layers: layers)
+            guard isObject || ["String", "Substring", "Character", "Any"].contains(name), appendLeadingText(of: first, to: &text) else { return nil }
+            return KnownValue(text: text, isString: true, isObject: isObject, layers: layers)
         }
         return nil
     }
@@ -240,12 +245,12 @@ public struct SwiftScanner {
         #if arch(arm64)
             case "Float16": return Float16(text).map { String($0) }
         #endif
-        case "Decimal", "NSNumber", "NSDecimalNumber":
+        case "Decimal", "NSNumber", "NSDecimalNumber", "NSObject", "AnyObject":
             if UInt64(text) != nil || Int64(text) != nil { return text }
             if text == "true" || text == "false" { return text == "true" ? "1" : "0" }
             // `Decimal` traps on infinity.
             guard let number = Double(text), number.isFinite else { return nil }
-            return type.hasSuffix("NSNumber") ? "\(NSNumber(value: number))" : "\(Decimal(number))"
+            return !type.hasSuffix("Decimal") && !type.hasSuffix("NSDecimalNumber") ? "\(NSNumber(value: number))" : "\(Decimal(number))"
         default: return type.contains("<") ? nil : text
         }
     }
@@ -1171,6 +1176,8 @@ private final class ScanVisitor: SyntaxVisitor {
         if calleeName(call.calledExpression) == "LocalizedStringKey", textShowing(call) == nil { return true }
         if bundle == "#bundle", index.declarations.contains("#bundle") { return true }
         if let bundle, bundle.contains("Bundle."), index.declarations.contains(bundle.hasPrefix("Foundation.") ? "Foundation" : "Bundle") { return true }
+        // An accessor of the project's own may lead anywhere.
+        if let bundle, ["main", "module"].contains(where: { bundle.contains(".\($0)") && index.declarations.contains("Bundle.\($0)") }) { return true }
         switch module(forTable: table) {
         case .app: return bundle.map { $0 != "#bundle" && !APITables.mainBundles.contains($0) } ?? false
         case .package: return bundle.map { !APITables.packageBundles.contains($0) } ?? true
