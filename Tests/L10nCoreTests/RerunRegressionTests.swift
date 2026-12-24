@@ -633,7 +633,7 @@ struct RerunRegressionTests {
                 #expect(result.rejected.isEmpty == !isTested, "\(isRouted)")
             }
         }
-        // A file of an app, its widget and its tests, routed to the app's catalog.
+        // The widget of `App/Shared.swift` keeps its key when the app's is renamed, route or not.
         let widget = try twoApps(
             kitFiles: "B7, B6",
             files: [
@@ -646,6 +646,8 @@ struct RerunRegressionTests {
                 .replacingOccurrences(of: "files = (B3)", with: "files = (\(tests))").write(to: pbxproj, atomically: true, encoding: .utf8)
             let project = try Project.discover(root: widget)
             #expect(!(try KeysCommand.remove(project: project, keys: ["home.sub"], catalog: "Kit/Localizable.xcstrings").rejected.isEmpty))
+            #expect(
+                !(try KeysCommand.rename(project: project, from: "home.sub", to: "home.new", catalog: "AppA/Localizable.xcstrings", updateCode: true).rejected.isEmpty))
             #expect(
                 !(try KeysCommand.rename(project: project, from: "home.sub", to: "home.new", catalog: "Kit/Localizable.xcstrings", updateCode: true).rejected.isEmpty))
         }
@@ -715,6 +717,7 @@ struct RerunRegressionTests {
         for (value, text) in [
             ("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2"),
             ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"), ("1.0 as Decimal", "1"), ("1.5 as NSNumber", "1.5"),
+            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"),
         ] {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = \"\\(\(value)) items\"")

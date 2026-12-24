@@ -23,8 +23,8 @@ final class ModuleResolver {
             return owners.allSatisfy { $0.contains(catalog) } ? (isMain ? .app : .framework) : (isMain ? .withAppCatalog : .unresolved)
         }
         if let route = project.routedCatalogDirectory(for: file) {
-            if isAppCode { return .app }
-            // Other tables in the folder may belong to other targets.
+            // Other tables in the folder may belong to other targets, and a widget that compiles
+            // the file too reads its own whatever the route says.
             let catalog = route.appendingPathComponent("\(table).xcstrings")
             return isUnderPackage(catalog, project: project) ? .unresolved : module(reading: catalog)
         }
