@@ -3,6 +3,8 @@ import Foundation
 /// Tells whose bundle and catalogs a source file has. Keeps what it reads from package manifests.
 final class ModuleResolver {
     private var targetFolders: [URL: [PackageTarget.Folder]] = [:]  // manifest → folders of its targets
+    /// Every catalog of the project, those `include` and `exclude` hide too; `nil` when a folder cannot be read.
+    private var allCatalogs: [URL]??
 
     func module(of file: URL, table: String, project: Project) -> SwiftScanner.Module {
         // Every target that compiles the file must read the same catalog, tests too.
@@ -18,9 +20,7 @@ final class ModuleResolver {
             let users = targets.filter { $0.contains(catalog) }
             if owners.isEmpty { return users.isEmpty || users.contains(where: \.kind.hasMainBundle) ? .app : .unresolved }
             // No target has a catalog of the table: the project does not tell.
-            if isAppCode, users.isEmpty,
-                !project.catalogURLs.contains(where: { other in other.lastPathComponent == catalog.lastPathComponent && owners.contains { $0.contains(other) } })
-            {
+            if isAppCode, users.isEmpty, !hasOther(of: catalog, in: project, where: { other in owners.contains { $0.contains(other) } }) {
                 return .app
             }
             let isMain = owners.allSatisfy { isInMainBundle(catalog, of: $0, project: project) }
@@ -57,10 +57,15 @@ final class ModuleResolver {
     /// Whether the catalog is the only one of its table a target bundles. Several, one for each
     /// platform, leave open which one a build reads.
     private func bundles(_ catalog: URL, in target: XcodeSettings.Target, project: Project) -> Bool {
-        target.contains(catalog)
-            && !project.catalogURLs.contains {
-                $0.lastPathComponent == catalog.lastPathComponent && $0.standardizedFileURL.path != catalog.standardizedFileURL.path && target.contains($0)
-            }
+        target.contains(catalog) && !hasOther(of: catalog, in: project) { target.contains($0) }
+    }
+
+    /// Whether another catalog of the same table may match.
+    private func hasOther(of catalog: URL, in project: Project, where matches: (URL) -> Bool) -> Bool {
+        let known = allCatalogs ?? project.allFiles(withExtension: "xcstrings")
+        allCatalogs = .some(known)
+        guard let known else { return true }
+        return known.contains { $0.lastPathComponent == catalog.lastPathComponent && $0.path != catalog.standardizedFileURL.path && matches($0) }
     }
 
     /// A package reads only the catalogs of its target, or the app's by a route.
@@ -83,10 +88,7 @@ final class ModuleResolver {
     /// several the target leaves out by `exclude:` or `resources:` is not read.
     private func isOnlyCatalog(_ catalog: URL, of owner: PackageOwner?, project: Project) -> Bool {
         packageOwner(of: catalog, project: project) == owner
-            && !project.catalogURLs.contains {
-                $0.lastPathComponent == catalog.lastPathComponent && $0.standardizedFileURL.path != catalog.standardizedFileURL.path
-                    && packageOwner(of: $0, project: project) == owner
-            }
+            && !hasOther(of: catalog, in: project) { packageOwner(of: $0, project: project) == owner }
     }
 
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets

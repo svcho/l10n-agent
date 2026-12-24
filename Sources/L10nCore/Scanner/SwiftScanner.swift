@@ -388,6 +388,13 @@ public struct SwiftScanner {
         return call.map { $0.arguments.count != 1 || $0.arguments.first?.label != nil } ?? true
     }
 
+    /// `%lf%%` of `value, specifier: "%lf%%"`, which Xcode extracts as it is.
+    static func literalSpecifier(_ expression: String) -> String? {
+        guard expression.contains("specifier") else { return nil }
+        let call = Parser.parse(source: "f(\(expression))").statements.first?.item.as(FunctionCallExprSyntax.self)
+        return call?.arguments.dropFirst().first { $0.label?.text == "specifier" }?.expression.asStaticText
+    }
+
     /// Files the scanner reports nothing for: tests and generated sources.
     public static func isSkipped(path: String, source: String) -> Bool {
         isTestFile(path: path, source: source) || isGeneratedFile(source: source)
@@ -1432,6 +1439,7 @@ private final class ScanVisitor: SyntaxVisitor {
             case .text(let text): return interpolated ? text.replacingOccurrences(of: "%", with: "%%") : text
             case .expression(let expression):
                 defer { index += 1 }
+                if let specifier = SwiftScanner.literalSpecifier(expression) { return specifier }
                 return PlaceholderGuess.guess(expression, declaredType: index < typeHints.count ? typeHints[index] : nil).specifier
             }
         }.joined()

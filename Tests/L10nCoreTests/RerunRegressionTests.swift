@@ -594,7 +594,10 @@ struct RerunRegressionTests {
     @Test func targetsWithACatalogForEachPlatformAreAmbiguous() throws {
         // The last two leave the catalog out of the app, which bundles another or none.
         for (files, isRenamed) in [("B2, B7", true), ("B1, B2, B7", false), ("B1, B7", false), ("B7", false)] {
-            for route in ["", "catalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppB/Localizable.xcstrings\n"] {
+            for route in [
+                "", "exclude: [\"AppA/*.xcstrings\"]\ncatalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppB/Localizable.xcstrings\n",
+                "catalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppB/Localizable.xcstrings\n",
+            ] {
                 let root = try twoApps(files: [
                     "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub"))""#, ".l10n-agent.yml": route,
                     "AppB/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
@@ -654,12 +657,27 @@ struct RerunRegressionTests {
         }
     }
 
+    @Test func explicitSpecifiersArePartOfTheKey() throws {
+        for (key, isUsed) in [("%lf%% discount", true), ("%lf discount", false)] {
+            for code in [#"Text("\(value, specifier: "%lf%%") discount")"#, #""\(Text("\(value, specifier: "%lf%%") discount"))""#] {
+                let root = try TestSupport.makeProject([
+                    "App/Localizable.xcstrings": TestSupport.catalogJSON([key: TestSupport.manual(key)]), "App/V.swift": "let a = \(code)\n",
+                ])
+                let result = try KeysCommand.remove(project: try Project.discover(root: root), keys: [key])
+                #expect(result.rejected.isEmpty == !isUsed, "\(code)")
+            }
+            var uses = SwiftScanner.LiteralUses()
+            uses.add(source: #"let a = Text("\(value, specifier: "%lf%%") discount")"#)
+            #expect(uses.mayUse(key) == isUsed)
+        }
+    }
+
     @Test func packageTargetsWithTwoCatalogsOfATableAreAmbiguous() throws {
-        for isRouted in [false, true] {
+        for (isRouted, exclude) in [(false, ""), (true, ""), (true, "exclude: [\"**/Resources/**\"]\n"), (true, "include: [\"**/*.swift\", \"**/Draft/**\"]\n")] {
             for hasOther in [false, true] {
                 let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
                 var files = [
-                    ".l10n-agent.yml": isRouted ? "catalogRoutes:\n  - files: \"Sources/**\"\n    catalog: Sources/Kit/Draft/Localizable.xcstrings\n" : "",
+                    ".l10n-agent.yml": exclude + (isRouted ? "catalogRoutes:\n  - files: \"Sources/**\"\n    catalog: Sources/Kit/Draft/Localizable.xcstrings\n" : ""),
                     "Package.swift": #"let targets = [Target.target(name: "Kit", exclude: ["Draft"], resources: [.process("Resources")])]"#,
                     "Sources/Kit/V.swift": #"let a = "\(String(localized: "home.sub", bundle: .module))""#, "Sources/Kit/Draft/Localizable.xcstrings": catalog,
                 ]

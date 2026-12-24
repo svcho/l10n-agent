@@ -358,7 +358,10 @@ public struct Project: Sendable {
     /// are ignored and `build` and hidden folders are searched, since code there can use a key
     /// even though it is not linted. Only package-manager and tool folders are left out.
     /// `nil` when a folder cannot be read.
-    func allSwiftFiles() -> [URL]? {
+    func allSwiftFiles() -> [URL]? { allFiles(withExtension: "swift") }
+
+    /// All files of a kind, by the same rules: `exclude` keeps a catalog from lint, not from the build.
+    func allFiles(withExtension pathExtension: String) -> [URL]? {
         let skipped = Self.skippedDirectories.subtracting(["build"])
         let resolvedRoot = root.resolvingSymlinksInPath().path
         var files: [URL] = []
@@ -371,7 +374,7 @@ public struct Project: Sendable {
         while let url = enumerator.nextObject() as? URL {
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 if skipped.contains(url.lastPathComponent) { enumerator.skipDescendants() }
-            } else if url.pathExtension == "swift", url.resolvingSymlinksInPath().path.hasPrefix(resolvedRoot + "/") {
+            } else if url.pathExtension == pathExtension, url.resolvingSymlinksInPath().path.hasPrefix(resolvedRoot + "/") {
                 files.append(url.standardizedFileURL)
             }
         }
