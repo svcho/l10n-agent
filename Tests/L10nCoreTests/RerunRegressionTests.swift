@@ -1100,6 +1100,8 @@ struct RerunRegressionTests {
             (#"("a" as NSString) as String?"#, #"Optional("a")"#), (#"("a" as Any) as? String"#, #"Optional("a")"#), (#"("a" as Any) as! String"#, "a"),
             ("(404 as Any) as? Int", "Optional(404)"), ("(true as Any) as? Bool", "Optional(true)"),
             ("(true as NSNumber) as? Bool", "Optional(true)"), ("(true as NSNumber) as? Int", "Optional(1)"), ("(404 as NSNumber) as? Double", "Optional(404.0)"),
+            ("(1.5 as NSNumber) as? Float", "Optional(1.5)"), ("(9_007_199_254_740_993 as NSNumber) as? Int", "Optional(9007199254740993)"),
+            (#"try? "a" as NSString"#, "Optional(a)"), ("try? 404 as Double", "Optional(404.0)"),
             (#"try? "a""#, #"Optional("a")"#), (#"try? "a" + "b""#, #"Optional("ab")"#), (#"try? ("a" as String?)"#, #"Optional("a")"#), ("try? 4", "Optional(4)"),
             (#"(try? "a")!"#, "a"), (#"try! "a""#, "a"), (#"("a" as String?) as? String"#, #"Optional("a")"#),
             (#"("a" as String) as NSString?"#, "Optional(a)"),

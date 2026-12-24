@@ -214,12 +214,18 @@ public struct SwiftScanner {
         if let first = value.as(TryExprSyntax.self) ?? value.as(SequenceExprSyntax.self)?.elements.first?.as(TryExprSyntax.self),
             first.questionOrExclamationMark?.tokenKind == .postfixQuestionMark
         {
-            if value.is(TryExprSyntax.self), var inner = knownValue(first.expression) {
+            // `try?` covers what follows it: `try? "Cancel" as NSString`.
+            var covered = first.expression
+            if var sequence = value.as(SequenceExprSyntax.self) {
+                sequence.elements[sequence.elements.startIndex] = first.expression
+                covered = ExprSyntax(sequence)
+            }
+            if var inner = knownValue(covered) {
                 inner.layers = max(inner.layers, 1)
                 return inner
             }
             var text = ""
-            let isComplete = appendLeadingText(of: value, to: &text)
+            let isComplete = appendLeadingText(of: covered, to: &text)
             return isComplete || !text.isEmpty ? KnownValue(text: text, isString: true, isComplete: isComplete, layers: 1) : nil
         }
         if let integer = value.as(IntegerLiteralExprSyntax.self) {
@@ -275,13 +281,13 @@ public struct SwiftScanner {
     private static func number(_ text: String, isObject: Bool, castTo type: String) -> String? {
         if ["Any", "NSNumber", "NSObject", "AnyObject"].contains(type) { return text }
         guard isObject else { return type == (Bool(text) != nil ? "Bool" : Int(text) != nil ? "Int" : "Double") ? text : nil }
-        guard let number = Double(text) else { return nil }
-        switch type {
-        case "Int": return Int(exactly: number).map { String($0) }
-        case "Double": return String(number)
-        case "Bool": return number == 1 ? "true" : number == 0 ? "false" : nil
-        default: return nil
-        }
+        guard let number = Int(text).map({ NSNumber(value: $0) }) ?? UInt64(text).map({ NSNumber(value: $0) }) ?? Double(text).map({ NSNumber(value: $0) }) else { return nil }
+        let types: [String: any CustomStringConvertible.Type] = [
+            "Bool": Bool.self, "Int": Int.self, "Int8": Int8.self, "Int16": Int16.self, "Int32": Int32.self, "Int64": Int64.self, "UInt": UInt.self, "UInt8": UInt8.self,
+            "UInt16": UInt16.self, "UInt32": UInt32.self, "UInt64": UInt64.self, "Double": Double.self, "Float": Float.self, "CGFloat": CGFloat.self,
+        ]
+        func cast<T: CustomStringConvertible>(_: T.Type) -> String? { (number as? T)?.description }
+        return types[type].flatMap { cast($0) }
     }
 
     /// What an interpolation shows for a number or boolean cast to `type`.
