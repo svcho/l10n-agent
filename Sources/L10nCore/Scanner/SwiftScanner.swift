@@ -201,9 +201,11 @@ public struct SwiftScanner {
             if let text = staticValue(first) { return Self.text(text, as: type, isUnwrapped: isUnwrapped) }
             var text = ""
             // `"Cancel" as String?` shows quotes too.
-            if !isUnwrapped, let wrapped = wrappedType(type), ["String", "Swift.String"].contains(wrapped), appendLeadingText(of: first, to: &text) {
-                return "Optional(\(text.debugDescription))"
-            }
+            guard var wrapped = wrappedType(type), appendLeadingText(of: first, to: &text) else { return nil }
+            var layers = isUnwrapped ? 0 : 1
+            while let inner = wrappedType(wrapped) { (wrapped, layers) = (inner, layers + 1) }
+            guard layers > 0, ["String", "Swift.String"].contains(wrapped) else { return nil }
+            return (0..<layers).reduce(text.debugDescription) { shown, _ in "Optional(\(shown))" }
         }
         return nil
     }
@@ -1566,7 +1568,9 @@ public enum PlaceholderGuess {
     /// value is a literal or the `count` of a collection. Stricter than `confident`, since no one
     /// checks a key that only the catalog gets.
     static func isKnown(_ expression: String, declaredType: String?, index: ProjectIndex) -> Bool {
-        if let declaredType, typeSpecifiers[declaredType.replacingOccurrences(of: "Swift.", with: "")] != nil { return true }
+        // `typealias Int = Int32`
+        func isShadowed(_ type: String) -> Bool { index.aliases[type] != nil || index.concreteTypes.contains(type) }
+        if let declaredType, typeSpecifiers[declaredType.replacingOccurrences(of: "Swift.", with: "")] != nil { return !isShadowed(declaredType) }
         guard let arguments = Parser.parse(source: "f(\(expression))").statements.first?.item.as(FunctionCallExprSyntax.self)?.arguments,
             let argument = arguments.first, argument.label == nil
         else { return false }
@@ -1576,8 +1580,20 @@ public enum PlaceholderGuess {
         }
         guard arguments.count == 1 else { return false }
         guard parsedSpecifier(of: expression) != nil else { return false }
-        guard argument.expression.withoutParentheses.is(MemberAccessExprSyntax.self) else { return true }
-        return !index.hasOtherCount && !index.hasUnreadDeclarations && !expression.contains("?.")
+        guard let member = argument.expression.withoutParentheses.as(MemberAccessExprSyntax.self) else { return true }
+        return !index.hasOtherCount && !index.hasUnreadDeclarations && !isShadowed("Int") && !isOptionalChain(member)
+    }
+
+    /// Whether a `?` makes the whole chain optional: `groups?[0].count`, not `(items ?? []).count`.
+    private static func isOptionalChain(_ member: MemberAccessExprSyntax) -> Bool {
+        var next = member.base
+        while let part = next {
+            if part.is(OptionalChainingExprSyntax.self) { return true }
+            next =
+                part.as(MemberAccessExprSyntax.self)?.base ?? part.as(SubscriptCallExprSyntax.self)?.calledExpression ?? part.as(FunctionCallExprSyntax.self)?.calledExpression
+                ?? part.as(ForceUnwrapExprSyntax.self)?.expression
+        }
+        return false
     }
 
     /// The specifier of a literal (`42`, `(1_000)`, `-0.5`, `"text"`) or of `items.count`.

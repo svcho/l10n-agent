@@ -753,7 +753,12 @@ struct RerunRegressionTests {
             (#"let a = Text("\(total, specifier: "%lf")")"#, .ready), (#"let a = "\(Text("7"))""#, .ready),
             (#"let a = Text("\(items.count)")"#, .ready), (#"struct Metrics { let count: Int }; let a = "\(Text("\(metrics.count)"))""#, .ready),
             (#"struct Metrics { let count: Int32 }; let a = "\(Text("\(metrics.count)"))""#, .needsReview), (#"let a = Text("\(short(items.count))")"#, .needsReview),
-            (#"let a = Text("\(items?.count)")"#, .needsReview), (#"let m = (count: Int32(7), on: true); let a = Text("\(m.count)")"#, .needsReview),
+            (#"let a = Text("\(items?.count)")"#, .needsReview), (#"let a = Text("\(groups?[0].count)")"#, .needsReview),
+            (#"let a = Text("\(items? /* loaded */ .all().count)")"#, .needsReview), (#"let a = Text("\((items ?? []).count)")"#, .ready),
+            (#"typealias Int = Int32; struct Page { let count: Int }; let a = Text("\(page.count)")"#, .needsReview),
+            (#"typealias Int = Int32; let total: Int = 4; let a = Text("\(total)")"#, .needsReview),
+            (#"typealias Int = Int32; let total: Swift.Int = 4; let a = Text("\(total)")"#, .ready),
+            (#"let m = (count: Int32(7), on: true); let a = Text("\(m.count)")"#, .needsReview),
             (#"let a = Text("\(n, specifier: "%" + "lld")")"#, .needsReview), (#"let a = Text("\(n, specifier: ("%lld"))")"#, .ready),
             (#"@dynamicMemberLookup struct Record { subscript(dynamicMember name: String) -> String { name } }; let a = Text("\(record.count)")"#, .needsReview),
         ] {
@@ -992,7 +997,8 @@ struct RerunRegressionTests {
             ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"), ("1.0 as Decimal", "1"), ("1.5 as NSNumber", "1.5"),
             ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"), ("-0 as Double", "0.0"), ("-0.0", "-0.0"), ("404 as Int?", "Optional(404)"),
             ("2 as Optional<Double>", "Optional(2.0)"), ("(404 as Int??)!", "Optional(404)"),
-            (#""a" as String?"#, #"Optional("a")"#), (#"("a" as String?)!"#, "a"), ("true.self as NSNumber", "1"),
+            (#""a" as String?"#, #"Optional("a")"#), (#"("a" as String?)!"#, "a"),
+            (#""a" as String??"#, #"Optional(Optional("a"))"#), (#"("a" as Optional<String?>)!"#, #"Optional("a")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
             var uses = SwiftScanner.LiteralUses()
