@@ -1267,6 +1267,8 @@ struct RerunRegressionTests {
             "App/E.swift": #"typealias Copy = LocalizedStringResource; let h: Copy = .init("9", defaultValue: "x"); let i = Copy("10", defaultValue: "x")"#,
             "App/F.swift":
                 #"typealias Message = String; let j: String = .init(localized: "11", defaultValue: "x"); let k = Message(localized: "12", defaultValue: "x"); let l = LocalizedStringResource("13" as StaticString, defaultValue: "x"); let m = AttributedString(localized: ("14" as String.LocalizationValue), defaultValue: "x"); let n = [Text("11"), Text("12"), Text("13")]"#,
+            "App/G.swift":
+                #"let o = String(localized: isMissing ? "14" : isOld ? "15" as StaticString : "16", defaultValue: "x"); let p = [Text("14"), Text("15"), "\(Text("16"))"]"#,
             "App/D.swift": #"let g = ["\(NSLocalizedString("\(code)", comment: ""))", NSLocalizedString("\(code)", comment: "")]"#,
         ])
         #expect(try lint(root, rules: ["L10N006"]).map(\.key) == ["7"])
@@ -1331,6 +1333,17 @@ struct RerunRegressionTests {
             #expect(try String(contentsOf: root.appendingPathComponent("App/Errors.xcstrings"), encoding: .utf8) == errors)
             #expect(try lint(root, rules: ["L10N006"]).isEmpty)
         }
+        // The route of the file decides, not the default catalog.
+        for code in ["let a = Text(\"404\")\n", "let a = Text(\"Count \\(Text(\"404\"))\")\n"] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": "catalog: App/Localizable.xcstrings\ncatalogRoutes:\n  - files: \"Widget/**\"\n    catalog: Widget/Localizable.xcstrings\n",
+                "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "Widget/Localizable.xcstrings": TestSupport.catalogJSON([:]), "Widget/V.swift": code,
+            ])
+            let fixer = Fixer(project: try Project.discover(root: root))
+            _ = try fixer.apply(try fixer.plan(rules: ["L10N006"]))
+            #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).keys.isEmpty, "\(code)")
+            #expect(try lint(root, rules: ["L10N006"]).isEmpty, "\(code)")
+        }
         // A plan never hides text the key gained since.
         let root = try TestSupport.makeProject([
             "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": "import SwiftUI\nlet a = Text(\"404\")\n",
@@ -1354,13 +1367,54 @@ struct RerunRegressionTests {
     }
 
     @Test func alternativesWithCustomInterpolationsMayBeStrings() throws {
-        for (other, isRenamed) in [(#""\(uppercase: user)""#, false), (#""\(date, style: .date)""#, true), (#""Hi \(user)""#, true)] {
+        let format = "extension String.StringInterpolation { mutating func appendInterpolation(_ value: Double, format: String) {} }\n"
+        for (other, extra, isRenamed) in [
+            (#""\(uppercase: user)""#, "", false), (#""\(date, style: .date)""#, "", true), (#""Hi \(user)""#, "", false), (#""Hi \(user)""#, "let user: String\n", true),
+            (#""Is \(isOn)""#, "let isOn: Bool\n", false), (#""\(items.count) items""#, "", true), (#""Price \(price, format: "%.2f")""#, format, false),
+            (#""Price \(price, format: .number)""#, "", true),
+        ] {
             let root = try TestSupport.makeProject([
                 "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
-                "App/V.swift": "let a = Text(\"\\(Text(flag ? \"home.sub\" : \(other)))\")\n",
+                "App/V.swift": "\(extra)let a = Text(\"\\(Text(flag ? \"home.sub\" : \(other)))\")\n",
             ])
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(other)")
+        }
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+            "App/V.swift": format + #"let a = Text("\(Text(flag ? "Free" : "Price \(price, format: "%.2f")"))")"#,
+        ])
+        #expect(try lint(root, rules: ["L10N002"]).map(\.key) == [], "neither branch is surely a lookup")
+    }
+
+    @Test func xcodeProjectsOutsideTheRootAreNotRead() throws {
+        let pbxproj = """
+            // !$*UTF8*$!
+            { objects = {
+              T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.framework"; buildPhases = (P1); };
+              F1 = { isa = PBXFileReference; path = ../App/V.swift; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+              P1 = { isa = PBXSourcesBuildPhase; files = (B1); };
+            }; }
+            """
+        let outside = try TestSupport.makeProject(["project.pbxproj": pbxproj])
+        for (config, isLinked) in [("exclude: [\"Outer\"]\n", true), ("", true), ("exclude: [\"Outer\"]\n", false)] {
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": config, "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": "", "Outer/Other.xcodeproj/project.pbxproj": pbxproj,
+            ])
+            if isLinked {
+                let file = root.appendingPathComponent("Outer/Other.xcodeproj/project.pbxproj")
+                try FileManager.default.removeItem(at: file)
+                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: outside.appendingPathComponent("project.pbxproj"))
+            }
+            #expect(try Project.discover(root: root).xcode.targets.isEmpty == isLinked, "\(config) \(isLinked)")
+        }
+    }
+
+    @Test func attributedLookupsKeepTheirComments() throws {
+        for code in [#"let a = AttributedString(localized: "home.a", comment: "Title")"#, #"let a = "\(AttributedString(localized: "home.a", comment: "Title"))""#] {
+            let root = try TestSupport.makeProject(["App/en.lproj/Localizable.strings": "\"home.a\" = \"A\";\n", "App/V.swift": code])
+            _ = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
+            #expect(try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings")).entry("home.a")?.comment == "Title", "\(code)")
         }
     }
 

@@ -115,12 +115,15 @@ public struct XcodeSettings: Equatable, Sendable {
         return nearest.count == 1 ? nearest[0] : nil
     }
 
-    public static func read(projects: [URL]) -> XcodeSettings {
+    public static func read(projects: [URL]) -> XcodeSettings { read(projects: projects, root: nil) }
+
+    /// A `project.pbxproj` that links out of `root` is not read.
+    static func read(projects: [URL], root: URL?) -> XcodeSettings {
         var settings = XcodeSettings()
         settings.projectFiles = projects
         var regions: [String] = []
         for project in projects {
-            guard let text = try? String(contentsOf: project.appendingPathComponent("project.pbxproj"), encoding: .utf8) else { continue }
+            guard let text = text(of: project, root: root) else { continue }
             if let match = text.firstMatch(of: /knownRegions\s*=\s*\(([^)]*)\)/) {
                 for region in match.1.split(separator: ",") {
                     let cleaned = region.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"")))
@@ -138,6 +141,12 @@ public struct XcodeSettings: Equatable, Sendable {
         }
         settings.knownRegions = regions
         return settings
+    }
+
+    static func text(of project: URL, root: URL?) -> String? {
+        let file = project.appendingPathComponent("project.pbxproj")
+        if let root, (try? PathUtil.resolveInside(file.standardizedFileURL.path, root: root)) == nil { return nil }
+        return try? String(contentsOf: file, encoding: .utf8)
     }
 
     private static func objects(pbxproj text: String) -> [String: [String: Any]]? {
@@ -356,8 +365,8 @@ public struct Project: Sendable {
         }
 
         let sortByPath: (URL, URL) -> Bool = { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
-        var xcode = XcodeSettings.read(projects: projects.sorted(by: sortByPath))
-        xcode.targets += XcodeSettings.read(projects: excludedProjects.sorted(by: sortByPath)).targets
+        var xcode = XcodeSettings.read(projects: projects.sorted(by: sortByPath), root: root)
+        xcode.targets += XcodeSettings.read(projects: excludedProjects.sorted(by: sortByPath), root: root).targets
         xcode.follow(symlinks: symlinks)
         return Project(
             root: root,

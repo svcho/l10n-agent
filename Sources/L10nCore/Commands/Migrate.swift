@@ -197,7 +197,7 @@ public enum MigrateCommand {
         }
 
         for projectFile in project.xcode.projectFiles {
-            guard let text = try? String(contentsOf: projectFile.appendingPathComponent("project.pbxproj"), encoding: .utf8) else { continue }
+            guard let text = XcodeSettings.text(of: projectFile, root: project.root) else { continue }
             for table in Set(result.tables.map { URL(fileURLWithPath: $0.catalog).deletingPathExtension().lastPathComponent }) {
                 // A whole file name (after `/`, `"` or a space), so `Plist` does not match `InfoPlist.strings`.
                 let mentioned = ["/", "\"", " ", "\t", "="].contains { boundary in

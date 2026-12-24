@@ -29,6 +29,8 @@ public struct ProjectIndex: Sendable, Equatable {
     var declarations: Set<String> = []
     /// Initializers of extensions that may stand in for a function of the system (`String(localized:)`).
     var keyInitializers: Set<KeyInitializer> = []
+    /// Argument labels of the project's own interpolations (`appendInterpolation(_:format:)`).
+    var interpolationLabels: Set<String> = []
     /// Names declared with `typealias` and what they stand for.
     var aliases: [String: Set<String>] = [:]
     /// Structs, classes, enums and actors of the project, and its protocols.
@@ -165,6 +167,7 @@ public struct ProjectIndex: Sendable, Equatable {
     private mutating func addDeclarations(of visitor: IndexVisitor) {
         declarations.formUnion(visitor.declarations)
         keyInitializers.formUnion(visitor.keyInitializers)
+        interpolationLabels.formUnion(visitor.interpolationLabels)
         aliases.merge(visitor.aliases) { $0.union($1) }
         concreteTypes.formUnion(visitor.concreteTypes)
         conformances.merge(visitor.conformances) { $0.union($1) }
@@ -324,6 +327,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var identifiers: Set<String> = []
     var declarations: Set<String> = []
     var keyInitializers: Set<ProjectIndex.KeyInitializer> = []
+    var interpolationLabels: Set<String> = []
     var aliases: [String: Set<String>] = [:]
     var concreteTypes: Set<String> = []
     var conformances: [String: Set<String>] = [:]
@@ -454,6 +458,9 @@ private final class IndexVisitor: SyntaxVisitor {
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         record(parameters: node.signature.parameterClause.parameters, as: node.name.text)
         if node.name.text == "??" { declarations.insert("??") }
+        if APITables.unescaped(node.name) == "appendInterpolation" {
+            interpolationLabels.formUnion(node.signature.parameterClause.parameters.map { APITables.unescaped($0.firstName) })
+        }
         return .visitChildren
     }
 
@@ -532,7 +539,7 @@ private final class IndexVisitor: SyntaxVisitor {
         guard let name = token.map(APITables.unescaped) else { return nil }
         if name == "localizedString" || name == "NSLocalizedString" {
             // An interpolated key is a finished string at runtime, not a format.
-            let isStatic = call.arguments.first.flatMap { keyLiteral($0.expression) }?.representedLiteralValue != nil
+            let isStatic = call.arguments.first.map { keyLiterals($0.expression).contains { $0.representedLiteralValue != nil } } ?? false
             return isStatic && labels.first == (name == "localizedString" ? "forKey" : "_") && labels.contains("value") ? resource : nil
         }
         guard let signature = APITables.localizationFunctions[name] else {
@@ -542,21 +549,27 @@ private final class IndexVisitor: SyntaxVisitor {
         return labels.first == signature.key && labels.contains("defaultValue") ? resource : nil
     }
 
-    /// The literal of a key, also behind parentheses and casts (`"404" as StaticString`).
-    private static func keyLiteral(_ expression: ExprSyntax) -> StringLiteralExprSyntax? {
+    /// The literals a key argument may be, also behind parentheses, casts, ternaries and `??`
+    /// (`"404" as StaticString`, `isMissing ? "404" : "500"`).
+    private static func keyLiterals(_ expression: ExprSyntax) -> [StringLiteralExprSyntax] {
         let value = expression.withoutParentheses
-        if let cast = value.as(AsExprSyntax.self) { return keyLiteral(cast.expression) }
-        if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true, elements.count == 3 {
-            return elements.first.flatMap(keyLiteral)
+        if let literal = value.as(StringLiteralExprSyntax.self) { return [literal] }
+        if let cast = value.as(AsExprSyntax.self) { return keyLiterals(cast.expression) }
+        if let ternary = value.as(TernaryExprSyntax.self) { return keyLiterals(ternary.thenExpression) + keyLiterals(ternary.elseExpression) }
+        if let infix = value.as(InfixOperatorExprSyntax.self) {
+            return infix.operator.trimmedDescription == "??" ? keyLiterals(infix.leftOperand) + keyLiterals(infix.rightOperand) : []
         }
-        return value.as(StringLiteralExprSyntax.self)
+        guard let elements = value.as(SequenceExprSyntax.self)?.elements else { return [] }
+        // Unfolded, what comes before `? …` is a condition.
+        let choices = elements.compactMap { $0.as(UnresolvedTernaryExprSyntax.self)?.thenExpression }
+        let rest = elements.reversed().prefix { !$0.is(UnresolvedTernaryExprSyntax.self) }.reversed()
+        let isValue = rest.allSatisfy { $0.as(BinaryOperatorExprSyntax.self).map { $0.operator.text == "??" } ?? true }
+        return choices.flatMap(keyLiterals) + (isValue ? rest.flatMap(keyLiterals) : [])
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        if let first = node.arguments.first, let type = Self.typeWithDefaultValue(node), let literal = Self.keyLiteral(first.expression),
-            let shape = SwiftScanner.keyShape(of: literal)
-        {
-            keysWithDefault[shape, default: []].insert(type)
+        if let first = node.arguments.first, let type = Self.typeWithDefaultValue(node) {
+            for shape in Self.keyLiterals(first.expression).compactMap(SwiftScanner.keyShape) { keysWithDefault[shape, default: []].insert(type) }
         }
         return .visitChildren
     }

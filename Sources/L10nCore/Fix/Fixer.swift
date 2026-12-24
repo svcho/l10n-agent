@@ -274,15 +274,16 @@ public struct Fixer {
     /// `nil` when several catalogs could own the file and nothing disambiguates them.
     func catalogURL(for site: StringSite, fileURL: URL) -> URL? {
         let inPackage = PackageTarget.directory(for: fileURL, root: project.root) != nil
-        // A key that stays in the code is read from its own table only, whatever `catalog:` says.
-        func holds(_ catalog: URL) -> Bool { site.kind != .nonText || catalog.deletingPathExtension().lastPathComponent == "Localizable" }
-        if site.table == nil, !inPackage {
+        // A key that stays in the code is read from the file's own table, whatever `catalog:` says.
+        if site.table == nil, !inPackage, site.kind != .nonText {
             // No explicit table: the configured catalog, else the file's default catalog
             // (nearest Localizable.xcstrings, or the project's only catalog).
-            if let configured = project.config.catalog.map({ project.root.appendingPathComponent($0).standardizedFileURL }), holds(configured) { return configured }
+            if let configured = project.config.catalog {
+                return project.root.appendingPathComponent(configured).standardizedFileURL
+            }
             let localizable = project.catalogURLs(forTable: "Localizable", file: fileURL)
             if localizable.count == 1 { return localizable[0] }
-            if localizable.isEmpty, let fallback = project.defaultCatalogURL(for: fileURL), holds(fallback),
+            if localizable.isEmpty, let fallback = project.defaultCatalogURL(for: fileURL),
                 PackageTarget.directory(for: fallback, root: project.root) == nil
             {
                 return fallback
@@ -292,8 +293,11 @@ public struct Fixer {
         let candidates = project.catalogURLs(forTable: table, file: fileURL)
         if candidates.count == 1 { return candidates[0] }
         // Several equally plausible catalogs: never guess (the key could land in another
-        // target's bundle). A `catalogRoutes` entry resolves it.
-        if candidates.count > 1 { return nil }
+        // target's bundle). A `catalogRoutes` entry resolves it, and so does `catalog:`.
+        if candidates.count > 1 {
+            let configured = site.table == nil && !inPackage ? project.config.catalog.map { project.root.appendingPathComponent($0).standardizedFileURL.path } : nil
+            return candidates.first { $0.standardizedFileURL.path == configured }
+        }
         return newCatalogDirectory(for: fileURL).appendingPathComponent("\(table).xcstrings").standardizedFileURL
     }
 

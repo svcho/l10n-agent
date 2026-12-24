@@ -634,7 +634,7 @@ private final class ScanVisitor: SyntaxVisitor {
         var expression = ExprSyntax(literal)
         var concatenationRoot: ExprSyntax?
         // `name ?? "Guest"` and `flag ? name : "Guest"` have the type of `name`, often `String`.
-        var hasOtherValue = false
+        var hasOtherValue = hasOwnInterpolation(literal)
         while let parent = expression.parent {
             if let tuple = SwiftScanner.enclosingParentheses(of: expression) {
                 expression = ExprSyntax(tuple)
@@ -642,7 +642,7 @@ private final class ScanVisitor: SyntaxVisitor {
             }
             if let ternary = parent.as(TernaryExprSyntax.self), ternary.condition.id != expression.id {
                 let other = ternary.thenExpression.id == expression.id ? ternary.elseExpression : ternary.thenExpression
-                if !Self.isLiteralChoice(other), !isLocalizedValue(other) { hasOtherValue = true }
+                if !isLiteralChoice(other), !isLocalizedValue(other) { hasOtherValue = true }
                 expression = ExprSyntax(ternary)
                 continue
             }
@@ -812,15 +812,29 @@ private final class ScanVisitor: SyntaxVisitor {
         "format", "specifier", "formatter", "placeholder", "style", "timerInterval", "pauseTime", "countsDown", "showsHours",
     ]
 
-    /// Whether `expression` is a string literal, or parentheses and ternaries of only those. One
-    /// with an interpolation of the project's own (`"\(uppercase: name)"`) may be a plain `String`.
-    private static func isLiteralChoice(_ expression: ExprSyntax) -> Bool {
-        if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1, let inner = tuple.elements.first?.expression { return isLiteralChoice(inner) }
-        if let ternary = expression.as(TernaryExprSyntax.self) { return isLiteralChoice(ternary.thenExpression) && isLiteralChoice(ternary.elseExpression) }
-        return expression.as(StringLiteralExprSyntax.self)?.segments.allSatisfy { segment in
-            guard case .expressionSegment(let interpolation) = segment else { return true }
-            return interpolation.expressions.allSatisfy { $0.label.map { Self.interpolationLabels.contains(APITables.unescaped($0)) } ?? true }
-        } ?? false
+    /// Whether `expression` is a string literal `LocalizedStringKey` surely takes, or parentheses
+    /// and ternaries of only those. One that shows a value of an unknown type may be a plain `String`.
+    private func isLiteralChoice(_ expression: ExprSyntax) -> Bool {
+        let value = expression.withoutParentheses
+        if let ternary = value.as(TernaryExprSyntax.self) { return isLiteralChoice(ternary.thenExpression) && isLiteralChoice(ternary.elseExpression) }
+        guard let literal = value.as(StringLiteralExprSyntax.self), !hasOwnInterpolation(literal) else { return false }
+        return literal.segments.allSatisfy { segment in
+            guard case .expressionSegment(let interpolation) = segment, interpolation.expressions.count == 1, let value = interpolation.expressions.first?.expression
+            else { return true }
+            let type = declaredType(of: value)
+            return type?.hasSuffix("Substring") != true && PlaceholderGuess.isKnown(value.trimmedDescription, declaredType: type, index: index) || isView(value)
+        }
+    }
+
+    /// Whether `literal` has an interpolation the project may declare (`"\(name, uppercase: true)"`),
+    /// which `LocalizedStringKey` lacks.
+    private func hasOwnInterpolation(_ literal: StringLiteralExprSyntax) -> Bool {
+        literal.segments.contains { segment in
+            guard case .expressionSegment(let interpolation) = segment else { return false }
+            return interpolation.expressions.compactMap { $0.label.map(APITables.unescaped) }.contains {
+                !Self.interpolationLabels.contains($0) || index.interpolationLabels.contains($0)
+            }
+        }
     }
 
     /// The label of an interpolation `String.LocalizationValue` lacks (`\(date, style: .relative)`,
@@ -1112,6 +1126,9 @@ private final class ScanVisitor: SyntaxVisitor {
         guard !(isStrict && isAmbiguous), var classification = classifyArgumentKind(argument, in: call) else { return nil }
         classification.isAmbiguous = isAmbiguous
         if classification.api == "LocalizedStringKey", let comment = textShowing(call)?.arguments.dropFirst().first?.expression.asStaticText {
+            classification.codeComment = comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : comment
+        }
+        if classification.api == "AttributedString(localized:)", let comment = call.arguments.first(where: { $0.label?.text == "comment" })?.expression.asStaticText {
             classification.codeComment = comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : comment
         }
         guard classification.replaceWholeCall != nil else { return classification }
