@@ -259,7 +259,7 @@ public struct Linter {
             // `String(localized: "404", defaultValue: "Page not found")` has text of its own, wherever it is.
             if let key = site.key, !site.hasDefaultValue, !index.hasDefaultValue(key) {
                 let table = site.table ?? "Localizable"
-                // Which catalog a computed table or bundle leads to is not known.
+                // Which catalog the call reads is not known.
                 let isSettled = !site.fixable && keys.settledAnywhere.contains(ByteKey(key))
                 if !isSettled, keys.hasOwnText[table]?.contains(ByteKey(key)) != true, !(keys.doNotTranslate[table]?.contains(ByteKey(key)) ?? false) {
                     add(

@@ -61,9 +61,6 @@ enum APITables {
     /// The app's bundle, also the default: another module's for a Swift package.
     static let mainBundles: Set<String> = [".main", "Bundle.main", "Foundation.Bundle.main", ".atURL(Bundle.main.bundleURL)"]
 
-    /// Whether a `bundle:` argument names the bundle of the app or package the code is in.
-    static func isOwnBundle(_ bundle: String) -> Bool { bundle == "#bundle()" || packageBundles.contains(bundle) || mainBundles.contains(bundle) }
-
     /// Types of the system whose parameters take no string literal.
     static let nonLiteralTypes: Set<String> = [
         "Date", "Int", "Double", "Float", "CGFloat", "Decimal", "Bool", "URL", "UUID", "Data", "Duration", "Image", "Text", "NSAttributedString",

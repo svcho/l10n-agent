@@ -242,8 +242,9 @@ public struct SwiftScanner {
         }
         if let float = value.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue.map { KnownValue(text: String($0)) } }
         if let boolean = value.as(BooleanLiteralExprSyntax.self) { return KnownValue(text: boolean.literal.text) }
-        if let negative = value.as(PrefixOperatorExprSyntax.self), negative.operator.text == "-" {
-            guard let inner = knownValue(negative.expression), !inner.isString, inner.layers == 0 else { return nil }
+        if let signed = value.as(PrefixOperatorExprSyntax.self), ["-", "+"].contains(signed.operator.text) {
+            guard let inner = knownValue(signed.expression), !inner.isString, inner.layers == 0 else { return nil }
+            if signed.operator.text == "+" { return inner }
             return KnownValue(text: inner.text == "0" ? "0" : "-" + inner.text)
         }
         // `404 as Int`, but not `404 as Double`; `404 as Int as Any` is `(404 as Int) as Any`.
@@ -698,7 +699,8 @@ private final class ScanVisitor: SyntaxVisitor {
                         api: context.api, role: context.role, segments: segments,
                         key: Self.xcodeKey(for: segments, typeHints: typeHints), table: context.table,
                         hasDefaultValue: context.hasDefaultValue,
-                        unfixableReason: context.readsUnknownCatalog ? "the table or bundle is only known at runtime; mark the key Don't translate in its catalog" : nil,
+                        unfixableReason: context.readsUnknownCatalog
+                            ? "the table, bundle or target may lead to another catalog; mark the key Don't translate in the one the call reads" : nil,
                         codeComment: context.codeComment, typeHints: typeHints,
                         literalContentRange: SwiftScanner.contentRange(of: literal)
                     ))
@@ -1005,7 +1007,7 @@ private final class ScanVisitor: SyntaxVisitor {
         var takesPlainString = false
         /// The call may be one of the project's (`isAmbiguous(_:)`) or read another catalog.
         var isAmbiguous = false
-        /// The table is no literal, or the bundle none of the code's own.
+        /// The call may read another catalog than the one of its file (`mayReadOtherCatalog(_:)`).
         var readsUnknownCatalog = false
         /// Found by a label or name on an unknown API only.
         var heuristic = false
@@ -1134,18 +1136,11 @@ private final class ScanVisitor: SyntaxVisitor {
 
     private func classifyArgument(_ argument: LabeledExprSyntax, in call: FunctionCallExprSyntax) -> Classification? {
         // Inside `\(…)` and in code scanned only for uses, just what surely is a lookup counts.
-        let isAmbiguous = isAmbiguous(call) || mayReadOtherCatalog(call)
+        let readsUnknownCatalog = mayReadOtherCatalog(call)
+        let isAmbiguous = readsUnknownCatalog || isAmbiguous(call)
         guard !(isStrict && isAmbiguous), var classification = classifyArgumentKind(argument, in: call) else { return nil }
         classification.isAmbiguous = isAmbiguous
-        classification.readsUnknownCatalog = call.arguments.contains { other in
-            let value = other.expression.withoutParentheses
-            guard other.id != argument.id, !value.is(NilLiteralExprSyntax.self) else { return false }
-            switch other.label?.text {
-            case "table", "tableName": return value.asStaticText == nil
-            case "bundle": return !APITables.isOwnBundle(value.tokens(viewMode: .sourceAccurate).map(\.text).joined())
-            default: return false
-            }
-        }
+        classification.readsUnknownCatalog = readsUnknownCatalog
         if classification.api == "LocalizedStringKey", let comment = textShowing(call)?.arguments.dropFirst().first?.expression.asStaticText {
             classification.codeComment = comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : comment
         }

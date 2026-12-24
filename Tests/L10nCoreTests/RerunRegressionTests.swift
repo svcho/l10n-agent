@@ -1107,7 +1107,7 @@ struct RerunRegressionTests {
             (#"("a" as String) as NSString?"#, "Optional(a)"),
             (#""a" as NSString"#, "a"),
             ("404 as Int as Any", "404"), ("2 as Double as Any?", "Optional(2.0)"), (#""a" as NSString as Any?"#, "Optional(a)"), ("try! 404", "404"),
-            ("await 404 as Double", "404.0"), ("unsafe 404", "404"), ("try await 404 as Int?", "Optional(404)"),
+            ("await 404 as Double", "404.0"), ("unsafe 404", "404"), ("+1", "1"), ("+1 as Double", "1.0"), ("try await 404 as Int?", "Optional(404)"),
             (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
@@ -1371,6 +1371,38 @@ struct RerunRegressionTests {
             #expect(try lint(root, rules: ["L10N006"]).count == (isMarked ? 0 : 1), "\(arguments)")
             try TestSupport.catalogJSON(["404": ["shouldTranslate": false]]).write(to: root.appendingPathComponent("App/Errors.xcstrings"), atomically: true, encoding: .utf8)
             #expect(try lint(root, rules: ["L10N006"]).isEmpty, "marked by hand in its catalog")
+        }
+    }
+
+    @Test func marksGoOnlyIntoTheCatalogTheCallReads() throws {
+        let empty = TestSupport.catalogJSON([:])
+        func check(_ root: URL, catalog: String?, _ note: String) throws {
+            let fixer = Fixer(project: try Project.discover(root: root))
+            var plan = try fixer.plan(rules: ["L10N006"])
+            #expect(plan.items.map(\.status) == [catalog == nil ? .skipped : .ready], "\(note)")
+            for index in plan.items.indices { plan.items[index].status = .ready }
+            #expect(try fixer.apply(plan).catalogsChanged == (catalog.map { [$0] } ?? []), "\(note)")
+        }
+        for (bundle, catalog) in [(", bundle: .main", nil), ("", nil), (", bundle: #bundle", "Kit/Localizable.xcstrings")] {
+            for config in ["", "catalog: AppA/Localizable.xcstrings\n"] {
+                let root = try twoApps(
+                    kitFiles: "B4, B6",
+                    files: [".l10n-agent.yml": config, "Kit/Own.swift": #"let a = String(localized: "404"\#(bundle))"#, "Kit/Localizable.xcstrings": empty])
+                try check(root, catalog: catalog, "framework \(bundle) \(config)")
+            }
+        }
+        for (bundle, catalog) in [(".main", nil), (".module", "Sources/Kit/Localizable.xcstrings")] {
+            let root = try TestSupport.makeProject([
+                "Package.swift": #"let targets = [Target.target(name: "Kit")]"#, "Sources/Kit/Localizable.xcstrings": empty,
+                "Sources/Kit/V.swift": #"let a = String(localized: "404", bundle: \#(bundle))"#,
+            ])
+            try check(root, catalog: catalog, "package \(bundle)")
+        }
+        for (accessor, catalog) in [("", "App/Localizable.xcstrings"), ("extension Bundle { static let main = Bundle() }\n", nil)] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": empty, "App/V.swift": accessor + #"let a = String(localized: "404", bundle: .main)"#,
+            ])
+            try check(root, catalog: catalog, "app \(accessor)")
         }
     }
 
