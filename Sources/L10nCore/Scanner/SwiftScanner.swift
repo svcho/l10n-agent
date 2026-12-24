@@ -190,7 +190,7 @@ public struct SwiftScanner {
         }
         if let float = value.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue.map { String($0) } }
         if let boolean = value.as(BooleanLiteralExprSyntax.self) { return boolean.literal.text }
-        if let negative = value.as(PrefixOperatorExprSyntax.self), negative.operator.text == "-" { return staticValue(negative.expression).map { "-" + $0 } }
+        if let negative = value.as(PrefixOperatorExprSyntax.self), negative.operator.text == "-" { return staticValue(negative.expression).map { $0 == "0" ? $0 : "-" + $0 } }
         // `404 as Int`, but not `404 as Double`.
         if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
             elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,

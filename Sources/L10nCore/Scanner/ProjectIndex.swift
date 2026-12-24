@@ -75,6 +75,8 @@ public struct ProjectIndex: Sendable, Equatable {
         }
         /// The same prefixes, byte-exact.
         var prefixKeys: Set<ByteKey> = []
+        /// The keys Xcode extracts for interpolated literals (`"\(count) attempts"`), as `keyShape`s.
+        var shapes: Set<ByteKey> = []
         public var identifiers: Set<String> = []
     }
 
@@ -148,7 +150,7 @@ public struct ProjectIndex: Sendable, Equatable {
         literals.formUnion(visitor.literals)
         prefixKeys.formUnion(visitor.prefixKeys)
         identifiers.formUnion(visitor.identifiers)
-        files[path] = References(literals: visitor.literals, prefixKeys: visitor.prefixKeys, identifiers: visitor.identifiers)
+        files[path] = References(literals: visitor.literals, prefixKeys: visitor.prefixKeys, shapes: visitor.shapes, identifiers: visitor.identifiers)
         for (name, counts) in visitor.references {
             let existing = references[name] ?? (0, 0)
             references[name] = (existing.total + counts.total, existing.logging + counts.logging)
@@ -289,6 +291,7 @@ private final class IndexVisitor: SyntaxVisitor {
     /// Function or type name → label → `LocalizedStringKey`, `LocalizedStringResource`, `plain` or `conflict`.
     var parameters: [String: [String: String]] = [:]
     var literals: Set<ByteKey> = []
+    var shapes: Set<ByteKey> = []
     var prefixKeys: Set<ByteKey> = []
     var identifiers: Set<String> = []
     var declarations: Set<String> = []
@@ -473,7 +476,11 @@ private final class IndexVisitor: SyntaxVisitor {
         for built in SwiftScanner.builtTexts(of: node) {
             if built.isComplete { literals.insert(ByteKey(built.text)) } else { prefixKeys.insert(ByteKey(built.text)) }
         }
-        if let value = node.representedLiteralValue { literals.insert(ByteKey(value)) }
+        if let value = node.representedLiteralValue {
+            literals.insert(ByteKey(value))
+        } else if node.segments.contains(where: { $0.is(ExpressionSegmentSyntax.self) }), let shape = SwiftScanner.keyShape(of: node) {
+            shapes.insert(shape)
+        }
         return .visitChildren
     }
 

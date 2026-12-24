@@ -71,12 +71,22 @@ final class ModuleResolver {
             guard isUnderPackage(catalog, project: project) else {
                 return isInMainBundle(catalog, of: nil, project: project) ? .withAppCatalog : .unresolved
             }
-            return owner?.targets.count == 1 && owner == packageOwner(of: catalog, project: project) ? .package : .unresolved
+            return owner?.targets.count == 1 && isOnlyCatalog(catalog, of: owner, project: project) ? .package : .unresolved
         }
         // Without a route the catalogs are those below `Sources/<Target>`, also when the manifest names
         // no target there. Targets with a folder of their own choice may share it (`path: "Sources/Group/Kit"`).
         guard PackageTarget.directory(for: file, root: project.root) != nil, let owner, owner.targets.count <= 1 else { return .unresolved }
-        return project.catalogURLs(forTable: table, file: file).allSatisfy { packageOwner(of: $0, project: project) == owner } ? .package : .unresolved
+        return project.catalogURLs(forTable: table, file: file).allSatisfy { isOnlyCatalog($0, of: owner, project: project) } ? .package : .unresolved
+    }
+
+    /// Whether the catalog is the only one of its table in the folder of a package target. Which of
+    /// several the target leaves out by `exclude:` or `resources:` is not read.
+    private func isOnlyCatalog(_ catalog: URL, of owner: PackageOwner?, project: Project) -> Bool {
+        packageOwner(of: catalog, project: project) == owner
+            && !project.catalogURLs.contains {
+                $0.lastPathComponent == catalog.lastPathComponent && $0.standardizedFileURL.path != catalog.standardizedFileURL.path
+                    && packageOwner(of: $0, project: project) == owner
+            }
     }
 
     /// Whether `file` may be code of a Swift package, wherever the manifest puts its targets

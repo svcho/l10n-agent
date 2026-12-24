@@ -641,6 +641,37 @@ struct RerunRegressionTests {
         #expect(!result.rejected.isEmpty)
     }
 
+    @Test func extractedFormatsKeepTheirKeys() throws {
+        for (code, isUsed) in [
+            (#"let a = "\(String(localized: "\(count) attempts"))""#, true), (#"let a = Text("\(count) attempts")"#, true),
+            (#"let a = "\(String(localized: "\(count) attempts", bundle: mainBundle))""#, true), (#"let a = "\(count) tries""#, false),
+        ] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["%lld attempts": TestSupport.manual("%lld attempts")]), "App/V.swift": code,
+            ])
+            let result = try KeysCommand.remove(project: try Project.discover(root: root), keys: ["%lld attempts"])
+            #expect(result.rejected.isEmpty == !isUsed, "\(code)")
+        }
+    }
+
+    @Test func packageTargetsWithTwoCatalogsOfATableAreAmbiguous() throws {
+        for isRouted in [false, true] {
+            for hasOther in [false, true] {
+                let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+                var files = [
+                    ".l10n-agent.yml": isRouted ? "catalogRoutes:\n  - files: \"Sources/**\"\n    catalog: Sources/Kit/Draft/Localizable.xcstrings\n" : "",
+                    "Package.swift": #"let targets = [Target.target(name: "Kit", exclude: ["Draft"], resources: [.process("Resources")])]"#,
+                    "Sources/Kit/V.swift": #"let a = "\(String(localized: "home.sub", bundle: .module))""#, "Sources/Kit/Draft/Localizable.xcstrings": catalog,
+                ]
+                if hasOther { files["Sources/Kit/Resources/Localizable.xcstrings"] = catalog }
+                let result = try KeysCommand.rename(
+                    project: try Project.discover(root: try TestSupport.makeProject(files)), from: "home.sub", to: "home.new",
+                    catalog: "Sources/Kit/Draft/Localizable.xcstrings", updateCode: true)
+                #expect(result.rejected.isEmpty == !hasOther, "\(isRouted)")
+            }
+        }
+    }
+
     @Test func hostCatalogsStayProtectedWhateverElseReadsAFile() throws {
         let nested = #"let a = "\(String(localized: "home.sub"))""#
         let empty = TestSupport.catalogJSON([:])
@@ -772,7 +803,7 @@ struct RerunRegressionTests {
         for (value, text) in [
             ("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2"),
             ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"), ("1.0 as Decimal", "1"), ("1.5 as NSNumber", "1.5"),
-            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"), ("true.self as NSNumber", "1"),
+            ("0.0000001 as NSNumber", "1e-07"), ("12 as Decimal", "12"), ("true as NSNumber", "1"), ("-0 as Double", "0.0"), ("-0.0", "-0.0"), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
             var uses = SwiftScanner.LiteralUses()

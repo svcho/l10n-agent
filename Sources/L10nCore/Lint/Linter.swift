@@ -454,13 +454,14 @@ public struct Linter {
     }
 
     /// Whether any Swift file of the project uses `key`: as a complete literal, as the
-    /// generated symbol, under an interpolated literal prefix (`"settings.\(name)"`), or
+    /// generated symbol, as an interpolated literal (`"\(count) attempts"`) or under its prefix
+    /// (`"settings.\(name)"`), or
     /// under a configured dynamic prefix.
     func isReferenced(_ key: String, in references: ProjectIndex.References) -> Bool {
         if references.literals.contains(ByteKey(key)) { return true }
         if let symbol = SymbolNaming.bareName(for: key), references.identifiers.contains(symbol) { return true }
         if project.config.keys.dynamicPrefixes.contains(where: { key.hasBytePrefix($0) }) { return true }
-        return references.prefixKeys.contains { SwiftScanner.mayBuild(key, prefix: $0.string) }
+        return references.prefixKeys.contains { SwiftScanner.mayBuild(key, prefix: $0.string) } || references.shapes.contains(SwiftScanner.keyShape(key))
     }
 
     /// References from the Swift files that resolve this catalog for its table (its own
@@ -473,6 +474,7 @@ public struct Linter {
             guard let refs = index.files[file.standardizedFileURL.path] else { continue }
             result.literals.formUnion(refs.literals)
             result.prefixKeys.formUnion(refs.prefixKeys)
+            result.shapes.formUnion(refs.shapes)
             result.identifiers.formUnion(refs.identifiers)
         }
         return result
