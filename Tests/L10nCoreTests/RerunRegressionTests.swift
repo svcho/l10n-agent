@@ -867,7 +867,7 @@ struct RerunRegressionTests {
             ("extension LocalizedStringResource.BundleDescription { static var module: Self { .atURL(Shared.url) } }", false),
             ("typealias ResourceBundle = LocalizedStringResource.BundleDescription\nextension ResourceBundle { static var module: ResourceBundle { Shared.bundle } }", false),
             ("protocol Resources {}\nextension Resources { static var module: Bundle { Shared.bundle } }", false),
-            ("extension Bundle { static let module = Shared.bundle }", true), ("struct Plan { static let module = 1 }", true),
+            ("extension Bundle { static let module = Shared.bundle }", false), ("struct Plan { static let module = 1 }", true),
             ("extension View { struct Plan { static let module = plan } }", true),
             ("extension Color { static let module = Color(\"Module\") }", true),
         ] {
@@ -884,6 +884,7 @@ struct RerunRegressionTests {
             ("extension LocalizedStringResource.BundleDescription { static var module: Self { .atURL(Shared.url) } }", true),
             ("extension Bundle { static let module = Shared.bundle }", false),
             ("extension NSObjectProtocol where Self == Bundle { static var module: Bundle { Shared.bundle } }", false),
+            ("extension Optional where Wrapped == Bundle { static var module: Optional<Bundle> { Shared.bundle } }", false),
         ] {
             let root = try TestSupport.makeProject([
                 "Package.swift": #"let targets = [Target.target(name: "Feature")]"#, "Sources/Feature/Module.swift": declaration, "Sources/Feature/Localizable.xcstrings": catalog,
@@ -891,6 +892,20 @@ struct RerunRegressionTests {
             ])
             let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(declaration)")
+        }
+    }
+
+    @Test func frameworksMayShareTheCatalogOfTheirOnlyApp() throws {
+        for (appFiles, bundle, isReported) in [("B6", "", true), ("B6", ", bundle: #bundle", true), ("B1", "", false), ("B1", ", bundle: #bundle", true)] {
+            let root = try twoApps(
+                kitFiles: "B4, B6",
+                files: [
+                    "Kit/Own.swift": "let a = \"\\(String(localized: \"home.missing\"\(bundle)))\"", "Kit/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+                ])
+            let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+            try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B1, B7)", with: "files = (\(appFiles))")
+                .replacingOccurrences(of: "files = (B2)", with: "files = (\(appFiles))").write(to: pbxproj, atomically: true, encoding: .utf8)
+            #expect(try lint(root, rules: ["L10N004"]).isEmpty != isReported, "\(appFiles) \(bundle)")
         }
     }
 
@@ -1066,7 +1081,8 @@ struct RerunRegressionTests {
             (#""a" as Any?"#, #"Optional("a")"#), ("404 as Any?", "Optional(404)"), (#"("a" as String?) as Any?"#, #"Optional("a")"#), ("((2 as Double??)!)!", "2.0"),
             (#""a" as NSString?"#, "Optional(a)"), (#"("a" as NSString) as Any?"#, "Optional(a)"), ("2.0 as AnyObject?", "Optional(2)"),
             (#"("a" as NSString) as String?"#, #"Optional("a")"#), (#"("a" as Any) as? String"#, #"Optional("a")"#), (#"("a" as Any) as! String"#, "a"),
-            ("(404 as Any) as? Int", "Optional(404)"), (#"("a" as String?) as? String"#, #"Optional("a")"#), (#"("a" as String) as NSString?"#, "Optional(a)"),
+            ("(404 as Any) as? Int", "Optional(404)"), ("(true as Any) as? Bool", "Optional(true)"), (#"("a" as String?) as? String"#, #"Optional("a")"#),
+            (#"("a" as String) as NSString?"#, "Optional(a)"),
             (#""a" as NSString"#, "a"),
             (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),

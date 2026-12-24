@@ -40,8 +40,10 @@ final class ModuleResolver {
         // The catalog next to a file may be that of another target.
         let catalogs = project.catalogURLs(forTable: table, file: file)
         if owners.contains(where: { $0.kind == .framework }) {
-            return owners.allSatisfy { $0.kind == .framework } && catalogs.allSatisfy { catalog in owners.allSatisfy { bundles(catalog, in: $0, project: project) } }
-                ? .framework : .unresolved
+            guard owners.allSatisfy({ $0.kind == .framework }), catalogs.allSatisfy({ catalog in owners.allSatisfy { bundles(catalog, in: $0, project: project) } })
+            else { return .unresolved }
+            // The app may bundle the same catalog, for the default bundle.
+            return !catalogs.isEmpty && catalogs.allSatisfy { module(reading: $0) == .app } ? .app : .framework
         }
         if catalogs.isEmpty { return isAppCode ? .app : .unresolved }
         let modules = Set(catalogs.map(module(reading:)))

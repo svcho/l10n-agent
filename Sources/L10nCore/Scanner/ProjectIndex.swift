@@ -174,14 +174,14 @@ public struct ProjectIndex: Sendable, Equatable {
         bundleAccessors.formUnion(visitor.bundleAccessors)
     }
 
-    /// Whether `.main` or `.module` may be an accessor of the project: one of `Bundle`, or of
-    /// `LocalizedStringResource.BundleDescription` for `isDescription`, also by an alias or a protocol.
-    func mayReplace(_ accessor: String, isDescription: Bool) -> Bool {
+    /// Whether `.main` or `.module` may be an accessor of the project: one of `Bundle`, or, where the
+    /// call takes it too, of `LocalizedStringResource.BundleDescription`, also by an alias or a protocol.
+    func mayReplace(_ accessor: String, takesDescription: Bool) -> Bool {
         bundleAccessors.contains { candidate in
             guard candidate.name == accessor else { return false }
             let names = resolved(candidate.type)
             let isBundle = !names.isDisjoint(with: ["Bundle", "NSBundle"])
-            if isBundle || names.contains("BundleDescription") { return isDescription ? names.contains("BundleDescription") : isBundle }
+            if isBundle || names.contains("BundleDescription") { return isBundle || takesDescription }
             return !candidate.makesItself && concreteTypes.isDisjoint(with: names)
         }
     }
@@ -355,7 +355,7 @@ private final class IndexVisitor: SyntaxVisitor {
         let made = node.typeAnnotation.map { Self.typeName($0.type) } ?? node.initializer?.value.as(FunctionCallExprSyntax.self)?.calledExpression.trimmedDescription
         let extended = Self.extendedTypes(type.extendedType, clauses: [type.genericWhereClause])
         // `extension NSObjectProtocol where Self == Bundle` or any other protocol may reach a bundle.
-        for type in extended { bundleAccessors.insert(.init(name: name, type: type, makesItself: made == type)) }
+        for type in extended { bundleAccessors.insert(.init(name: name, type: type, makesItself: made == type && type != "Optional")) }
     }
 
     override func visit(_ node: TupleTypeElementSyntax) -> SyntaxVisitorContinueKind {

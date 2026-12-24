@@ -227,7 +227,8 @@ public struct SwiftScanner {
             if var inner = knownValue(first) {
                 if cast.questionOrExclamationMark != nil {
                     // `as?` looks through optionals and makes one, unless the value has another type.
-                    guard inner.isString ? isObject || ["String", "Any"].contains(name) : name == (Int(inner.text) == nil ? "Double" : "Int") else { return nil }
+                    guard inner.isString ? isObject || ["String", "Any"].contains(name) : name == (Bool(inner.text) != nil ? "Bool" : Int(inner.text) != nil ? "Int" : "Double")
+                    else { return nil }
                     inner.layers = layers + (cast.questionOrExclamationMark?.tokenKind == .postfixQuestionMark ? 1 : 0)
                 } else {
                     inner.layers = max(inner.layers, layers)
@@ -1185,8 +1186,8 @@ private final class ScanVisitor: SyntaxVisitor {
         if let bundle, bundle.contains("Bundle."), index.declarations.contains(bundle.hasPrefix("Foundation.") ? "Foundation" : "Bundle") { return true }
         // An accessor of the project's own may lead anywhere.
         if let bundle {
-            let isDescription = calleeName(call.calledExpression) == "LocalizedStringResource" && !bundle.contains("Bundle.")
-            if ["main", "module"].contains(where: { bundle.contains(".\($0)") && index.mayReplace($0, isDescription: isDescription) }) { return true }
+            let takesDescription = calleeName(call.calledExpression) == "LocalizedStringResource" && !bundle.contains("Bundle.")
+            if ["main", "module"].contains(where: { bundle.contains(".\($0)") && index.mayReplace($0, takesDescription: takesDescription) }) { return true }
         }
         switch module(forTable: table) {
         case .app: return bundle.map { $0 != "#bundle" && !APITables.mainBundles.contains($0) } ?? false
