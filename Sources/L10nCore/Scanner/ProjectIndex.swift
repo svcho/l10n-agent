@@ -182,7 +182,7 @@ public struct ProjectIndex: Sendable, Equatable {
             let names = resolved(candidate.type)
             let isBundle = !names.isDisjoint(with: ["Bundle", "NSBundle"])
             if isBundle || names.contains("BundleDescription") { return isBundle || takesDescription }
-            return !candidate.makesItself && concreteTypes.isDisjoint(with: names)
+            return (!candidate.makesItself || names.contains("Optional")) && concreteTypes.isDisjoint(with: names)
         }
     }
 
@@ -355,7 +355,7 @@ private final class IndexVisitor: SyntaxVisitor {
         let made = node.typeAnnotation.map { Self.typeName($0.type) } ?? node.initializer?.value.as(FunctionCallExprSyntax.self)?.calledExpression.trimmedDescription
         let extended = Self.extendedTypes(type.extendedType, clauses: [type.genericWhereClause])
         // `extension NSObjectProtocol where Self == Bundle` or any other protocol may reach a bundle.
-        for type in extended { bundleAccessors.insert(.init(name: name, type: type, makesItself: made == type && type != "Optional")) }
+        for type in extended { bundleAccessors.insert(.init(name: name, type: type, makesItself: made == type)) }
     }
 
     override func visit(_ node: TupleTypeElementSyntax) -> SyntaxVisitorContinueKind {

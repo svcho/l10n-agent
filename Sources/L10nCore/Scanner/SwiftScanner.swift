@@ -180,18 +180,24 @@ public struct SwiftScanner {
     }
 
     /// The text an interpolation shows for a number, `true` or a value cast to an optional
-    /// (`Optional(404)`, `Optional("Cancel")`).
-    private static func staticValue(_ expression: ExprSyntax) -> String? {
+    /// (`Optional(404)`, `Optional("Cancel")`), or what it starts with when more follows.
+    private static func staticValue(_ expression: ExprSyntax) -> (text: String, isComplete: Bool)? {
         guard let value = knownValue(expression), value.layers > 0 || !value.isString else { return nil }
-        return (0..<value.layers).reduce(value.isString && !value.isObject ? value.text.debugDescription : value.text) { shown, _ in "Optional(\(shown))" }
+        let shown = value.isString && !value.isObject ? value.text.debugDescription : value.text
+        guard value.isComplete else {
+            return (String(repeating: "Optional(", count: value.layers) + (value.isObject ? shown[...] : shown.dropLast()), false)
+        }
+        return ((0..<value.layers).reduce(shown) { shown, _ in "Optional(\(shown))" }, true)
     }
 
     /// A literal behind parentheses, casts and `!`, and how many optionals wrap it.
     private struct KnownValue {
         var text: String
         var isString = false
-        /// An `NSString` shows no quotes: `Optional(Cancel)`.
+        /// An `NSString`, which shows no quotes (`Optional(Cancel)`), or an `NSNumber`.
         var isObject = false
+        /// `false` when text follows that is not known.
+        var isComplete = true
         var layers = 0
     }
 
@@ -204,6 +210,18 @@ public struct SwiftScanner {
             return inner
         }
         if let inner = selfBase(of: value) { return knownValue(inner) }
+        // `try? "Cancel"`; unfolded, `try? "a" + b` is `(try? "a") + b`.
+        if let first = value.as(TryExprSyntax.self) ?? value.as(SequenceExprSyntax.self)?.elements.first?.as(TryExprSyntax.self),
+            first.questionOrExclamationMark?.tokenKind == .postfixQuestionMark
+        {
+            if value.is(TryExprSyntax.self), var inner = knownValue(first.expression) {
+                inner.layers = max(inner.layers, 1)
+                return inner
+            }
+            var text = ""
+            let isComplete = appendLeadingText(of: value, to: &text)
+            return isComplete || !text.isEmpty ? KnownValue(text: text, isString: true, isComplete: isComplete, layers: 1) : nil
+        }
         if let integer = value.as(IntegerLiteralExprSyntax.self) {
             let digits = integer.literal.text.replacing("_", with: "")
             let radix = ["0x": 16, "0o": 8, "0b": 2][digits.prefix(2)]
@@ -227,22 +245,43 @@ public struct SwiftScanner {
             if var inner = knownValue(first) {
                 if cast.questionOrExclamationMark != nil {
                     // `as?` looks through optionals and makes one, unless the value has another type.
-                    guard inner.isString ? isObject || ["String", "Any"].contains(name) : name == (Bool(inner.text) != nil ? "Bool" : Int(inner.text) != nil ? "Int" : "Double")
-                    else { return nil }
+                    if inner.isString {
+                        guard isObject || ["String", "Any"].contains(name) else { return nil }
+                    } else {
+                        guard let text = number(inner.text, isObject: inner.isObject, castTo: name.map(String.init) ?? "") else { return nil }
+                        inner.text = text
+                    }
                     inner.layers = layers + (cast.questionOrExclamationMark?.tokenKind == .postfixQuestionMark ? 1 : 0)
                 } else {
                     inner.layers = max(inner.layers, layers)
                 }
-                inner.isObject = isObject || inner.isObject && name != "String"
-                if inner.isString { return inner }
-                return Self.text(inner.text, as: type).map { KnownValue(text: $0, layers: inner.layers) }
+                if inner.isString {
+                    inner.isObject = isObject || inner.isObject && name != "String"
+                    return inner
+                }
+                let isNumber = isObject || name == "NSNumber" || inner.isObject && name == "Any"
+                return Self.text(inner.text, as: type).map { KnownValue(text: $0, isObject: isNumber, layers: inner.layers) }
             }
             var text = ""
             if cast.questionOrExclamationMark?.tokenKind == .postfixQuestionMark { layers += 1 }
-            guard isObject || ["String", "Substring", "Character", "Any"].contains(name), appendLeadingText(of: first, to: &text) else { return nil }
-            return KnownValue(text: text, isString: true, isObject: isObject, layers: layers)
+            guard isObject || ["String", "Substring", "Character", "Any"].contains(name) else { return nil }
+            let isComplete = appendLeadingText(of: first, to: &text)
+            return isComplete || !text.isEmpty ? KnownValue(text: text, isString: true, isObject: isObject, isComplete: isComplete, layers: layers) : nil
         }
         return nil
+    }
+
+    /// The text of a number or boolean after a successful `as?`: `NSNumber` converts between them.
+    private static func number(_ text: String, isObject: Bool, castTo type: String) -> String? {
+        if ["Any", "NSNumber", "NSObject", "AnyObject"].contains(type) { return text }
+        guard isObject else { return type == (Bool(text) != nil ? "Bool" : Int(text) != nil ? "Int" : "Double") ? text : nil }
+        guard let number = Double(text) else { return nil }
+        switch type {
+        case "Int": return Int(exactly: number).map { String($0) }
+        case "Double": return String(number)
+        case "Bool": return number == 1 ? "true" : number == 0 ? "false" : nil
+        default: return nil
+        }
     }
 
     /// What an interpolation shows for a number or boolean cast to `type`.
@@ -281,7 +320,8 @@ public struct SwiftScanner {
                     else { return false }
                     // So is `"\(404) Not Found"`.
                     if let known = staticValue(value.expression) {
-                        text += known
+                        text += known.text
+                        guard known.isComplete else { return false }
                     } else if !appendLeadingText(of: value.expression, to: &text) {
                         return false
                     }

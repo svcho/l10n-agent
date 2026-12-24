@@ -885,6 +885,7 @@ struct RerunRegressionTests {
             ("extension Bundle { static let module = Shared.bundle }", false),
             ("extension NSObjectProtocol where Self == Bundle { static var module: Bundle { Shared.bundle } }", false),
             ("extension Optional where Wrapped == Bundle { static var module: Optional<Bundle> { Shared.bundle } }", false),
+            ("typealias Maybe<T> = Optional<T>\nextension Maybe where Wrapped == Bundle { static var module: Maybe<Bundle> { Shared.bundle } }", false),
         ] {
             let root = try TestSupport.makeProject([
                 "Package.swift": #"let targets = [Target.target(name: "Feature")]"#, "Sources/Feature/Module.swift": declaration, "Sources/Feature/Localizable.xcstrings": catalog,
@@ -906,6 +907,22 @@ struct RerunRegressionTests {
             try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B1, B7)", with: "files = (\(appFiles))")
                 .replacingOccurrences(of: "files = (B2)", with: "files = (\(appFiles))").write(to: pbxproj, atomically: true, encoding: .utf8)
             #expect(try lint(root, rules: ["L10N004"]).isEmpty != isReported, "\(appFiles) \(bundle)")
+        }
+    }
+
+    @Test func frameworksReadTheCatalogOnlyTheirAppBundles() throws {
+        for (hasOtherApp, bundle, isLookup) in [(false, "", true), (false, ", bundle: #bundle", false), (true, "", false)] {
+            let root = try twoApps(files: [
+                "Kit/Own.swift": "let a = \"\\(String(localized: \"home.missing\"\(bundle))) \\(String(localized: \"home.sub\"\(bundle)))\""
+            ])
+            let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+            if !hasOtherApp {
+                try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B2)", with: "files = (B1)")
+                    .write(to: pbxproj, atomically: true, encoding: .utf8)
+            }
+            #expect(try lint(root, rules: ["L10N004"]).map(\.key) == (isLookup ? ["home.missing"] : []), "\(hasOtherApp) \(bundle)")
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isLookup, "\(hasOtherApp) \(bundle)")
         }
     }
 
@@ -1081,7 +1098,10 @@ struct RerunRegressionTests {
             (#""a" as Any?"#, #"Optional("a")"#), ("404 as Any?", "Optional(404)"), (#"("a" as String?) as Any?"#, #"Optional("a")"#), ("((2 as Double??)!)!", "2.0"),
             (#""a" as NSString?"#, "Optional(a)"), (#"("a" as NSString) as Any?"#, "Optional(a)"), ("2.0 as AnyObject?", "Optional(2)"),
             (#"("a" as NSString) as String?"#, #"Optional("a")"#), (#"("a" as Any) as? String"#, #"Optional("a")"#), (#"("a" as Any) as! String"#, "a"),
-            ("(404 as Any) as? Int", "Optional(404)"), ("(true as Any) as? Bool", "Optional(true)"), (#"("a" as String?) as? String"#, #"Optional("a")"#),
+            ("(404 as Any) as? Int", "Optional(404)"), ("(true as Any) as? Bool", "Optional(true)"),
+            ("(true as NSNumber) as? Bool", "Optional(true)"), ("(true as NSNumber) as? Int", "Optional(1)"), ("(404 as NSNumber) as? Double", "Optional(404.0)"),
+            (#"try? "a""#, #"Optional("a")"#), (#"try? "a" + "b""#, #"Optional("ab")"#), (#"try? ("a" as String?)"#, #"Optional("a")"#), ("try? 4", "Optional(4)"),
+            (#"(try? "a")!"#, "a"), (#"try! "a""#, "a"), (#"("a" as String?) as? String"#, #"Optional("a")"#),
             (#"("a" as String) as NSString?"#, "Optional(a)"),
             (#""a" as NSString"#, "a"),
             (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
@@ -1090,6 +1110,11 @@ struct RerunRegressionTests {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = \"\\(\(value)) items\"")
             #expect(uses.mayUse("\(text) items"), "\(value)")
+        }
+        for (value, key) in [(#"try? "Cancel \(x)""#, #"Optional("Cancel it") items"#), (#""Cancel \(x)" as String?"#, #"Optional("Cancel it") items"#)] {
+            var uses = SwiftScanner.LiteralUses()
+            uses.add(source: "let a = \"\\(\(value)) items\"")
+            #expect(uses.mayUse(key), "\(value)")
         }
     }
 
