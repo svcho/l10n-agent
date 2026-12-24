@@ -297,6 +297,9 @@ public struct Project: Sendable {
         var swiftFiles: [URL] = []
         var projects: [URL] = []
         var symlinks: [(link: String, destination: String)] = []
+        // What the config excludes is not linted, but its targets and links still compile shared files.
+        var excludedProjects: [URL] = []
+        var excludedFolder: String?
 
         let enumerator = FileManager.default.enumerator(
             at: root,
@@ -308,6 +311,7 @@ public struct Project: Sendable {
             let relative = PathUtil.relative(url, to: root)
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             let isDir = values?.isDirectory ?? false
+            if let folder = excludedFolder, !url.path.hasPrefix(folder) { excludedFolder = nil }
             if values?.isSymbolicLink == true {
                 let destination = url.resolvingSymlinksInPath().path
                 if destination.hasPrefix(resolvedRoot + "/") {
@@ -316,16 +320,18 @@ public struct Project: Sendable {
             }
             if isDir {
                 if url.pathExtension == "xcodeproj" {
-                    projects.append(url.standardizedFileURL)
+                    if excludedFolder == nil { projects.append(url.standardizedFileURL) } else { excludedProjects.append(url.standardizedFileURL) }
                     enumerator?.skipDescendants()
                 } else if skippedDirectories.contains(name) || name.hasPrefix(".")
                     || ["xcassets", "xcworkspace", "lproj"].contains(url.pathExtension)
-                    || excludeMatchers.contains(where: { $0.matches(relative) || $0.matches(relative + "/") })
                 {
                     enumerator?.skipDescendants()
+                } else if excludedFolder == nil, excludeMatchers.contains(where: { $0.matches(relative) || $0.matches(relative + "/") }) {
+                    excludedFolder = url.path + "/"
                 }
                 continue
             }
+            if excludedFolder != nil { continue }
             if excludeMatchers.contains(where: { $0.matches(relative) }) { continue }
             if !includeMatchers.isEmpty, !includeMatchers.contains(where: { $0.matches(relative) }) { continue }
             // Symlinked files must resolve inside the project; nothing outside it is read.
@@ -344,6 +350,7 @@ public struct Project: Sendable {
 
         let sortByPath: (URL, URL) -> Bool = { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
         var xcode = XcodeSettings.read(projects: projects.sorted(by: sortByPath))
+        xcode.targets += XcodeSettings.read(projects: excludedProjects.sorted(by: sortByPath)).targets
         xcode.follow(symlinks: symlinks)
         return Project(
             root: root,

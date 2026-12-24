@@ -10,7 +10,7 @@ final class ModuleResolver {
         // Every target that compiles the file must read the same catalog, tests too.
         let targets = project.xcode.targets
         let owners = targets.filter { $0.contains(file) }
-        if mayReadHiddenCatalog(file, table: table, project: project) { return .unresolved }
+        if mayReadHiddenCatalog(file, table: table, isOwned: !owners.isEmpty, project: project) { return .unresolved }
         if isUnderPackage(file, project: project) {
             return owners.isEmpty ? packageModule(of: file, table: table, project: project) : .unresolved
         }
@@ -73,17 +73,21 @@ final class ModuleResolver {
         return known
     }
 
-    /// Whether a file may read a catalog that `include` or `exclude` hides because it sees no other
-    /// of the table, or because that one is nearer and no Xcode target tells.
-    private func mayReadHiddenCatalog(_ file: URL, table: String, project: Project) -> Bool {
-        let seesNone = project.catalogURLs(forTable: table, file: file).isEmpty
+    /// Whether a file may read a catalog that `include` or `exclude` hides: it sees no other of the
+    /// table, or no Xcode target tells and no visible one is as near.
+    private func mayReadHiddenCatalog(_ file: URL, table: String, isOwned: Bool, project: Project) -> Bool {
+        let visible = project.catalogURLs(forTable: table, file: file)
         let route = project.routedCatalogDirectory(for: file)
-        guard seesNone || route == nil && project.xcode.targets.isEmpty else { return false }
+        guard visible.isEmpty || route == nil && !isOwned else { return false }
         guard let known = everyCatalog(of: project) else { return true }
+        func depth(_ catalog: URL) -> Int? {
+            let folder = catalog.deletingLastPathComponent().standardizedFileURL.path + "/"
+            return file.standardizedFileURL.path.hasPrefix(folder) ? folder.count : nil
+        }
+        let nearest = visible.compactMap(depth).max()
         return project.hidden(known.filter { $0.deletingPathExtension().lastPathComponent == table }).contains { catalog in
-            let folder = catalog.deletingLastPathComponent().path
-            if let route { return folder == route.path }
-            return seesNone || file.standardizedFileURL.path.hasPrefix(folder + "/")
+            if let route { return catalog.deletingLastPathComponent().path == route.path }
+            return nearest.map { depth(catalog) ?? 0 > $0 } ?? true
         }
     }
 

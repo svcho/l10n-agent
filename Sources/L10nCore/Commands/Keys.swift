@@ -137,6 +137,12 @@ public enum KeysCommand {
             var lookupRanges: [String: Set<ByteRange>] = [:]  // file → literal ranges that are lookups
             var shared: [String] = []  // files whose lookups may also read the key from another catalog
             let hidden = project.hidden(project.allFiles(withExtension: "xcstrings") ?? [])
+            // `App-Settings` and `AppSettings` both generate `.AppSettings.key`.
+            let namespace = SymbolNaming.tableNamespace(target.tableName)
+            let namesakes = (project.catalogURLs + hidden).filter {
+                let table = $0.deletingPathExtension().lastPathComponent
+                return table != target.tableName && SymbolNaming.tableNamespace(table) == namespace
+            }
             for file in project.swiftFiles {
                 let owners = project.servingCatalogURLs(forTable: target.tableName, file: file, hidden: hidden)
                 guard owners.contains(where: { $0.standardizedFileURL == target.url.standardizedFileURL }) else { continue }
@@ -167,8 +173,10 @@ public enum KeysCommand {
                     // build of any target that compiles the file and generates them from another one.
                     let isSettled = !isShared && project.routedCatalogDirectory(for: file) != nil
                     let compiling = project.xcode.targets.filter { $0.contains(file) }
-                    let others = owners.filter { $0.standardizedFileURL != target.url.standardizedFileURL }
+                    let others =
+                        owners.filter { $0.standardizedFileURL != target.url.standardizedFileURL }
                         .filter { other in !isSettled || !symbols.isEmpty && compiling.contains { $0.contains(other) } }
+                        + (symbols.isEmpty ? [] : namesakes.filter { other in compiling.contains { $0.contains(other) } })
                     if let other = others.first(where: { catalogs.mayServe([old, new], symbols: !symbols.isEmpty, $0) }) ?? (isShared ? others.first ?? target.url : nil) {
                         shared.append("\(relative) (\(project.relativePath(other)))")
                     }

@@ -657,6 +657,14 @@ struct RerunRegressionTests {
             ])
             #expect(try lint(root, rules: ["L10N004"]).isEmpty != isReported, "\(hidden) \(config)")
         }
+        // Another app has a table of that name: it does not tell that this one lacks the key.
+        for (config, isReported) in [("exclude: [\"App/Resources/**\"]\n", false), ("exclude: [\"Other/**\"]\n", true)] {
+            let root = try TestSupport.makeProject([
+                "App/Resources/Settings.xcstrings": isReported ? TestSupport.catalogJSON([:]) : catalog, "App/Sources/Lookup.swift": nested,
+                "OtherApp/Settings.xcstrings": TestSupport.catalogJSON([:]), ".l10n-agent.yml": config,
+            ])
+            #expect(try lint(root, rules: ["L10N004"]).isEmpty != isReported, "\(config)")
+        }
         // The nearest catalog is hidden: the one above it is not what the code reads.
         let root = try TestSupport.makeProject([
             "Localizable.xcstrings": catalog, "App/Localizable.xcstrings": catalog, "App/V.swift": #"let a = "\(String(localized: "home.sub"))""#,
@@ -679,6 +687,74 @@ struct RerunRegressionTests {
                 let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
                 #expect(result.rejected.isEmpty == isRenamed, "\(files) \(code)")
             }
+        }
+    }
+
+    @Test func excludedTargetsStillCompileSharedFiles() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        for (exclude, isNested) in [("AppB", true), ("AppB", false), ("AppB/**", true)] {
+            let root = try twoApps(files: [
+                "AppA/Lookup.swift": isNested ? #"let a = "\(String(localized: "home.sub"))""# : "let a = String(localized: .homeSub)\n",
+                "AppB/Localizable.xcstrings": catalog, ".l10n-agent.yml": "codeStyle: symbols\nexclude: [\"\(exclude)\"]\n",
+            ])
+            let links = root.appendingPathComponent("AppB/Links")
+            try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(atPath: links.path + "/Lookup.swift", withDestinationPath: "../../AppA/Lookup.swift")
+            let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+            try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "path = Kit/Link/Lookup.swift", with: "path = AppB/Links/Lookup.swift")
+                .replacingOccurrences(of: "files = (B2)", with: "files = (B2, B5)").write(to: pbxproj, atomically: true, encoding: .utf8)
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(!result.rejected.isEmpty, "\(exclude) \(isNested)")
+        }
+        // The other app has an excluded project of its own.
+        for exclude in ["AppB", "None"] {
+            func app(_ path: String) -> String {
+                """
+                // !$*UTF8*$!
+                { objects = {
+                  T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P1); };
+                  F1 = { isa = PBXFileReference; path = Localizable.xcstrings; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+                  F2 = { isa = PBXFileReference; path = \(path); }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+                  P1 = { isa = PBXSourcesBuildPhase; files = (B1, B2); };
+                }; }
+                """
+            }
+            let root = try TestSupport.makeProject([
+                "AppA/A.xcodeproj/project.pbxproj": app("Lookup.swift"), "AppB/B.xcodeproj/project.pbxproj": app("../AppA/Lookup.swift"),
+                "AppA/Localizable.xcstrings": catalog, "AppB/Localizable.xcstrings": catalog,
+                "AppA/Lookup.swift": #"let a = "\(String(localized: "home.sub"))""#, ".l10n-agent.yml": "exclude: [\"\(exclude)\"]\n",
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "AppA/Localizable.xcstrings", updateCode: true)
+            #expect(!result.rejected.isEmpty, "\(exclude)")
+        }
+    }
+
+    @Test func tablesWithOneNamespaceShareTheirSymbols() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        for (other, isRenamed) in [("AppSettings", false), ("AppOptions", true)] {
+            let root = try twoApps(files: [
+                "AppA/Lookup.swift": "let a = String(localized: .AppSettings.homeSub)\n", "AppA/App-Settings.xcstrings": catalog, "AppB/\(other).xcstrings": catalog,
+                ".l10n-agent.yml": "codeStyle: symbols\n",
+            ])
+            let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+            try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "path = AppA/Localizable.xcstrings", with: "path = AppA/App-Settings.xcstrings")
+                .replacingOccurrences(of: "path = AppB/Localizable.xcstrings", with: "path = AppB/\(other).xcstrings")
+                .replacingOccurrences(of: "files = (B2)", with: "files = (B2, B7)").write(to: pbxproj, atomically: true, encoding: .utf8)
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "AppA/App-Settings.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(other)")
+        }
+    }
+
+    @Test func letterlessKeysWithGuessedSpecifiersNeedReview() throws {
+        for (code, status) in [
+            (#"let a = Text("\(total)")"#, FixStatus.needsReview), (#"let a = "\(Text("\(total)"))""#, .needsReview),
+            (#"let a = Text("\(total, specifier: "%lf")")"#, .ready), (#"let a = "\(Text("7"))""#, .ready),
+        ] {
+            let root = try TestSupport.makeProject(["App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": code + "\n"])
+            let items = try Fixer(project: try Project.discover(root: root)).plan().items.filter { $0.doNotTranslate == true }
+            #expect(items.map(\.status) == [status], "\(code)")
         }
     }
 

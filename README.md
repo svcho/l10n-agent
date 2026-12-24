@@ -96,7 +96,7 @@ New keys follow the project's scheme: they reuse the dotted prefix shared by the
 
 A developer's `comment:` argument becomes the catalog comment. In literal style, files inside a Swift package get `bundle: .module`.
 
-Literals without letters that Xcode still extracts as keys (`Text("\(count)")` → `%lld`, `Text("%@ · %@")`, `Text("6")`) are reported as L10N006. Their fix leaves the code alone and adds the key to the catalog as *Don't translate*.
+Literals without letters that Xcode still extracts as keys (`Text("\(count)")` → `%lld`, `Text("%@ · %@")`, `Text("6")`) are reported as L10N006. Their fix leaves the code alone and adds the key to the catalog as *Don't translate*; it is **needsReview** when the type of an interpolated value is guessed, since Xcode's key depends on it.
 
 A literal that is already a key of the file's catalog is never rewritten into a `defaultValue`. Passed to a function the project declares with a `LocalizedStringKey` or `LocalizedStringResource` parameter, it is a lookup like `Text("settings.title")` (checked by L10N004). At a known UI API such as `label.text =` it is reported as a raw key.
 

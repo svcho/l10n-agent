@@ -70,10 +70,13 @@ public struct Fixer {
 
                 if site.kind == .nonText, let key = site.key {
                     // No code change: the extracted key becomes a "Don't translate" entry.
+                    let isGuessed = Self.guessesKey(of: site)
                     items.append(
                         FixItem(
                             id: diagnostic.id, rule: diagnostic.rule, file: relative, line: site.line, column: site.column,
-                            status: .ready, reason: nil, original: site.originalCode, key: key, comment: "", sourceValue: key,
+                            status: isGuessed ? .needsReview : .ready,
+                            reason: isGuessed ? "placeholder types are guessed from names; confirm that Xcode extracts \"\(key)\"" : nil,
+                            original: site.originalCode, key: key, comment: "", sourceValue: key,
                             placeholders: [], catalog: catalogPath, replacement: site.originalCode, context: site.context,
                             api: site.api, role: site.role, enclosingType: site.enclosingType, range: site.replaceRange,
                             segments: site.segments, reusesExistingKey: catalog.contains(key), migrateFrom: nil, doNotTranslate: true
@@ -195,6 +198,11 @@ public struct Fixer {
             return "a generated symbol cannot format \\(\(expression)); rewrite manually"
         }
         return nil
+    }
+
+    /// Whether the key of a literal has a specifier that is only guessed.
+    private static func guessesKey(of site: StringSite) -> Bool {
+        placeholders(for: site).contains { !$0.confident && SwiftScanner.literalSpecifier($0.expression) == nil }
     }
 
     static func placeholders(for site: StringSite) -> [FixPlaceholder] {
@@ -386,6 +394,7 @@ public struct Fixer {
             if item.doNotTranslate == true {
                 lines.append("  = \(item.original) (code unchanged)")
                 lines.append("    \(item.catalog): mark \"\(item.key)\" Don't translate")
+                if let reason = item.reason { lines.append("    note: \(reason)") }
                 continue
             }
             lines.append("  - \(item.original)")
