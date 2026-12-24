@@ -505,15 +505,14 @@ public struct Project: Sendable {
 
     /// The catalogs a file may read a table from at runtime: also those its other targets bundle,
     /// when an app shares it with a widget, and those of the apps that load a framework or host a
-    /// test, whose main bundle such code reads by default. A route decides alone in app code.
+    /// test, whose main bundle such code reads by default. A route adds to these: it tells which
+    /// catalog lint and rewrites use, not that the others are unused.
     func servingCatalogURLs(forTable table: String, file: URL) -> [URL] {
         let found = catalogURLs(forTable: table, file: file)
         let others = catalogURLs.filter { $0.deletingPathExtension().lastPathComponent == table && !found.contains($0) }
         guard !others.isEmpty else { return found }
         let compiling = xcode.targets.filter { $0.contains(file) }
-        // Code of a framework or test has a bundle of its own too.
-        var readable = compiling.filter { !$0.kind.hasMainBundle }.flatMap { [$0] + (xcode.hosts(of: $0) ?? []) }
-        if routedCatalogDirectory(for: file) == nil { readable += compiling }
+        let readable = compiling + compiling.filter { !$0.kind.hasMainBundle }.flatMap { xcode.hosts(of: $0) ?? [] }
         return found + others.filter { catalog in readable.contains { $0.contains(catalog) } }
     }
 

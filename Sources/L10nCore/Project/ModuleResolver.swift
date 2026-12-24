@@ -5,10 +5,12 @@ final class ModuleResolver {
     private var targetFolders: [URL: [PackageTarget.Folder]] = [:]  // manifest → folders of its targets
 
     func module(of file: URL, table: String, project: Project) -> SwiftScanner.Module {
-        if isUnderPackage(file, project: project) { return packageModule(of: file, table: table, project: project) }
         // Every target that compiles the file must read the same catalog, tests too.
         let targets = project.xcode.targets
         let owners = targets.filter { $0.contains(file) }
+        if isUnderPackage(file, project: project) {
+            return owners.isEmpty ? packageModule(of: file, table: table, project: project) : .unresolved
+        }
         let isAppCode = owners.allSatisfy(\.kind.hasMainBundle)
 
         /// Whose bundles have the catalog.

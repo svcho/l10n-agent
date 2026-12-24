@@ -487,6 +487,29 @@ struct RerunRegressionTests {
         }
     }
 
+    @Test func packageCodeAFrameworkCompilesTooIsAmbiguous() throws {
+        for (path, isRenamed) in [("Shared.swift", false), ("Other.swift", true)] {
+            let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+            let root = try TestSupport.makeProject([
+                ".l10n-agent.yml": "catalogRoutes:\n  - files: \"Sources/**\"\n    catalog: Sources/Kit/Localizable.xcstrings\n",
+                "Package.swift": #"let targets = [Target.target(name: "Kit")]"#, "Xcode/Localizable.xcstrings": catalog, "Sources/Kit/Localizable.xcstrings": catalog,
+                "Sources/Kit/Shared.swift": #"let a = "\(String(localized: "home.sub", bundle: #bundle))""#,
+                "Kit.xcodeproj/project.pbxproj": """
+                // !$*UTF8*$!
+                { objects = {
+                  T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.framework"; buildPhases = (P1); };
+                  F1 = { isa = PBXFileReference; path = Xcode/Localizable.xcstrings; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+                  F2 = { isa = PBXFileReference; path = Sources/Kit/\(path); }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+                  P1 = { isa = PBXSourcesBuildPhase; files = (B1, B2); };
+                }; }
+                """,
+            ])
+            let result = try KeysCommand.rename(
+                project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "Sources/Kit/Localizable.xcstrings", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(path)")
+        }
+    }
+
     @Test func testCodeReadsTheAppBundleByDefault() throws {
         for (bundle, testCatalog, isRouted, isRenamed) in [
             (".main", "Other", false, true), ("nil", "Other", false, true), ("#bundle", "Other", false, false), ("#bundle", "Localizable", false, false),
@@ -610,6 +633,22 @@ struct RerunRegressionTests {
                 #expect(result.rejected.isEmpty == !isTested, "\(isRouted)")
             }
         }
+        // A file of an app, its widget and its tests, routed to the app's catalog.
+        let widget = try twoApps(
+            kitFiles: "B7, B6",
+            files: [
+                "AppA/Lookup.swift": nested, ".l10n-agent.yml": "catalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppA/Localizable.xcstrings\n",
+                "Kit/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+            ])
+        let pbxproj = widget.appendingPathComponent("App.xcodeproj/project.pbxproj")
+        for tests in ["B3", "B3, B7"] {
+            try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "type.framework", with: "type.app-extension")
+                .replacingOccurrences(of: "files = (B3)", with: "files = (\(tests))").write(to: pbxproj, atomically: true, encoding: .utf8)
+            let project = try Project.discover(root: widget)
+            #expect(!(try KeysCommand.remove(project: project, keys: ["home.sub"], catalog: "Kit/Localizable.xcstrings").rejected.isEmpty))
+            #expect(
+                !(try KeysCommand.rename(project: project, from: "home.sub", to: "home.new", catalog: "Kit/Localizable.xcstrings", updateCode: true).rejected.isEmpty))
+        }
         // A framework routed to the app's catalog keeps the keys of its own.
         let own = try twoApps(
             kitFiles: "B4, B6",
@@ -673,8 +712,10 @@ struct RerunRegressionTests {
         var uses = SwiftScanner.LiteralUses()
         uses.add(source: #"let a = "\(4 + 4)4 Not Found""#)
         #expect(!uses.mayUse("444 Not Found"))
-        for (value, text) in [("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2")]
-        {
+        for (value, text) in [
+            ("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2"),
+            ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"),
+        ] {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = \"\\(\(value)) items\"")
             #expect(uses.mayUse("\(text) items"), "\(value)")

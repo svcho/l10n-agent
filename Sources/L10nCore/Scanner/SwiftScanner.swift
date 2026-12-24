@@ -183,18 +183,25 @@ public struct SwiftScanner {
     private static func staticValue(_ expression: ExprSyntax) -> String? {
         let value = expression.withoutParentheses
         if let inner = selfBase(of: value) { return staticValue(inner) }
-        if let integer = value.as(IntegerLiteralExprSyntax.self) { return integer.representedLiteralValue.map { String($0) } }
+        if let integer = value.as(IntegerLiteralExprSyntax.self) {
+            let digits = integer.literal.text.replacing("_", with: "")
+            let radix = ["0x": 16, "0o": 8, "0b": 2][digits.prefix(2)]
+            return UInt64(radix == nil ? digits[...] : digits.dropFirst(2), radix: radix ?? 10).map { String($0) }
+        }
         if let float = value.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue.map { String($0) } }
         if let boolean = value.as(BooleanLiteralExprSyntax.self) { return boolean.literal.text }
         if let negative = value.as(PrefixOperatorExprSyntax.self), negative.operator.text == "-" { return staticValue(negative.expression).map { "-" + $0 } }
         // `404 as Int`, but not `404 as Double`.
         if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
             elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
-            let type = elements.last?.as(TypeExprSyntax.self)?.type.trimmedDescription, let text = staticValue(first)
+            let type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined(), let text = staticValue(first)
         {
             switch type.split(separator: ".").last {
             case "Double", "CGFloat", "TimeInterval", "Float64": return Double(text).map { String($0) }
-            case "Float", "Float16", "Float32": return Float(text).map { String($0) }
+            case "Float", "Float32": return Float(text).map { String($0) }
+            #if arch(arm64)
+                case "Float16": return Float16(text).map { String($0) }
+            #endif
             default: return type.hasSuffix("?") || type.contains("<") ? nil : text  // `Optional(404)`
             }
         }
