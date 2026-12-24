@@ -372,14 +372,16 @@ public struct SwiftScanner {
     }
 
     /// A key with its format specifiers blanked, since syntax can only guess their types.
-    static func keyShape(_ key: String) -> ByteKey {
+    static func keyShape(_ key: String) -> ByteKey { ByteKey(withoutSpecifiers(key)) }
+
+    fileprivate static func withoutSpecifiers(_ key: String) -> String {
         var shape = ""
         var end = key.startIndex
         for token in FormatSpecifier.tokens(in: key) where token.kind != .percentLiteral {
             shape += key[end..<token.range.lowerBound] + "\u{0}"
             end = token.range.upperBound
         }
-        return ByteKey(shape + key[end...])
+        return shape + key[end...]
     }
 
     /// Whether an interpolation (`sum, format: .number`) has more than one plain value.
@@ -392,7 +394,9 @@ public struct SwiftScanner {
     static func literalSpecifier(_ expression: String) -> String? {
         guard expression.contains("specifier") else { return nil }
         let call = Parser.parse(source: "f(\(expression))").statements.first?.item.as(FunctionCallExprSyntax.self)
-        return call?.arguments.dropFirst().first { $0.label?.text == "specifier" }?.expression.asStaticText
+        guard let value = call?.arguments.dropFirst().first(where: { $0.label.map(APITables.unescaped) == "specifier" })?.expression else { return nil }
+        var specifier = ""
+        return appendLeadingText(of: value, to: &specifier) ? specifier : nil
     }
 
     /// Files the scanner reports nothing for: tests and generated sources.
@@ -554,8 +558,13 @@ private final class ScanVisitor: SyntaxVisitor {
 
         guard let segments = SwiftScanner.segments(of: literal) else { return }
         let letters = segments.reduce(0) { count, segment in
-            if case .text(let text) = segment { return count + text.filter(\.isLetter).count }
-            return count
+            switch segment {
+            case .text(let text): return count + text.filter(\.isLetter).count
+            // `\(value, specifier: "rate %lf")` puts text into the key too.
+            case .expression(let expression):
+                guard let specifier = SwiftScanner.literalSpecifier(expression) else { return count }
+                return count + SwiftScanner.withoutSpecifiers(specifier).filter(\.isLetter).count
+            }
         }
         // `NSLocalizedString("\(code)", …)` looks up the finished string, not `%lld`.
         if context.api == "NSLocalizedString", isStrict || letters == 0, segments.contains(where: { if case .expression = $0 { return true } else { return false } }) { return }

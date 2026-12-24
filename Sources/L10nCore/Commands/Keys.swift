@@ -136,8 +136,9 @@ public enum KeysCommand {
             var manual: [String] = []
             var lookupRanges: [String: Set<ByteRange>] = [:]  // file → literal ranges that are lookups
             var shared: [String] = []  // files whose lookups may also read the key from another catalog
+            let hidden = project.hidden(project.allFiles(withExtension: "xcstrings") ?? [])
             for file in project.swiftFiles {
-                let owners = project.servingCatalogURLs(forTable: target.tableName, file: file)
+                let owners = project.servingCatalogURLs(forTable: target.tableName, file: file, hidden: hidden)
                 guard owners.contains(where: { $0.standardizedFileURL == target.url.standardizedFileURL }) else { continue }
                 // Another catalog is nearer: only the bundle at runtime tells which one the lookups read.
                 let isShared = !project.catalogURLs(forTable: target.tableName, file: file).contains { $0.standardizedFileURL == target.url.standardizedFileURL }

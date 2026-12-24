@@ -644,6 +644,51 @@ struct RerunRegressionTests {
         #expect(!result.rejected.isEmpty)
     }
 
+    @Test func hiddenCatalogsAreNotMissingOnes() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        let nested = #"let a = "\(String(localized: "home.sub", table: "Settings"))""#
+        let hiding = "exclude: [\"**/Settings.xcstrings\"]\n"
+        for (hidden, config, isReported) in [
+            ("App/Settings.xcstrings", hiding, false), ("App/Other.xcstrings", hiding, true),
+            ("App/Settings.xcstrings", hiding + "catalogRoutes:\n  - files: \"App/**\"\n    catalog: App/Localizable.xcstrings\n", false),
+        ] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON([:]), hidden: catalog, "App/V.swift": nested, ".l10n-agent.yml": config,
+            ])
+            #expect(try lint(root, rules: ["L10N004"]).isEmpty != isReported, "\(hidden) \(config)")
+        }
+        // The nearest catalog is hidden: the one above it is not what the code reads.
+        let root = try TestSupport.makeProject([
+            "Localizable.xcstrings": catalog, "App/Localizable.xcstrings": catalog, "App/V.swift": #"let a = "\(String(localized: "home.sub"))""#,
+            ".l10n-agent.yml": "exclude: [\"App/*.xcstrings\"]\n",
+        ])
+        #expect(!(try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true).rejected.isEmpty))
+    }
+
+    @Test func hiddenCatalogsOfOtherTargetsStillRefuseRenames() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
+        for (files, isRenamed) in [("B2, B7", false), ("B2", true)] {
+            for code in ["let a = String(localized: .homeSub)\n", #"let a = "\(String(localized: .homeSub))""#] {
+                let root = try twoApps(files: [
+                    "AppA/Lookup.swift": code, "AppB/Localizable.xcstrings": catalog,
+                    ".l10n-agent.yml": "codeStyle: symbols\nexclude: [\"AppB/*.xcstrings\"]\ncatalogRoutes:\n  - files: \"AppA/**\"\n    catalog: AppA/Localizable.xcstrings\n",
+                ])
+                let pbxproj = root.appendingPathComponent("App.xcodeproj/project.pbxproj")
+                try String(contentsOf: pbxproj, encoding: .utf8).replacingOccurrences(of: "files = (B2)", with: "files = (\(files))")
+                    .write(to: pbxproj, atomically: true, encoding: .utf8)
+                let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+                #expect(result.rejected.isEmpty == isRenamed, "\(files) \(code)")
+            }
+        }
+    }
+
+    @Test func textOfASpecifierIsText() throws {
+        for code in [#"Text("\(n, specifier: "rate %lf")")"#, #""\(Text("\(n, specifier: "rate %lf")"))""#] {
+            #expect(!SwiftScanner().scan(source: "let a = \(code)\n", path: "V.swift").contains { $0.kind == .nonText }, "\(code)")
+        }
+        #expect(SwiftScanner().scan(source: #"let a = Text("\(n, specifier: "%lf")")"#, path: "V.swift").contains { $0.kind == .nonText })
+    }
+
     @Test func extractedFormatsKeepTheirKeys() throws {
         for (code, isUsed) in [
             (#"let a = "\(String(localized: "\(count) attempts"))""#, true), (#"let a = Text("\(count) attempts")"#, true),
@@ -659,7 +704,10 @@ struct RerunRegressionTests {
 
     @Test func explicitSpecifiersArePartOfTheKey() throws {
         for (key, isUsed) in [("%lf%% discount", true), ("%lf discount", false)] {
-            for code in [#"Text("\(value, specifier: "%lf%%") discount")"#, #""\(Text("\(value, specifier: "%lf%%") discount"))""#] {
+            for code in [
+                #"Text("\(value, specifier: "%lf%%") discount")"#, #""\(Text("\(value, specifier: "%lf%%") discount"))""#,
+                #"Text("\(value, specifier: ("%lf%%" as String)) discount")"#, #"Text("\(value, `specifier`: "%lf" + "%%") discount")"#,
+            ] {
                 let root = try TestSupport.makeProject([
                     "App/Localizable.xcstrings": TestSupport.catalogJSON([key: TestSupport.manual(key)]), "App/V.swift": "let a = \(code)\n",
                 ])

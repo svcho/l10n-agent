@@ -381,6 +381,12 @@ public struct Project: Sendable {
         return complete ? files : nil
     }
 
+    /// Those of `catalogs` that `include` and `exclude` hide.
+    func hidden(_ catalogs: [URL]) -> [URL] {
+        let visible = Set(catalogURLs.map(\.standardizedFileURL.path))
+        return catalogs.filter { !visible.contains($0.standardizedFileURL.path) }
+    }
+
     /// Files of test-only folders from the pbxproj; scanned like test files (never).
     public func isTestSource(_ file: URL) -> Bool {
         let path = file.standardizedFileURL.path
@@ -509,10 +515,11 @@ public struct Project: Sendable {
     /// The catalogs a file may read a table from at runtime: also those its other targets bundle,
     /// when an app shares it with a widget, and those of the apps that load a framework or host a
     /// test, whose main bundle such code reads by default. A route adds to these: it tells which
-    /// catalog lint and rewrites use, not that the others are unused.
-    func servingCatalogURLs(forTable table: String, file: URL) -> [URL] {
+    /// catalog lint and rewrites use, not that the others are unused. `hidden` are catalogs the
+    /// config leaves out, which targets bundle all the same.
+    func servingCatalogURLs(forTable table: String, file: URL, hidden: [URL] = []) -> [URL] {
         let found = catalogURLs(forTable: table, file: file)
-        let others = catalogURLs.filter { $0.deletingPathExtension().lastPathComponent == table && !found.contains($0) }
+        let others = (catalogURLs + hidden).filter { $0.deletingPathExtension().lastPathComponent == table && !found.contains($0) }
         guard !others.isEmpty else { return found }
         let compiling = xcode.targets.filter { $0.contains(file) }
         let readable = compiling + compiling.filter { !$0.kind.hasMainBundle }.flatMap { xcode.hosts(of: $0) ?? [] }

@@ -10,6 +10,7 @@ final class ModuleResolver {
         // Every target that compiles the file must read the same catalog, tests too.
         let targets = project.xcode.targets
         let owners = targets.filter { $0.contains(file) }
+        if mayReadHiddenCatalog(file, table: table, project: project) { return .unresolved }
         if isUnderPackage(file, project: project) {
             return owners.isEmpty ? packageModule(of: file, table: table, project: project) : .unresolved
         }
@@ -62,10 +63,28 @@ final class ModuleResolver {
 
     /// Whether another catalog of the same table may match.
     private func hasOther(of catalog: URL, in project: Project, where matches: (URL) -> Bool) -> Bool {
+        guard let known = everyCatalog(of: project) else { return true }
+        return known.contains { $0.lastPathComponent == catalog.lastPathComponent && $0.path != catalog.standardizedFileURL.path && matches($0) }
+    }
+
+    private func everyCatalog(of project: Project) -> [URL]? {
         let known = allCatalogs ?? project.allFiles(withExtension: "xcstrings")
         allCatalogs = .some(known)
-        guard let known else { return true }
-        return known.contains { $0.lastPathComponent == catalog.lastPathComponent && $0.path != catalog.standardizedFileURL.path && matches($0) }
+        return known
+    }
+
+    /// Whether a file may read a catalog that `include` or `exclude` hides because it sees no other
+    /// of the table, or because that one is nearer and no Xcode target tells.
+    private func mayReadHiddenCatalog(_ file: URL, table: String, project: Project) -> Bool {
+        let seesNone = project.catalogURLs(forTable: table, file: file).isEmpty
+        let route = project.routedCatalogDirectory(for: file)
+        guard seesNone || route == nil && project.xcode.targets.isEmpty else { return false }
+        guard let known = everyCatalog(of: project) else { return true }
+        return project.hidden(known.filter { $0.deletingPathExtension().lastPathComponent == table }).contains { catalog in
+            let folder = catalog.deletingLastPathComponent().path
+            if let route { return folder == route.path }
+            return seesNone || file.standardizedFileURL.path.hasPrefix(folder + "/")
+        }
     }
 
     /// A package reads only the catalogs of its target, or the app's by a route.
