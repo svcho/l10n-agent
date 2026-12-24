@@ -28,6 +28,8 @@ enum APITables {
     static func redeclaredName(_ token: TokenSyntax) -> String? {
         guard case .identifier = token.tokenKind, let parent = token.parent else { return nil }
         let name = unescaped(token)
+        // `macro bundle() -> Bundle`, which may be older than Foundation's.
+        if name == "bundle", parent.is(MacroDeclSyntax.self) { return "#bundle" }
         guard localizationFunctions[name] != nil || systemModules.contains(name) || name == "Bundle", !parent.is(ImportPathComponentSyntax.self),
             !parent.is(DeclReferenceExprSyntax.self),
             !parent.is(IdentifierTypeSyntax.self), !parent.is(MemberTypeSyntax.self)

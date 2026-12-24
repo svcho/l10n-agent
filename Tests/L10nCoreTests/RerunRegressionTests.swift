@@ -714,7 +714,7 @@ struct RerunRegressionTests {
         #expect(!uses.mayUse("444 Not Found"))
         for (value, text) in [
             ("1.5", "1.5"), ("-2", "-2"), ("true", "true"), ("2 as Double", "2.0"), ("2 as Float", "2.0"), ("2 as Swift.Double", "2.0"), ("2 as Swift.Int", "2"),
-            ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"),
+            ("1 as Swift . Float", "1.0"), ("0xFFFF_FFFF_FFFF_FFFF as UInt64", "18446744073709551615"), ("0b101", "5"), ("1.0 as Decimal", "1"), ("1.5 as NSNumber", "1.5"),
         ] {
             var uses = SwiftScanner.LiteralUses()
             uses.add(source: "let a = \"\\(\(value)) items\"")
@@ -781,6 +781,15 @@ struct RerunRegressionTests {
     }
 
     @Test func qualifiedBundlesAreTheSystems() throws {
+        for isDeclared in [false, true] {
+            let root = try TestSupport.makeProject([
+                "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),
+                "App/Macros.swift": isDeclared ? #"@freestanding(expression) macro bundle() -> Bundle = #externalMacro(module: "Macros", type: "BundleMacro")"# : "",
+                "App/V.swift": #"let a = "\(String(localized: "home.sub", bundle: #bundle))""#,
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == !isDeclared)
+        }
         for (declaration, isRenamed) in [("Bundle", true), ("Foundation", false)] {
             let root = try TestSupport.makeProject([
                 "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")]),

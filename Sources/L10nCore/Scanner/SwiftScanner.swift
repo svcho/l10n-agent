@@ -202,6 +202,7 @@ public struct SwiftScanner {
             #if arch(arm64)
                 case "Float16": return Float16(text).map { String($0) }
             #endif
+            case "Decimal", "NSDecimalNumber", "NSNumber": return Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")).map { $0.description }
             default: return type.hasSuffix("?") || type.contains("<") ? nil : text  // `Optional(404)`
             }
         }
@@ -1105,6 +1106,7 @@ private final class ScanVisitor: SyntaxVisitor {
         }
         // `Text(LocalizedStringKey("a.key"), tableName: "Settings")`: a key on its own may go anywhere.
         if calleeName(call.calledExpression) == "LocalizedStringKey", textShowing(call) == nil { return true }
+        if bundle == "#bundle", index.declarations.contains("#bundle") { return true }
         if let bundle, bundle.contains("Bundle."), index.declarations.contains(bundle.hasPrefix("Foundation.") ? "Foundation" : "Bundle") { return true }
         switch module(forTable: table) {
         case .app: return bundle.map { $0 != "#bundle" && !APITables.mainBundles.contains($0) } ?? false
