@@ -56,6 +56,12 @@ public struct XcodeSettings: Equatable, Sendable {
             }
             return false
         }
+
+        /// Adds a file or folder whatever the exceptions of a synchronized folder say.
+        mutating func add(_ path: String) {
+            paths.insert(path)
+            excluded = excluded.filter { $0 != path && !$0.hasPrefix(path + "/") }
+        }
     }
 
     /// The targets whose bundle may be `Bundle.main` in code of `target`; `nil` when it is none of
@@ -78,8 +84,8 @@ public struct XcodeSettings: Equatable, Sendable {
             while known != targets[index].paths.count {
                 known = targets[index].paths.count
                 for (link, destination) in symlinks {
-                    if targets[index].contains(URL(fileURLWithPath: link)) { targets[index].paths.insert(destination) }
-                    for path in targets[index].paths where path.hasPrefix(link + "/") { targets[index].paths.insert(destination + path.dropFirst(link.count)) }
+                    if targets[index].contains(URL(fileURLWithPath: link)) { targets[index].add(destination) }
+                    for path in targets[index].paths where path.hasPrefix(link + "/") { targets[index].add(destination + path.dropFirst(link.count)) }
                 }
             }
         }
@@ -178,16 +184,17 @@ public struct XcodeSettings: Equatable, Sendable {
                 // A variant group (`Localizable.strings`) has files, but no path.
                 .flatMap { objects[$0]?["children"] as? [String] ?? [$0] }
             let folders = object["fileSystemSynchronizedGroups"] as? [String] ?? []
-            var target = Target(
-                kind: Target.Kind(productType: product), paths: Set((files + folders).compactMap { resolve($0)?.path }))
+            var target = Target(kind: Target.Kind(productType: product), paths: Set(folders.compactMap { resolve($0)?.path }))
+            var added = files.compactMap { resolve($0)?.path }
             // Exceptions take files of a folder out of its targets, and add them to any other.
             for (group, value) in groups {
                 guard let folder = resolve(group) else { continue }
                 for set in (value["exceptions"] as? [String] ?? []).compactMap({ objects[$0] }) where set["target"] as? String == id {
                     let exceptions = (set["membershipExceptions"] as? [String] ?? []).map { folder.appendingPathComponent($0).standardizedFileURL.path }
-                    if folders.contains(group) { target.excluded.formUnion(exceptions) } else { target.paths.formUnion(exceptions) }
+                    if folders.contains(group) { target.excluded.formUnion(exceptions) } else { added += exceptions }
                 }
             }
+            for path in added { target.add(path) }
             return target
         }
     }

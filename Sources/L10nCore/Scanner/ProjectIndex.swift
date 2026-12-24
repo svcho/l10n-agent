@@ -39,6 +39,9 @@ public struct ProjectIndex: Sendable, Equatable {
     /// Shapes of the keys some call gives a default value (they stand for text of their own), with
     /// the types it is declared to make (`let copy: Copy = .init("404", defaultValue: …)`).
     var keysWithDefault: [ByteKey: Set<String>] = [:]
+    /// `main` and `module` properties the project adds to a type it does not declare itself, which
+    /// may be a bundle.
+    var bundleAccessors: Set<BundleAccessor> = []
     /// Whether the project declares a `count` that may not be an `Int`.
     var hasOtherCount = false
     /// Set when some file could not be read, which may declare anything.
@@ -168,6 +171,26 @@ public struct ProjectIndex: Sendable, Equatable {
         protocols.formUnion(visitor.protocols)
         keysWithDefault.merge(visitor.keysWithDefault) { $0.union($1) }
         hasOtherCount = hasOtherCount || visitor.hasOtherCount
+        bundleAccessors.formUnion(visitor.bundleAccessors)
+    }
+
+    /// Whether `.main` or `.module` may be an accessor of the project: one of `Bundle`, or of
+    /// `LocalizedStringResource.BundleDescription` for `isDescription`, also by an alias or a protocol.
+    func mayReplace(_ accessor: String, isDescription: Bool) -> Bool {
+        bundleAccessors.contains { candidate in
+            guard candidate.name == accessor else { return false }
+            let names = resolved(candidate.type)
+            let isBundle = !names.isDisjoint(with: ["Bundle", "NSBundle"])
+            if isBundle || names.contains("BundleDescription") { return isDescription ? names.contains("BundleDescription") : isBundle }
+            return !candidate.makesItself && concreteTypes.isDisjoint(with: names)
+        }
+    }
+
+    struct BundleAccessor: Sendable, Hashable {
+        let name: String
+        let type: String
+        /// `extension Color { static let main = Color("Main") }`
+        let makesItself: Bool
     }
 
     /// `type` and every name it may stand for.
@@ -306,6 +329,7 @@ private final class IndexVisitor: SyntaxVisitor {
     var keysWithDefault: [ByteKey: Set<String>] = [:]
     var references: [String: (total: Int, logging: Int)] = [:]
     var hasOtherCount = false
+    var bundleAccessors: Set<ProjectIndex.BundleAccessor> = []
 
     init() { super.init(viewMode: .sourceAccurate) }
 
@@ -316,13 +340,22 @@ private final class IndexVisitor: SyntaxVisitor {
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         if let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier, node.parent?.parent?.parent?.is(MemberBlockItemSyntax.self) == true {
-            // `extension LocalizedStringResource.BundleDescription { static var module: Self { … } }`
-            if ["Bundle", "NSBundle", "BundleDescription"].contains(Self.enclosingTypeName(of: Syntax(node))) {
-                declarations.insert("Bundle.\(APITables.unescaped(name))")
-            }
+            noteBundleAccessor(APITables.unescaped(name), node)
             noteCount(name, node.typeAnnotation?.type, isInteger: node.initializer?.value.is(IntegerLiteralExprSyntax.self) == true)
         }
         return .visitChildren
+    }
+
+    /// `extension LocalizedStringResource.BundleDescription { static var module: Self { … } }`
+    private func noteBundleAccessor(_ name: String, _ node: PatternBindingSyntax) {
+        guard ["main", "module"].contains(name), let declaration = node.parent?.parent?.as(VariableDeclSyntax.self),
+            declaration.modifiers.contains(where: { ["static", "class"].contains($0.name.text) }),
+            let type = sequence(first: Syntax(node), next: \.parent).first(where: { $0.isProtocol((any DeclGroupSyntax).self) })?.as(ExtensionDeclSyntax.self)
+        else { return }
+        let made = node.typeAnnotation.map { Self.typeName($0.type) } ?? node.initializer?.value.as(FunctionCallExprSyntax.self)?.calledExpression.trimmedDescription
+        let extended = Self.extendedTypes(type.extendedType, clauses: [type.genericWhereClause])
+        // `extension NSObjectProtocol where Self == Bundle` or any other protocol may reach a bundle.
+        for type in extended { bundleAccessors.insert(.init(name: name, type: type, makesItself: made == type)) }
     }
 
     override func visit(_ node: TupleTypeElementSyntax) -> SyntaxVisitorContinueKind {

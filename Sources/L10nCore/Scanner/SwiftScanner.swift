@@ -217,7 +217,7 @@ public struct SwiftScanner {
         }
         // `404 as Int`, but not `404 as Double`.
         if let elements = value.as(SequenceExprSyntax.self)?.elements, elements.count == 3, let first = elements.first,
-            elements.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
+            let cast = elements.dropFirst().first?.as(UnresolvedAsExprSyntax.self),
             var type = elements.last?.as(TypeExprSyntax.self)?.type.tokens(viewMode: .sourceAccurate).map(\.text).joined()
         {
             var layers = 0
@@ -225,12 +225,19 @@ public struct SwiftScanner {
             let name = type.split(separator: ".").last
             let isObject = ["NSString", "NSObject", "AnyObject"].contains(name)
             if var inner = knownValue(first) {
-                inner.layers = max(inner.layers, layers)
-                inner.isObject = inner.isObject || isObject
+                if cast.questionOrExclamationMark != nil {
+                    // `as?` looks through optionals and makes one, unless the value has another type.
+                    guard inner.isString ? isObject || ["String", "Any"].contains(name) : name == (Int(inner.text) == nil ? "Double" : "Int") else { return nil }
+                    inner.layers = layers + (cast.questionOrExclamationMark?.tokenKind == .postfixQuestionMark ? 1 : 0)
+                } else {
+                    inner.layers = max(inner.layers, layers)
+                }
+                inner.isObject = isObject || inner.isObject && name != "String"
                 if inner.isString { return inner }
                 return Self.text(inner.text, as: type).map { KnownValue(text: $0, layers: inner.layers) }
             }
             var text = ""
+            if cast.questionOrExclamationMark?.tokenKind == .postfixQuestionMark { layers += 1 }
             guard isObject || ["String", "Substring", "Character", "Any"].contains(name), appendLeadingText(of: first, to: &text) else { return nil }
             return KnownValue(text: text, isString: true, isObject: isObject, layers: layers)
         }
@@ -1177,7 +1184,10 @@ private final class ScanVisitor: SyntaxVisitor {
         if bundle == "#bundle", index.declarations.contains("#bundle") { return true }
         if let bundle, bundle.contains("Bundle."), index.declarations.contains(bundle.hasPrefix("Foundation.") ? "Foundation" : "Bundle") { return true }
         // An accessor of the project's own may lead anywhere.
-        if let bundle, ["main", "module"].contains(where: { bundle.contains(".\($0)") && index.declarations.contains("Bundle.\($0)") }) { return true }
+        if let bundle {
+            let isDescription = calleeName(call.calledExpression) == "LocalizedStringResource" && !bundle.contains("Bundle.")
+            if ["main", "module"].contains(where: { bundle.contains(".\($0)") && index.mayReplace($0, isDescription: isDescription) }) { return true }
+        }
         switch module(forTable: table) {
         case .app: return bundle.map { $0 != "#bundle" && !APITables.mainBundles.contains($0) } ?? false
         case .package: return bundle.map { !APITables.packageBundles.contains($0) } ?? true

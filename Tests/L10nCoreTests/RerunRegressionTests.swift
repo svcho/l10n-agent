@@ -865,7 +865,11 @@ struct RerunRegressionTests {
         let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub")])
         for (declaration, isRenamed) in [
             ("extension LocalizedStringResource.BundleDescription { static var module: Self { .atURL(Shared.url) } }", false),
-            ("extension Bundle { static let module = Shared.bundle }", false), ("struct Plan { static let module = 1 }", true),
+            ("typealias ResourceBundle = LocalizedStringResource.BundleDescription\nextension ResourceBundle { static var module: ResourceBundle { Shared.bundle } }", false),
+            ("protocol Resources {}\nextension Resources { static var module: Bundle { Shared.bundle } }", false),
+            ("extension Bundle { static let module = Shared.bundle }", true), ("struct Plan { static let module = 1 }", true),
+            ("extension View { struct Plan { static let module = plan } }", true),
+            ("extension Color { static let module = Color(\"Module\") }", true),
         ] {
             let root = try TestSupport.makeProject([
                 "Package.swift": #"let targets = [Target.target(name: "Feature"), .target(name: "Shared")]"#, "Sources/Feature/Module.swift": declaration,
@@ -876,6 +880,34 @@ struct RerunRegressionTests {
                 project: try Project.discover(root: root), from: "home.sub", to: "home.new", catalog: "Sources/Feature/Localizable.xcstrings", updateCode: true)
             #expect(result.rejected.isEmpty == isRenamed, "\(declaration)")
         }
+        for (declaration, isRenamed) in [
+            ("extension LocalizedStringResource.BundleDescription { static var module: Self { .atURL(Shared.url) } }", true),
+            ("extension Bundle { static let module = Shared.bundle }", false),
+            ("extension NSObjectProtocol where Self == Bundle { static var module: Bundle { Shared.bundle } }", false),
+        ] {
+            let root = try TestSupport.makeProject([
+                "Package.swift": #"let targets = [Target.target(name: "Feature")]"#, "Sources/Feature/Module.swift": declaration, "Sources/Feature/Localizable.xcstrings": catalog,
+                "Sources/Feature/V.swift": #"let a = "\(String(localized: "home.sub", bundle: .module))""#,
+            ])
+            let result = try KeysCommand.rename(project: try Project.discover(root: root), from: "home.sub", to: "home.new", updateCode: true)
+            #expect(result.rejected.isEmpty == isRenamed, "\(declaration)")
+        }
+    }
+
+    @Test func explicitMembersCountWhateverAFolderLeavesOut() {
+        let targets = XcodeSettings.targets(
+            pbxproj: """
+                // !$*UTF8*$!
+                { objects = {
+                  T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.app-extension"; buildPhases = (P1); fileSystemSynchronizedGroups = (G1); };
+                  G1 = { isa = PBXFileSystemSynchronizedRootGroup; path = Widget; exceptions = (E1); };
+                  E1 = { target = T1; membershipExceptions = (Localizable.xcstrings, Draft.xcstrings); };
+                  F1 = { isa = PBXFileReference; path = Widget/Localizable.xcstrings; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+                  P1 = { isa = PBXResourcesBuildPhase; files = (B1); };
+                }; }
+                """, projectDirectory: URL(fileURLWithPath: "/p"))
+        #expect(targets[0].contains(URL(fileURLWithPath: "/p/Widget/Localizable.xcstrings")))
+        #expect(!targets[0].contains(URL(fileURLWithPath: "/p/Widget/Draft.xcstrings")))
     }
 
     @Test func manifestsForSwiftVersionsMustAgree() throws {
@@ -1032,7 +1064,10 @@ struct RerunRegressionTests {
             (#""a" as String?"#, #"Optional("a")"#), (#"("a" as String?)!"#, "a"),
             (#""a" as String??"#, #"Optional(Optional("a"))"#), (#"("a" as Optional<String?>)!"#, #"Optional("a")"#), (#"("a" as String??)!!"#, "a"),
             (#""a" as Any?"#, #"Optional("a")"#), ("404 as Any?", "Optional(404)"), (#"("a" as String?) as Any?"#, #"Optional("a")"#), ("((2 as Double??)!)!", "2.0"),
-            (#""a" as NSString?"#, "Optional(a)"), (#"("a" as NSString) as Any?"#, "Optional(a)"), ("2.0 as AnyObject?", "Optional(2)"), (#""a" as NSString"#, "a"),
+            (#""a" as NSString?"#, "Optional(a)"), (#"("a" as NSString) as Any?"#, "Optional(a)"), ("2.0 as AnyObject?", "Optional(2)"),
+            (#"("a" as NSString) as String?"#, #"Optional("a")"#), (#"("a" as Any) as? String"#, #"Optional("a")"#), (#"("a" as Any) as! String"#, "a"),
+            ("(404 as Any) as? Int", "Optional(404)"), (#"("a" as String?) as? String"#, #"Optional("a")"#), (#"("a" as String) as NSString?"#, "Optional(a)"),
+            (#""a" as NSString"#, "a"),
             (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
