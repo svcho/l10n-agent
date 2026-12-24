@@ -35,10 +35,14 @@ final class ModuleResolver {
             let catalog = route.appendingPathComponent("\(table).xcstrings")
             return isUnderPackage(catalog, project: project) ? .unresolved : module(reading: catalog)
         }
-        guard !targets.isEmpty else { return .app }
-
         // The catalog next to a file may be that of another target.
         let catalogs = project.catalogURLs(forTable: table, file: file)
+        // One the file does not see (`../Resources` of its project) may be the one its targets bundle.
+        if catalogs.isEmpty {
+            let readable = owners + owners.filter { !$0.kind.hasMainBundle }.flatMap { project.xcode.hosts(of: $0) ?? [] }
+            if hasCatalog(table, in: project, where: { catalog in owners.isEmpty || readable.contains { $0.contains(catalog) } }) { return .unresolved }
+        }
+        guard !targets.isEmpty else { return .app }
         if catalogs.isEmpty { return isAppCode ? .app : owners.allSatisfy { $0.kind == .framework } ? .framework : .unresolved }
         let modules = Set(catalogs.map(module(reading:)))
         return modules.count == 1 ? modules.first! : .unresolved
@@ -61,6 +65,12 @@ final class ModuleResolver {
     private func hasOther(of catalog: URL, in project: Project, where matches: (URL) -> Bool) -> Bool {
         guard let known = everyCatalog(of: project) else { return true }
         return known.contains { $0.lastPathComponent == catalog.lastPathComponent && $0.path != catalog.standardizedFileURL.path && matches($0) }
+    }
+
+    /// Whether a catalog of `table` may match, those `include` and `exclude` hide too.
+    private func hasCatalog(_ table: String, in project: Project, where matches: (URL) -> Bool) -> Bool {
+        guard let known = everyCatalog(of: project) else { return true }
+        return known.contains { $0.deletingPathExtension().lastPathComponent == table && matches($0) }
     }
 
     private func everyCatalog(of project: Project) -> [URL]? {
@@ -100,7 +110,10 @@ final class ModuleResolver {
         // Without a route the catalogs are those below `Sources/<Target>`, also when the manifest names
         // no target there. Targets with a folder of their own choice may share it (`path: "Sources/Group/Kit"`).
         guard PackageTarget.directory(for: file, root: project.root) != nil, let owner, owner.targets.count <= 1 else { return .unresolved }
-        return project.catalogURLs(forTable: table, file: file).allSatisfy { isOnlyCatalog($0, of: owner, project: project) } ? .package : .unresolved
+        let catalogs = project.catalogURLs(forTable: table, file: file)
+        // `path: "Sources"` holds `Sources/Feature` and `Sources/Resources`.
+        if catalogs.isEmpty, hasCatalog(table, in: project, where: { mayOwn($0, owner, project: project) }) { return .unresolved }
+        return catalogs.allSatisfy { isOnlyCatalog($0, of: owner, project: project) } ? .package : .unresolved
     }
 
     /// Whether the catalog is the only one of its table in the folder of a package target. Which of

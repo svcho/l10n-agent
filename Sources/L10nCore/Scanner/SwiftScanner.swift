@@ -199,6 +199,8 @@ public struct SwiftScanner {
         /// `false` when text follows that is not known.
         var isComplete = true
         var layers = 0
+        /// The number type it was cast to; `nil` for the one of its literal.
+        var type: String?
     }
 
     private static func knownValue(_ expression: ExprSyntax) -> KnownValue? {
@@ -245,7 +247,7 @@ public struct SwiftScanner {
         if let signed = value.as(PrefixOperatorExprSyntax.self), ["-", "+"].contains(signed.operator.text) {
             guard let inner = knownValue(signed.expression), !inner.isString, inner.layers == 0 else { return nil }
             if signed.operator.text == "+" { return inner }
-            return KnownValue(text: inner.text == "0" ? "0" : "-" + inner.text)
+            return KnownValue(text: inner.text == "0" ? "0" : inner.text.hasPrefix("-") ? String(inner.text.dropFirst()) : "-" + inner.text, type: inner.type)
         }
         // `404 as Int`, but not `404 as Double`; `404 as Int as Any` is `(404 as Int) as Any`.
         if let (first, cast, target) = lastCast(of: value),
@@ -261,7 +263,7 @@ public struct SwiftScanner {
                     if inner.isString {
                         guard isObject || ["String", "Any"].contains(name) else { return nil }
                     } else {
-                        guard let text = number(inner.text, isObject: inner.isObject, castTo: name.map(String.init) ?? "") else { return nil }
+                        guard let text = number(inner.text, of: inner.type, isObject: inner.isObject, castTo: name.map(String.init) ?? "") else { return nil }
                         inner.text = text
                     }
                     inner.layers = layers + (cast.questionOrExclamationMark?.tokenKind == .postfixQuestionMark ? 1 : 0)
@@ -273,7 +275,8 @@ public struct SwiftScanner {
                     return inner
                 }
                 let isNumber = isObject || name == "NSNumber" || inner.isObject && name == "Any"
-                return Self.text(inner.text, as: type).map { KnownValue(text: $0, isObject: isNumber, layers: inner.layers) }
+                let known = name == "Any" ? inner.type : name.map(String.init)
+                return Self.text(inner.text, as: type).map { KnownValue(text: $0, isObject: isNumber, layers: inner.layers, type: known) }
             }
             var text = ""
             if cast.questionOrExclamationMark?.tokenKind == .postfixQuestionMark { layers += 1 }
@@ -295,9 +298,9 @@ public struct SwiftScanner {
     }
 
     /// The text of a number or boolean after a successful `as?`: `NSNumber` converts between them.
-    private static func number(_ text: String, isObject: Bool, castTo type: String) -> String? {
+    private static func number(_ text: String, of known: String?, isObject: Bool, castTo type: String) -> String? {
         if ["Any", "NSNumber", "NSObject", "AnyObject"].contains(type) { return text }
-        guard isObject else { return type == (Bool(text) != nil ? "Bool" : Int(text) != nil ? "Int" : "Double") ? text : nil }
+        guard isObject else { return type == (known ?? (Bool(text) != nil ? "Bool" : Int(text) != nil ? "Int" : "Double")) ? text : nil }
         guard let number = Int(text).map({ NSNumber(value: $0) }) ?? UInt64(text).map({ NSNumber(value: $0) }) ?? Double(text).map({ NSNumber(value: $0) }) else { return nil }
         let types: [String: any CustomStringConvertible.Type] = [
             "Bool": Bool.self, "Int": Int.self, "Int8": Int8.self, "Int16": Int16.self, "Int32": Int32.self, "Int64": Int64.self, "UInt": UInt.self, "UInt8": UInt8.self,
@@ -1073,9 +1076,10 @@ private final class ScanVisitor: SyntaxVisitor {
         if let type {
             let typeName = type.trimmedDescription
             if typeName == "LocalizedStringResource" {
+                let module = module(forTable: "Localizable")
                 return Classification(
                     kind: .localizedText, replacement: .resourceValue, api: name, role: roleForName(name),
-                    isAmbiguous: index.declarations.contains(typeName) || module(forTable: "Localizable") != .app)
+                    isAmbiguous: index.declarations.contains(typeName) || module != .app, readsUnknownCatalog: ![.app, .withAppCatalog].contains(module))
             }
             if typeName == "LocalizedStringKey" {
                 var classification = Classification(kind: .localizedText, replacement: .swiftUIKey, api: name, role: roleForName(name))
@@ -1749,12 +1753,12 @@ public enum PlaceholderGuess {
 
     /// The specifier of a literal (`42`, `(1_000)`, `-0.5`, `"text"`) or of `items.count`.
     private static func parsedSpecifier(of expression: String) -> String? {
-        guard let first = expression.first(where: { !$0.isWhitespace }), first.isNumber || "(-\"#".contains(first) || expression.contains("count") else { return nil }
+        guard let first = expression.first(where: { !$0.isWhitespace }), first.isNumber || "(-+\"#".contains(first) || expression.contains("count") else { return nil }
         guard let item = Parser.parse(source: "(\(expression))").statements.first?.item.as(ExprSyntax.self) else { return nil }
         let value = item.withoutParentheses
         if value.is(StringLiteralExprSyntax.self) { return "%@" }
         if let member = value.as(MemberAccessExprSyntax.self) { return APITables.unescaped(member.declName.baseName) == "count" && member.base != nil ? "%lld" : nil }
-        let number = value.as(PrefixOperatorExprSyntax.self).flatMap { $0.operator.text == "-" ? $0.expression.withoutParentheses : nil } ?? value
+        let number = value.as(PrefixOperatorExprSyntax.self).flatMap { ["-", "+"].contains($0.operator.text) ? $0.expression.withoutParentheses : nil } ?? value
         return number.is(IntegerLiteralExprSyntax.self) ? "%lld" : number.is(FloatLiteralExprSyntax.self) ? "%lf" : nil
     }
 

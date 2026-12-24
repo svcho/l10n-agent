@@ -1107,7 +1107,9 @@ struct RerunRegressionTests {
             (#"("a" as String) as NSString?"#, "Optional(a)"),
             (#""a" as NSString"#, "a"),
             ("404 as Int as Any", "404"), ("2 as Double as Any?", "Optional(2.0)"), (#""a" as NSString as Any?"#, "Optional(a)"), ("try! 404", "404"),
-            ("await 404 as Double", "404.0"), ("unsafe 404", "404"), ("+1", "1"), ("+1 as Double", "1.0"), ("try await 404 as Int?", "Optional(404)"),
+            ("await 404 as Double", "404.0"), ("unsafe 404", "404"), ("+1", "1"), ("+1 as Double", "1.0"), ("-(-1 as Int)", "1"), ("-(-1.5 as Double)", "1.5"),
+            ("1 as Int8 as? Int8", "Optional(1)"), ("1 as Int8 as Any as? Int8", "Optional(1)"), ("-(1 as Int8) as? Int8", "Optional(-1)"),
+            ("try await 404 as Int?", "Optional(404)"),
             (#"("a" + "b") as String?"#, #"Optional("ab")"#), ("true.self as NSNumber", "1"),
             ("-9007199254740993 as NSNumber", "-9007199254740993"),
         ] {
@@ -1371,6 +1373,61 @@ struct RerunRegressionTests {
             #expect(try lint(root, rules: ["L10N006"]).count == (isMarked ? 0 : 1), "\(arguments)")
             try TestSupport.catalogJSON(["404": ["shouldTranslate": false]]).write(to: root.appendingPathComponent("App/Errors.xcstrings"), atomically: true, encoding: .utf8)
             #expect(try lint(root, rules: ["L10N006"]).isEmpty, "marked by hand in its catalog")
+        }
+    }
+
+    @Test func catalogsTheFileDoesNotSeeMayBeItsOwn() throws {
+        let catalog = TestSupport.catalogJSON(["home.sub": TestSupport.manual("Sub"), "404": ["shouldTranslate": false], "405": ["shouldTranslate": false]])
+        let app = """
+            // !$*UTF8*$!
+            { objects = {
+              T1 = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; buildPhases = (P1); };
+              F1 = { isa = PBXFileReference; path = V.swift; }; B1 = { isa = PBXBuildFile; fileRef = F1; };
+              F2 = { isa = PBXFileReference; path = ../Resources/Localizable.xcstrings; }; B2 = { isa = PBXBuildFile; fileRef = F2; };
+              P1 = { isa = PBXSourcesBuildPhase; files = (B1, B2); };
+            }; }
+            """
+        func code(_ bundle: String) -> String {
+            #"let a = "\(String(localized: "404"\#(bundle))) \(String(localized: "home.sub"\#(bundle)))"; let b = String(localized: "405"\#(bundle))"#
+        }
+        for files in [
+            ["App/App.xcodeproj/project.pbxproj": app, "App/V.swift": code(""), "Resources/Localizable.xcstrings": catalog],
+            ["App/App.xcodeproj/project.pbxproj": "", "App/V.swift": code(""), "Resources/Localizable.xcstrings": catalog],
+            [
+                "Package.swift": #"let targets = [Target.target(name: "Kit", path: "Sources")]"#, "Sources/Feature/V.swift": code(", bundle: .module"),
+                "Sources/Resources/Localizable.xcstrings": catalog,
+            ],
+        ] {
+            let root = try TestSupport.makeProject(files)
+            #expect(try lint(root, rules: ["L10N004", "L10N006"]).isEmpty, "\(files.keys)")
+            let fixer = Fixer(project: try Project.discover(root: root))
+            #expect(try fixer.apply(try fixer.plan(rules: ["L10N006"])).catalogsChanged.isEmpty, "\(files.keys)")
+        }
+        // Another target's catalog does not hide a missing key.
+        let root = try TestSupport.makeProject([
+            "Package.swift": #"let targets = [Target.target(name: "A"), Target.target(name: "B")]"#, "Sources/A/V.swift": code(", bundle: .module"),
+            "Sources/B/Localizable.xcstrings": catalog,
+        ])
+        #expect(try lint(root, rules: ["L10N004"]).map(\.key) == ["home.sub"])
+    }
+
+    @Test func typedResourcesReadTheAppsCatalog() throws {
+        let code = #"let a: LocalizedStringResource = "404"; func d() -> LocalizedStringResource { "407" }"#
+        for (files, isMarked) in [
+            (
+                ["Package.swift": #"let targets = [Target.target(name: "Kit")]"#, "Sources/Kit/Localizable.xcstrings": TestSupport.catalogJSON([:]), "Sources/Kit/V.swift": code],
+                false
+            ),
+            (["App/Localizable.xcstrings": TestSupport.catalogJSON([:]), "App/V.swift": code], true),
+        ] {
+            let fixer = Fixer(project: try Project.discover(root: try TestSupport.makeProject(files)))
+            #expect(try fixer.plan().items.map(\.status) == (isMarked ? [.ready, .ready] : [.skipped, .skipped]))
+        }
+    }
+
+    @Test func signedNumbersKeepTheirSpecifier() {
+        for (value, specifier) in [("+1", "%lld"), ("+1.0", "%lf"), ("-1", "%lld")] {
+            #expect(PlaceholderGuess.guess(value) == .init(specifier: specifier, confident: true), "\(value)")
         }
     }
 
