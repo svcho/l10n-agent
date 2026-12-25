@@ -300,6 +300,22 @@ struct BaselineTests {
         #expect(try Linter(project: Project.discover(root: root)).run() == before)
     }
 
+    /// Links that lead nowhere until the baseline exists.
+    @Test(arguments: [".l10n-agent/fingerprints.json", "App/Settings.xcstrings", ".l10n-agent.yml"])
+    func aBaselineNeverBecomesAFileTheToolReads(link: String) throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let link = root.appendingPathComponent(link)
+        try? FileManager.default.removeItem(at: link)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        let before = try Linter(project: Project.discover(root: root)).run()
+        #expect(!before.diagnostics.isEmpty)
+        #expect(throws: L10nError.self) { try Self.write(root, url) }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try Linter(project: Project.discover(root: root)).run() == before)
+    }
+
     @Test(arguments: [
         "", "[]", "{}", #"{"findings": {}}"#, #"{"findings": {}, "version": 2}"#, #"{"application": {}, "findings": {}, "version": 1}"#, #"{"findings": [], "version": 1}"#,
         #"{"findings": {"A.swift": []}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": {}}}, "version": 1}"#,
