@@ -1362,35 +1362,43 @@ public final class TranslationEngine: @unchecked Sendable {
     /// `catalog` limits the update to one discovered catalog (project-relative path).
     public func accept(keys: [String]?, locales: [String]?, catalog: String? = nil) throws -> Int {
         try ProjectLock.withLock(root: project.root) {
-            try acceptLocked(keys: keys, locales: locales, catalog: catalog)
-        }
-    }
-
-    /// `accept` for callers that already hold the project lock.
-    func acceptLocked(keys: [String]?, locales: [String]?, catalog: String? = nil) throws -> Int {
-        do {
             // Validate the scope before loading fingerprints or changing anything.
             let scope = try catalog.map { try Self.acceptScope($0, project: project) }
             var loaded = try load(TranslateOptions(locales: locales))
-            var count = 0
-            let keyFilter = keys.map { Set($0.map(ByteKey.init)) }
-            let paths = scope.map { [$0] } ?? loaded.order
-            for path in paths {
-                guard let catalog = loaded.catalogs[path] else { continue }
-                for (key, entry) in catalog.entries {
-                    if let keyFilter, !keyFilter.contains(ByteKey(key)) { continue }
-                    let fingerprint = FingerprintStore.sourceFingerprint(entry.sourceNode(key: key, sourceLanguage: catalog.sourceLanguage))
-                    for locale in loaded.locales where entry.localization(locale) != nil {
-                        if loaded.fingerprints.fingerprint(catalog: path, key: key, locale: locale) != fingerprint {
-                            loaded.fingerprints.set(catalog: path, key: key, locale: locale, fingerprint: fingerprint)
-                            count += 1
-                        }
-                    }
-                }
-            }
+            let count = stampFingerprints(of: scope.map { [$0] } ?? loaded.order, keys: keys, in: &loaded)
             try loaded.fingerprints.save()
             return count
         }
+    }
+
+    /// Adopts translations that have no fingerprint yet as matching the current source. Unlike
+    /// `accept` it keeps every recorded fingerprint, so translations whose source changed stay
+    /// stale until somebody reviews them. For callers that hold the project lock.
+    func recordMissingFingerprints(in transaction: inout FileTransaction) throws -> Int {
+        var loaded = try load(TranslateOptions())
+        let count = stampFingerprints(of: loaded.order, onlyMissing: true, in: &loaded)
+        try transaction.write(loaded.fingerprints.serialized(), to: loaded.fingerprints.url)
+        return count
+    }
+
+    /// Sets the fingerprint of the current source for each translation; returns how many changed.
+    private func stampFingerprints(of paths: [String], keys: [String]? = nil, onlyMissing: Bool = false, in loaded: inout Loaded) -> Int {
+        let keyFilter = keys.map { Set($0.map(ByteKey.init)) }
+        var count = 0
+        for path in paths {
+            guard let catalog = loaded.catalogs[path] else { continue }
+            for (key, entry) in catalog.entries {
+                if let keyFilter, !keyFilter.contains(ByteKey(key)) { continue }
+                let fingerprint = FingerprintStore.sourceFingerprint(entry.sourceNode(key: key, sourceLanguage: catalog.sourceLanguage))
+                for locale in loaded.locales where entry.localization(locale) != nil {
+                    let recorded = loaded.fingerprints.fingerprint(catalog: path, key: key, locale: locale)
+                    if recorded == fingerprint || (onlyMissing && recorded != nil) { continue }
+                    loaded.fingerprints.set(catalog: path, key: key, locale: locale, fingerprint: fingerprint)
+                    count += 1
+                }
+            }
+        }
+        return count
     }
 
     /// Validates the raw `catalog` selector before it is normalized. Acceptance names a

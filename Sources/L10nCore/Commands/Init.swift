@@ -9,7 +9,8 @@ public struct InitResult: Codable, Equatable, Sendable {
 
 public enum InitCommand {
     /// Writes `.l10n-agent.yml` with detected settings and records fingerprints for the
-    /// existing translations so later source edits are detected.
+    /// translations that have none, so later source edits are detected. Running it again
+    /// never approves anything: recorded fingerprints stay, and with them stale findings.
     public static func run(root: URL, model: String? = nil, force: Bool = false, allowRemote: Bool = false) async throws -> InitResult {
         try await run(root: root, model: model, force: force, allowRemote: allowRemote, appleAvailable: { AppleFoundationChatModel.isAvailableOnThisMachine })
     }
@@ -27,6 +28,7 @@ public enum InitCommand {
         let catalogs = try project.loadCatalogs()
         let locales = project.targetLocales(catalogs: catalogs)
         var detectedModel = model
+        let apple = needsConfig && model == nil && appleAvailable()
         if needsConfig, detectedModel == nil, let baseURL = URL(string: project.config.translator.baseURL), HTTP.isLocal(baseURL),
             let installed = try? await OllamaChatModel.installedModels(baseURL: baseURL)
         {
@@ -34,7 +36,7 @@ public enum InitCommand {
         }
 
         // Without a local Ollama model, Apple's on-device model needs no setup at all.
-        let provider: TranslatorConfig.Provider = needsConfig && detectedModel == nil && appleAvailable() ? .apple : .ollama
+        let provider: TranslatorConfig.Provider = apple && detectedModel == nil ? .apple : .ollama
 
         var remoteModel = false
         if needsConfig, let detectedModel {
@@ -42,11 +44,13 @@ public enum InitCommand {
         }
         let keyPolicy = inferKeyPolicy(catalogs)
 
-        // Every write below happens under one project lock.
+        // Every write below happens under one project lock, and all of them or none.
         let baselined: Int = try ProjectLock.withLock(root: project.root) {
-            if needsConfig {
-                try AtomicFile.write(
-                    configTemplate(
+            var transaction = FileTransaction()
+            do {
+                // The probe takes seconds: a config written meanwhile is not ours to replace.
+                if needsConfig, force || !FileManager.default.fileExists(atPath: configURL.path) {
+                    let config = configTemplate(
                         sourceLanguage: project.sourceLanguage,
                         locales: locales,
                         catalog: unambiguousCatalog(project).map(project.relativePath),
@@ -54,41 +58,48 @@ public enum InitCommand {
                         model: detectedModel,
                         allowRemote: allowRemote,
                         keys: keyPolicy
-                    ), to: configURL)
-                created = true
-                if remoteModel, allowRemote {
-                    notes.append(
-                        "\(detectedModel ?? "The model") runs remotely: strings are sent off this machine. Wrote translator.allowRemote: true; every run also needs `export L10N_AGENT_ALLOW_REMOTE=1`."
                     )
-                } else if remoteModel {
-                    notes.append(
-                        "\(detectedModel ?? "The model") runs remotely, so translate refuses it. To send strings off this machine, re-run init with --allow-remote (or set translator.allowRemote: true) and export L10N_AGENT_ALLOW_REMOTE=1."
-                    )
+                    try transaction.write(Data(config.utf8), to: configURL)
+                    created = true
                 }
-                if keyPolicy != KeyPolicy() {
-                    notes.append(
-                        "Key style inferred from \(catalogs.flatMap(\.entries).filter { $0.entry.isManual }.count) existing manual keys: \(keyPolicy.style.rawValue), \(keyPolicy.minDepth)-\(keyPolicy.maxDepth) segments."
-                    )
+                let ignore = project.root.appendingPathComponent(".l10n-agent/.gitignore")
+                if !FileManager.default.fileExists(atPath: ignore.path) {
+                    try transaction.write(Data("lock\n".utf8), to: ignore)
                 }
-                if locales.isEmpty {
-                    notes.append("No target locales detected. Add languages in Xcode (Project > Info > Localizations) or list them under `locales:`.")
-                }
-                if provider == .apple {
-                    notes.append(
-                        "No local Ollama model found; configured Apple's on-device model (translator.provider: apple, batchSize \(TranslatorConfig.defaultBatchSize(for: .apple))). For higher quality, install a larger local model (e.g. `ollama pull qwen3`) and switch to provider: ollama."
-                    )
-                } else if detectedModel == nil {
-                    notes.append("No local Ollama model found. Install one (e.g. `ollama pull qwen3`) and set translator.model.")
-                }
-            } else {
-                notes.append("\(L10nConfig.fileName) already exists; left unchanged (use --force to overwrite).")
+                // Reads the config written above.
+                return try TranslationEngine(project: try Project.discover(root: root)).recordMissingFingerprints(in: &transaction)
+            } catch {
+                transaction.rollBack()
+                throw error
             }
-
-            let ignore = project.root.appendingPathComponent(".l10n-agent/.gitignore")
-            if !FileManager.default.fileExists(atPath: ignore.path) {
-                try AtomicFile.write("lock\n", to: ignore)
+        }
+        if created {
+            if remoteModel, allowRemote {
+                notes.append(
+                    "\(detectedModel ?? "The model") runs remotely: strings are sent off this machine. Wrote translator.allowRemote: true; every run also needs `export L10N_AGENT_ALLOW_REMOTE=1`."
+                )
+            } else if remoteModel {
+                notes.append(
+                    "\(detectedModel ?? "The model") runs remotely, so translate refuses it. To send strings off this machine, re-run init with --allow-remote (or set translator.allowRemote: true) and export L10N_AGENT_ALLOW_REMOTE=1."
+                )
             }
-            return try TranslationEngine(project: try Project.discover(root: root)).acceptLocked(keys: nil, locales: nil)
+            if keyPolicy != KeyPolicy() {
+                notes.append(
+                    "Key style inferred from \(catalogs.flatMap(\.entries).filter { $0.entry.isManual }.count) existing manual keys: \(keyPolicy.style.rawValue), \(keyPolicy.minDepth)-\(keyPolicy.maxDepth) segments."
+                )
+            }
+            if locales.isEmpty {
+                notes.append("No target locales detected. Add languages in Xcode (Project > Info > Localizations) or list them under `locales:`.")
+            }
+            if provider == .apple {
+                notes.append(
+                    "No local Ollama model found; configured Apple's on-device model (translator.provider: apple, batchSize \(TranslatorConfig.defaultBatchSize(for: .apple))). For higher quality, install a larger local model (e.g. `ollama pull qwen3`) and switch to provider: ollama."
+                )
+            } else if detectedModel == nil {
+                notes.append("No local Ollama model found. Install one (e.g. `ollama pull qwen3`) and set translator.model.")
+            }
+        } else {
+            notes.append("\(L10nConfig.fileName) already exists; left unchanged (use --force to overwrite).")
         }
         notes.append("Add a Run Script build phase to see findings in Xcode: l10n-agent lint --format xcode --path \"$SRCROOT\" || true")
         return InitResult(configPath: project.relativePath(configURL), createdConfig: created, baselined: baselined, notes: notes)
