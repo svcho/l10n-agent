@@ -75,5 +75,9 @@ if [ -n "$extra_files" ]; then
 fi
 rm -f "$list"
 trap - EXIT
+if fleet gate passed check "$head" 2>/dev/null; then
+  echo "pre-push: scripts/check.sh already passed on this exact tree"
+  exit 0
+fi
 echo "pre-push: running scripts/check.sh for a push to main or release/*"
 exec scripts/check.sh
