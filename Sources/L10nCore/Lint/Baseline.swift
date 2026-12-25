@@ -181,6 +181,10 @@ public struct LintBaseline: Sendable {
     public static func write(project: Project, to url: URL) throws -> (report: LintReport, recorded: Int) {
         // Replacing a symlink itself would fail.
         let url = url.resolvingSymlinksInPath()
+        // A new file must not become a catalog, the config, source code or the fingerprints.
+        guard url.pathExtension.lowercased() == "json", url.lastPathComponent.lowercased() != FingerprintStore.path(root: project.root).lastPathComponent else {
+            throw L10nError.config("a lint baseline must be a .json file, and not named fingerprints.json: \(url.path)")
+        }
         return try ProjectLock.withLock(root: project.root) {
             let (report, unreadable) = try Linter(project: project).collect(LintOptions())
             guard unreadable.isEmpty else {

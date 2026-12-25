@@ -289,6 +289,17 @@ struct BaselineTests {
         #expect(try Self.lint(root, url).diagnostics.isEmpty)
     }
 
+    @Test(arguments: [".l10n-agent/fingerprints.json", ".l10n-agent/Fingerprints.JSON", "App/Settings.xcstrings", "App/New.swift", "App/baseline"])
+    func filesTheToolReadsAreNeverCreated(path: String) throws {
+        let (root, _) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let before = try Linter(project: Project.discover(root: root)).run()
+        let url = root.appendingPathComponent(path)
+        #expect(throws: L10nError.self) { try Self.write(root, url) }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try Linter(project: Project.discover(root: root)).run() == before)
+    }
+
     @Test(arguments: [
         "", "[]", "{}", #"{"findings": {}}"#, #"{"findings": {}, "version": 2}"#, #"{"application": {}, "findings": {}, "version": 1}"#, #"{"findings": [], "version": 1}"#,
         #"{"findings": {"A.swift": []}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": {}}}, "version": 1}"#,
