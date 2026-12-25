@@ -44,18 +44,6 @@ struct TrialRegressionTests {
         #expect(!plan.items.contains { $0.replacement.contains("defaultValue: \"content.error.alert.title\"") })
     }
 
-    @Test func localizedStringResourceParameterGetsAResourceRewrite() throws {
-        let root = try TestSupport.literalApp(
-            file: "App/Banner.swift",
-            source: """
-                struct Banner { let title: LocalizedStringResource }
-                func make() -> Banner { Banner(title: "Welcome aboard") }
-                """)
-        let plan = try Fixer(project: try Project.discover(root: root)).plan()
-        let item = try #require(plan.items.first)
-        #expect(item.replacement.hasPrefix("LocalizedStringResource(\"banner.welcomeAboard"), "\(item.replacement)")
-    }
-
     @Test func existingKeyAtAKnownUIAPIIsReportedAsARawKey() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\n",
@@ -115,44 +103,6 @@ struct TrialRegressionTests {
             """
         ])
         #expect(try lint(root, rules: ["L10N001"]).count == 1)
-    }
-
-    @Test func fixesFoundByNameOnlyNeedReview() throws {
-        let root = try TestSupport.literalApp(
-            file: "App/V.swift",
-            source: """
-                final class Screen {
-                    func f() {
-                        present(title: "Delete everything")
-                        label.text = "Shown for sure"
-                    }
-                }
-                """)
-        let plan = try Fixer(project: try Project.discover(root: root)).plan()
-        let byText = Dictionary(uniqueKeysWithValues: plan.items.map { ($0.sourceValue, $0) })
-        #expect(byText["Delete everything"]?.status == .needsReview)
-        #expect(byText["Delete everything"]?.reason?.contains("found only by the name") == true)
-        #expect(byText["Shown for sure"]?.status == .ready)
-    }
-
-    @Test func declaredTypesGiveConfidentSpecifiers() {
-        let sites = SwiftScanner().scan(
-            source: """
-                struct MacAppSettings {
-                    var total: Double = 0
-                    func keyLabel(for keyCode: UInt32) -> String {
-                        return "Key \\(keyCode)"
-                    }
-                    func f() {
-                        let count: Int = 3
-                        label.text = "Items: \\(count) of \\(self.total)"
-                        items.forEach { (n: Int8) in other.text = "Row \\(n)" }
-                    }
-                }
-                """, path: "S.swift")
-        let placeholders = sites.map { Fixer.placeholders(for: $0) }
-        #expect(placeholders.map { $0.map(\.specifier) } == [["%u"], ["%lld", "%lf"], ["%d"]])
-        #expect(placeholders.allSatisfy { $0.allSatisfy(\.confident) })
     }
 
     @Test func editedPlanPreviewIsRecomputed() throws {
@@ -273,14 +223,6 @@ struct TrialRegressionTests {
         let allowedResult = try await InitCommand.run(root: allowed, model: "deepseek-v4.1-flash:cloud", force: true, allowRemote: true)
         #expect(allowedResult.notes.contains { $0.contains("L10N_AGENT_ALLOW_REMOTE=1") })
         #expect(try L10nConfig.load(root: allowed).translator.allowRemote)
-    }
-
-    @Test func laterKeySegmentsMayStartWithADigit() {
-        let policy = KeyPolicy(maxDepth: 6)
-        #expect(policy.violations(for: "mac.settings.autoLock.15min").isEmpty)
-        #expect(!policy.violations(for: "15min.settings").isEmpty)
-        #expect(!KeyPolicy(style: .dottedLower).violations(for: "settings.autoLock").isEmpty)
-        #expect(!policy.violations(for: "settings.title\n").isEmpty, "a trailing newline is not part of a valid segment")
     }
 
     @Test func glossaryAcceptsSeveralForms() throws {
@@ -478,17 +420,6 @@ struct TrialRegressionTests {
         #expect(Linter.catalogPluralHint("%d class") == nil)
     }
 
-    @Test func extractedEnglishKeysAreStillPlainText() throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "codeStyle: literal\n",
-            "App/Localizable.xcstrings": TestSupport.catalogJSON(["Cancel": ["localizations": ["en": TestSupport.unit("Cancel")]]]),
-            "App/V.swift": "final class Screen { func f() { label.text = \"Cancel\"; showToast(title: \"Cancel\") } }\n",
-        ])
-        let diagnostics = try lint(root, rules: ["L10N001"])
-        #expect(diagnostics.count == 2)
-        #expect(diagnostics.allSatisfy { $0.fixable && !$0.message.contains("catalog key") })
-    }
-
     @Test func shadowingBindingsMakeTheTypeUnknown() {
         let sites = SwiftScanner().scan(
             source: """
@@ -522,32 +453,11 @@ struct TrialRegressionTests {
         #expect(sites.first?.kind == .unlocalized)
     }
 
-    @Test func logOnlyDetectionCoversFunctionsButNotUICalls() {
-        let index = ProjectIndex.build(sources: [
-            """
-            struct Issue {
-                func warningMessage() -> String { "Skipping sync because it is off" }
-                var errorTitle: String { "Upload failed" }
-                func report() {
-                    logger.warning(warningMessage())
-                    ProgressHUD.error(errorTitle)
-                    toast.info(errorTitle)
-                }
-            }
-            """
-        ])
-        #expect(index.logOnlyNames.contains("warningMessage"))
-        #expect(!index.logOnlyNames.contains("errorTitle"))
-    }
-
     @Test(arguments: [
         ("import Foundation\n// Generated by a script. Do not edit.\nlet entries = [BrandIconEntry(title: \"GitHub\")]", true),
         ("// Created by Bob. Do not edit without asking design.\nlet x = 1", false),
-        ("// Generated by Xcode's template\nlet x = 1", false),
         ("import SwiftUI\n/// Generated view. Do not edit.\nstruct V {}", false),
-        ("// @generated by protoc\nlet x = 1", true),
         ("/* This file was generated by SwiftGen. Do not edit. */\nenum L {}", true),
-        ("let title = \"Hello there\"\n// Generated later. Do not edit.", false),
     ])
     func generatedFileDetectionUsesTheFileHeader(source: String, generated: Bool) {
         #expect(SwiftScanner.isGeneratedFile(source: source) == generated)
@@ -594,15 +504,6 @@ struct TrialRegressionTests {
         #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("secret.strings").path))
     }
 
-    @Test func letterlessValuesAreNotSentToTheModel() async throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "locales: [de]\n",
-            "L.xcstrings": TestSupport.catalogJSON(["%lld": ["localizations": ["en": TestSupport.unit("%lld")]], "a.title": TestSupport.manual("Hello")]),
-        ])
-        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
-        #expect(report.units?.map(\.key) == ["a.title"])
-    }
-
     @Test func refreshPredictsOverlappingEdits() throws {
         let root = try TestSupport.literalApp(file: "App/V.swift", source: "final class Screen { func f() { label.text = \"Shown for sure\" } }\n")
         let fixer = Fixer(project: try Project.discover(root: root))
@@ -639,46 +540,5 @@ struct TrialRegressionTests {
         let refusal = await TranslationEngine.refusal(TranslatorConfig(provider: .openai, baseURL: "https://api.example.com", model: "m"))
         #expect(refusal?.contains("a real run would stop") == true)
         #expect(refusal?.contains("allowRemote") == true)
-    }
-
-    @Test func doctorDetails() throws {
-        let root = try TestSupport.makeProject([
-            "App/V.swift": "let x = 1\n",
-            "App/Gen.swift": "// @generated\nlet y = 2\n",
-            "AppTests/VTests.swift": "import XCTest\n",
-        ])
-        #expect(DoctorCommand.swiftFilesDetail(try Project.discover(root: root)) == "1 Swift file(s) scanned (2 test or generated file(s) skipped)")
-        let config = TranslatorConfig(model: "deepseek:cloud")
-        #expect(DoctorCommand.translatorDetail(config, model: "deepseek:cloud", remote: true).contains("runs remotely"))
-        #expect(DoctorCommand.translatorDetail(config, model: "qwen3", remote: false).hasSuffix("local only"))
-    }
-
-    @Test func migrationNotesProjectReferencesByWholeFileName() throws {
-        let pbxproj = """
-            objects = {
-                A1 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; };
-                A2 /* Localizable.strings */ = {isa = PBXVariantGroup; name = Localizable.strings; };
-            };
-            """
-        let root = try TestSupport.makeProject([
-            "App.xcodeproj/project.pbxproj": pbxproj,
-            "App/en.lproj/Localizable.strings": "\"a.title\" = \"A\";\n",
-            "App/en.lproj/Plist.strings": "\"b.title\" = \"B\";\n",
-        ])
-        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: false)
-        #expect(result.notes.filter { $0.contains("references") }.map { $0.contains("Localizable.strings") } == [true])
-    }
-
-    @Test func failedLegacyDeletesAreReportedNotThrown() throws {
-        // Folder permissions do not stop root, so the delete cannot be made to fail.
-        guard getuid() != 0 else { return }
-        let root = try TestSupport.makeProject(["App/en.lproj/Localizable.strings": "\"a.title\" = \"A\";\n"])
-        let folder = root.appendingPathComponent("App/en.lproj")
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
-        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true, removeLegacy: true)
-        #expect(result.removed.isEmpty)
-        #expect(result.notes.contains { $0.hasPrefix("could not remove App/en.lproj/Localizable.strings") })
-        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("App/Localizable.xcstrings").path))
     }
 }

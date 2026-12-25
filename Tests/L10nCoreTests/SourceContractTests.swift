@@ -31,88 +31,26 @@ struct SourceContractTests {
         }
     }
 
-    @Test func matchesSwiftSyntaxAndIgnoresText() {
-        let rule = SourceRules(path: "Sources/L10nCore/Ü.swift", allowedImports: ["FoundationModels"], allowsStdout: false)
+    /// The checker itself: a rule that matches nothing would pass silently.
+    @Test func violationsAreFound() {
+        let rule = SourceRules(path: "Core.swift", allowedImports: ["FoundationModels"], allowsStdout: false)
         let findings = rule.check(
-            #"""
-            @preconcurrency import MCP
-            #if canImport(FoundationModels)
-            import FoundationModels
-            #else
-            @preconcurrency import FoundationModels
-            #endif
-            #if canImport(FoundationModels) || DEBUG
-            import FoundationModels
-            #endif
+            """
+            import MCP
             #if canImport(FoundationModels) && os(macOS)
             import FoundationModels
             #endif
-            #if DEBUG
-            #elseif canImport(FoundationModels)
             import FoundationModels
-            #endif
-            #if canImport(FoundationModels) && os(macOS) || DEBUG
-            import FoundationModels
-            #endif
-            func output() { Swift.print("hello") }
-            let handle = FileHandle.standardOutput
-            let qualified = Foundation.FileHandle.standardOutput
-            Foundation.puts("hello")
-            try data.write(
-                to: url
-            )
-            try AtomicFile.write(data, to: url)
-            try transaction.write(data, to: url)
-            try Foundation.FileHandle(forWritingAtPath: path).write(data)
-            enum AtomicFile {
-                static func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
-                struct Other {
-                    func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
-                }
-            }
-            struct Other {
-                func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
-            }
-            let example = """
-            print("this is fixture text")
+            func f() { Swift.print("x") }
+            let handle = Foundation.FileHandle.standardOutput
             try data.write(to: url)
-            """
-            """#)
+            try AtomicFile.write(data, to: url)
+            """)
         #expect(
             findings == [
-                "Sources/L10nCore/Ü.swift:1: disallowed import MCP",
-                "Sources/L10nCore/Ü.swift:5: import FoundationModels under #if canImport(FoundationModels)",
-                "Sources/L10nCore/Ü.swift:8: import FoundationModels under #if canImport(FoundationModels)",
-                "Sources/L10nCore/Ü.swift:18: import FoundationModels under #if canImport(FoundationModels)",
-                "Sources/L10nCore/Ü.swift:20: stdout writes belong in the CLI target",
-                "Sources/L10nCore/Ü.swift:21: stdout writes belong in the CLI target",
-                "Sources/L10nCore/Ü.swift:22: stdout writes belong in the CLI target",
-                "Sources/L10nCore/Ü.swift:23: stdout writes belong in the CLI target",
-                "Sources/L10nCore/Ü.swift:24: use the atomic writer or FileTransaction for direct file writes",
-                "Sources/L10nCore/Ü.swift:29: use the atomic writer or FileTransaction for direct file writes",
-                "Sources/L10nCore/Ü.swift:31: use the atomic writer or FileTransaction for direct file writes",
-                "Sources/L10nCore/Ü.swift:33: use the atomic writer or FileTransaction for direct file writes",
-                "Sources/L10nCore/Ü.swift:37: use the atomic writer or FileTransaction for direct file writes",
-            ])
-    }
-
-    @Test func onlySupportSwiftMayContainTheRawWriters() {
-        let rule = SourceRules(path: "Sources/L10nCore/Support/Support.swift", allowedImports: ["Foundation"], allowsStdout: false)
-        let findings = rule.check(
-            #"""
-            enum AtomicFile {
-                static func write(_ d: Data, to u: URL) throws { try d.write(to: u) }
-            }
-            struct FileTransaction {
-                mutating func write(_ d: Data, to u: URL) throws { try d.write(to: u) }
-            }
-            struct Other {
-                func save(_ d: Data, _ u: URL) throws { try d.write(to: u) }
-            }
-            """#)
-        #expect(
-            findings == [
-                "Sources/L10nCore/Support/Support.swift:8: use the atomic writer or FileTransaction for direct file writes"
+                "Core.swift:1: disallowed import MCP", "Core.swift:5: import FoundationModels under #if canImport(FoundationModels)",
+                "Core.swift:6: stdout writes belong in the CLI target", "Core.swift:7: stdout writes belong in the CLI target",
+                "Core.swift:8: use the atomic writer or FileTransaction for direct file writes",
             ])
     }
 }

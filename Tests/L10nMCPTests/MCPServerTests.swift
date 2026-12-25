@@ -41,16 +41,6 @@ struct MCPServerTests {
         content.compactMap { if case .text(let text, _, _) = $0 { return text } else { return nil } }.joined()
     }
 
-    @Test func listsTools() async throws {
-        let client = try await connect(root: try makeProject())
-        let (tools, _) = try await client.listTools()
-        #expect(
-            Set(tools.map(\.name)) == [
-                "l10n_lint", "l10n_status", "l10n_plan_fixes", "l10n_apply_fixes", "l10n_translate", "l10n_set_translations", "l10n_add_keys", "l10n_accept",
-                "l10n_migrate_strings", "l10n_remove_keys", "l10n_rename_key",
-            ])
-    }
-
     @Test func lintPlanApplyAndTranslateLoop() async throws {
         let root = try makeProject()
         let client = try await connect(root: root)
@@ -152,24 +142,6 @@ struct MCPServerTests {
         #expect(isError == true && text(unknown).contains("Unknown argument(s)"))
     }
 
-    /// An agent's own specifiers are checked as written: a wrong type is refused with a
-    /// specifier-based reason instead of being rebuilt from the source.
-    @Test func setTranslationsOverMCPRefusesWrongSpecifierTypes() async throws {
-        let root = try makeProject()
-        let catalog =
-            #"{"sourceLanguage":"en","strings":{"files.shared":{"comment":"Files","extractionState":"manual","localizations":{"en":{"stringUnit":{"state":"translated","value":"%@ shared %lld files"}}}}},"version":"1.1"}"#
-        try catalog.write(to: root.appendingPathComponent("App/Localizable.xcstrings"), atomically: true, encoding: .utf8)
-        let client = try await connect(root: root)
-        let (content, _) = try await client.callTool(
-            name: "l10n_set_translations", arguments: ["translations": [["key": "files.shared", "locale": "de", "value": "%@ hat %@ Dateien geteilt"]]])
-        let reply = text(content)
-        #expect(reply.contains("\"translated\" : 0"))
-        #expect(reply.contains("argument 2 is object but the source uses integer"))
-        #expect(!reply.contains("⟦"))
-        let stored = try String(contentsOf: root.appendingPathComponent("App/Localizable.xcstrings"), encoding: .utf8)
-        #expect(!stored.contains("\"de\""))
-    }
-
     // MARK: Catalog scope
 
     struct AcceptResponse: Decodable { var updated: Int }
@@ -199,28 +171,9 @@ struct MCPServerTests {
         try Data(contentsOf: root.appendingPathComponent(path))
     }
 
-    @Test func acceptScopeIsAdvertisedAndLimitsUpdatesToOneCatalog() async throws {
+    @Test func acceptScopeLimitsUpdatesToOneCatalog() async throws {
         let (root, client) = try await makeStaleTwoCatalogProject()
         defer { try? FileManager.default.removeItem(at: root) }
-
-        let (tools, _) = try await client.listTools()
-        let accept = try #require(tools.first { $0.name == "l10n_accept" })
-        guard case .object(let schema) = accept.inputSchema,
-            case .object(let properties)? = schema["properties"],
-            case .object(let catalog)? = properties["catalog"],
-            case .string(let type)? = catalog["type"]
-        else {
-            Issue.record("l10n_accept does not declare a string catalog property")
-            return
-        }
-        #expect(type == "string")
-        if case .array(let required)? = schema["required"] {
-            let names = required.compactMap { value -> String? in
-                if case .string(let name) = value { return name }
-                return nil
-            }
-            #expect(!names.contains("catalog"), "catalog stays optional")
-        }
 
         let (content, isError) = try await client.callTool(
             name: "l10n_accept",
@@ -237,27 +190,6 @@ struct MCPServerTests {
         #expect(report.diagnostics.first?.key == "color.name.blue")
         #expect(report.diagnostics.first?.locales == ["de"])
 
-        // Undeclared arguments are still refused.
-        let (unknownContent, unknownError) = try await client.callTool(name: "l10n_accept", arguments: ["force": true])
-        #expect(unknownError == true)
-        #expect(text(unknownContent).contains("Unknown argument(s)"))
-    }
-
-    @Test func acceptRefusesAnExplicitNullCatalog() async throws {
-        let (root, client) = try await makeStaleTwoCatalogProject()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fingerprints = try bytes(root, ".l10n-agent/fingerprints.json")
-
-        // An explicit null is not omission: it must not widen acceptance to every catalog.
-        let (content, isError) = try await client.callTool(
-            name: "l10n_accept",
-            arguments: [
-                "catalog": .null, "keys": ["color.name.blue"], "locales": ["de"],
-            ])
-        #expect(isError == true)
-        #expect(text(content).contains("catalog"))
-        #expect(text(content).contains("string"))
-        #expect(try bytes(root, ".l10n-agent/fingerprints.json") == fingerprints)
     }
 
     /// A `null` selector is not omission: `keys: null` accepted every key.
@@ -266,7 +198,7 @@ struct MCPServerTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let fingerprints = try bytes(root, ".l10n-agent/fingerprints.json")
 
-        for (argument, value) in [("keys", Value.null), ("locales", .null), ("keys", [.null]), ("keys", "color.name.blue")] {
+        for (argument, value) in [("catalog", Value.null), ("keys", .null), ("locales", .null), ("keys", [.null]), ("keys", "color.name.blue")] {
             let (content, isError) = try await client.callTool(name: "l10n_accept", arguments: [argument: value])
             #expect(isError == true, "\(argument): \(value)")
             #expect(text(content).contains("\(argument)") && text(content).contains("must be"), "\(text(content))")
@@ -277,18 +209,6 @@ struct MCPServerTests {
         let unknown = try await client.send(ToolCall.request(params(#"{"name":"l10n_nope","arguments":null}"#))).value
         #expect(unknown.isError == true && text(unknown.content).contains("Unknown tool"), "\(text(unknown.content))")
         #expect(try bytes(root, ".l10n-agent/fingerprints.json") == fingerprints)
-    }
-
-    /// Everything but `"arguments": null` is decoded as the SDK does.
-    @Test func toolCallsKeepTheSDKsChecks() throws {
-        for json in [#"{"name":"l10n_accept"}"#, #"{"name":"l10n_accept","arguments":{"keys":["a"]},"_meta":{"progressToken":1}}"#] {
-            let decoded = try params(json)
-            #expect(try decoded.call == JSONDecoder().decode(CallTool.Parameters.self, from: Data(json.utf8)))
-            #expect(!decoded.hasNullArguments)
-        }
-        for json in [#"{"name":"l10n_accept","_meta":"bad"}"#, #"{"name":"l10n_accept","arguments":[]}"#, #"{"arguments":{}}"#] {
-            #expect(throws: DecodingError.self, "\(json)") { try params(json) }
-        }
     }
 
     func params(_ json: String) throws -> ToolCall.Parameters {

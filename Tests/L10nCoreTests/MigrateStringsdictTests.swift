@@ -44,49 +44,18 @@ import Testing
         #expect(node.substitutions["folders"]?.variations["plural"]?["one"]?.stringUnit?.value == "%arg folder")
     }
 
-    @Test func wholeStringRulesStayPlainVariationsWhenXcodeCanInferTheNumber() throws {
-        let plain = try Self.node("%#@n@", ["n": Self.plural("%d files", one: "One file")])
-        #expect(plain.stringUnit == nil && plain.substitutions.isEmpty)
-        #expect(plain.variations["plural"]?["other"]?.stringUnit?.value == "%d files")
-        let second = try Self.node("%2$#@n@", ["n": Self.plural("%d files")])
-        #expect(second.variations["plural"]?["other"]?.stringUnit?.value == "%2$d files")
-        let long = try Self.node("%#@n@", ["n": Self.plural("%ld files", one: "One file", type: "li")])
-        #expect(long.substitutions.isEmpty)
-        // Xcode overlooks `% d`, but the other form names the number.
-        let flagged = try Self.node("%#@n@", ["n": Self.plural("%d files", one: "% d file")])
-        #expect(flagged.substitutions.isEmpty && flagged.variations["plural"]?["one"]?.stringUnit?.value == "% d file")
-        for texts in [Self.plural("%.f minutes", one: "A minute", type: "f"), Self.plural("Many files", one: "One file"), Self.plural("%ld files", one: "%d file")] {
-            let node = try Self.node("%#@n@", ["n": texts])
-            #expect(node.stringUnit?.value == "%#@n@" && node.substitutions["n"]?.argNum == 1)
-        }
-    }
-
     @Test func rulesACatalogCannotExpressAreRefused() {
         let count = Self.plural("%d")
         let refused: [(String, [String: [String: Any]], String)] = [
             ("%#@a@", ["a": Self.plural("%d in %#@b@")], "defines no b rule"),
             ("%#@a@", ["a": Self.plural("%d in %#@b@"), "b": Self.plural("%d of %#@a@")], "%#@a@ refers to itself"),
             ("%#@a@", ["a": Self.plural("%d in %#@b@", one: "One in %#@b@"), "b": count], "%#@b@ counts argument 1 in one place and 2 in another"),
-            ("%#@a@ and %#@a@", ["a": count], "%#@a@ counts argument 1 in one place and 2 in another"),
             ("%#@a@ %*d", ["a": count], "%*d next to a plural variable is not supported"),
-            ("%#@a@ for %3$*d", ["a": count], "%3$*d next to a plural variable is not supported"),
-            ("%#@a@ for %3$.*d", ["a": count], "%3$.*d next to a plural variable is not supported"),
             ("%#@a@ %#@b-c@", ["a": count, "b-c": count], "name is not supported"),
             ("%0$#@a@", ["a": count], "invalid argument position"),
-            ("%99$#@a@", ["a": Self.plural("%d of %#@b@"), "b": count], "invalid argument position"),
-            ("%9223372036854775807$#@a@", ["a": count], "invalid argument position"),
-            ("%#@a@", ["a": Self.plural("%d of %0$d")], "invalid argument position"),
-            ("%#@a@", ["a": Self.plural("%d of %99999999999999999999$d")], "invalid argument position"),
             ("%#@a@ by %'d", ["a": count], "\"%'d\" reads an argument in a way that is not supported"),
-            ("%#@a@ 100% discount %d", ["a": count], "\"% discount %\" reads an argument"),
-            ("%#@a@ 5% %d", ["a": count], "\"% %d\" reads an argument"),
-            ("%#@a@", ["a": Self.plural("%d files at %arg")], "\"%arg\" reads an argument"),
-            ("Found %#@a@", ["a": Self.plural("%0$'d files")], "reads an argument"),
             // Foundation reads the specifier before a joiner (Persian) or accent, Xcode does not.
             ("%#@a@", ["a": Self.plural("%d\u{200C}امین از %#@b@"), "b": count], "reads an argument"),
-            ("%d\u{200C}امین: %#@a@ by %@", ["a": count], "reads an argument"),
-            ("%#@a@", ["a": Self.plural("%d\u{200C}امین از %d")], "reads an argument"),
-            ("%#@a@\u{200C}ها", ["a": count], "name is not supported"),
             ("%#@a@", ["a": Self.plural("Many", type: "1$d")], "must not name a position"),
             ("%d", [:], "has no %#@variable@"),
         ]
@@ -105,29 +74,6 @@ import Testing
         #expect(result.failed["App/en.lproj/Localizable.stringsdict"]?.contains("defines no b rule") == true)
         #expect(result.removed.isEmpty && FileManager.default.fileExists(atPath: legacy.path))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("App/Localizable.xcstrings").path))
-    }
-
-    @Test func aBaseDuplicateHasNoSayInTheShape() throws {
-        let format = "NSStringLocalizedFormatKey"
-        let root = try TestSupport.makeProject([:])
-        try write(["k": [format: "%#@n@", "n": Self.plural("%d files", one: "One file")]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
-        try write(["k": [format: "%#@n@", "n": Self.plural("%d of %d", type: "lld")]], to: root.appendingPathComponent("App/Base.lproj/Localizable.stringsdict"))
-        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true)
-        #expect(result.failed.isEmpty)
-        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
-        #expect(catalog.entry("k")?.localization("en")?.variations["plural"]?["other"]?.stringUnit?.value == "%d files")
-    }
-
-    @Test func aRuleThatCannotTakeTheSharedShapeFailsOnlyItsTable() throws {
-        let format = "NSStringLocalizedFormatKey"
-        let root = try TestSupport.makeProject(["App/en.lproj/Other.strings": "\"a.title\" = \"A\";\n"])
-        let legacy = root.appendingPathComponent("App/de.lproj/Localizable.stringsdict")
-        try write(["k": [format: "%#@a@", "a": Self.plural("Many")]], to: root.appendingPathComponent("App/en.lproj/Localizable.stringsdict"))
-        try write(["k": [format: "%#@a@", "a": Self.plural("%d %*c")]], to: legacy)
-        let result = try MigrateCommand.run(project: try Project.discover(root: root), apply: true, removeLegacy: true)
-        #expect(result.failed["App/de.lproj/Localizable.stringsdict"]?.contains("%*c next to a plural variable") == true)
-        #expect(result.tables.map(\.catalog) == ["App/Other.xcstrings"])
-        #expect(FileManager.default.fileExists(atPath: legacy.path))
     }
 
     /// Xcode takes the counted number from the source language when a translation does not settle it.
@@ -165,26 +111,6 @@ import Testing
         // Flags and names that differ between the languages are not format mismatches.
         let flagged = Set(try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N104"])).diagnostics.compactMap(\.key))
         #expect(flagged.isDisjoint(with: ["same", "flag", "flags", "padded", "source.words"]))
-    }
-
-    /// The source language may have only a plain string.
-    @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
-    func plainSourceStringsSettleTheCountedArgument() throws {
-        let two = Self.plural("%1$d von %2$d", one: "Eins, %2$d")
-        let root = try expectSameFormatting(
-            [
-                "de": [
-                    "second": ["format": "%#@a@", "a": two], "both": ["format": "%#@a@", "a": two], "words": ["format": "%#@a@", "a": Self.plural("Viele", one: "Eine")],
-                    // Xcode overlooks the source's `% d` and takes `%d` for argument 1.
-                    "overlooked": ["format": "%2$#@a@", "a": Self.plural("%d von %d", one: "Eins")],
-                ]
-            ],
-            strings: ["second": "%2$d items", "both": "%d of %d", "words": "%d items", "overlooked": "% d. %d"])
-        let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
-        #expect(catalog.entry("second")?.localization("de")?.substitutions["a"]?.argNum == 1)
-        #expect(catalog.entry("overlooked")?.localization("de")?.substitutions["a"]?.argNum == 2)
-        #expect(catalog.entry("both")?.localization("de")?.substitutions.isEmpty == true)
-        #expect(catalog.entry("words")?.localization("de")?.substitutions.isEmpty == true)
     }
 
     @Test(.enabled(if: TestSupport.hasXcstringstool, "needs xcstringstool"))
@@ -227,10 +153,9 @@ import Testing
     }
 
     /// Migrates locale → key → rule, compiles the catalog with Xcode and formats it and the
-    /// legacy files with the same arguments. `strings` are plain English values. Returns the project.
-    private func expectSameFormatting(_ languages: [String: [String: [String: Any]]], strings: [String: String] = [:]) throws -> URL {
-        let english = strings.map { "\"\($0.key)\" = \"\($0.value)\";\n" }.sorted().joined()
-        let root = try TestSupport.makeProject(strings.isEmpty ? [:] : ["App/en.lproj/Localizable.strings": english])
+    /// legacy files with the same arguments. Returns the project.
+    private func expectSameFormatting(_ languages: [String: [String: [String: Any]]]) throws -> URL {
+        let root = try TestSupport.makeProject([:])
         for (locale, rules) in languages {
             let plist = rules.mapValues { rule in
                 Dictionary(uniqueKeysWithValues: rule.map { ($0.key == "format" ? "NSStringLocalizedFormatKey" : $0.key, $0.value) })

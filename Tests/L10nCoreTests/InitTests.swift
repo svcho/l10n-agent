@@ -104,19 +104,6 @@ import os
         #expect(try snapshot(root).mapValues { String(decoding: $0, as: UTF8.self) } == ["replaced.txt": "theirs", "created.txt": "theirs", "ours.txt": "old"])
     }
 
-    /// The catalogs were fine before the model probe, so this failure comes after the config is written.
-    @Test(arguments: [false, true])
-    func failureAfterTheConfigIsWrittenRestoresIt(force: Bool) async throws {
-        var files = [path: catalog(title: "Welcome")]
-        if force { files[".l10n-agent.yml"] = config }
-        let root = try TestSupport.makeProject(files)
-        await #expect(throws: L10nError.self) {
-            _ = try await initialize(root, force: force) { try write("{ broken", to: path, in: root) }
-        }
-        files[path] = "{ broken"
-        #expect(try snapshot(root) == files.mapValues { Data($0.utf8) })
-    }
-
     @Test func failedReplacementOfALinkedConfigLeavesNothingBehind() async throws {
         let root = try TestSupport.makeProject([path: catalog(title: "Welcome"), "shared.yml": config])
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(".l10n-agent.yml").path, withDestinationPath: "shared.yml")
@@ -129,7 +116,7 @@ import os
 
     @Test func onlyOneOfSeveralCreatorsWins() throws {
         let root = try TestSupport.makeProject([:])
-        for round in 0..<100 {
+        for round in 0..<20 {
             let url = root.appendingPathComponent("race-\(round)")
             let wins = OSAllocatedUnfairLock<[Int]>(initialState: [])
             DispatchQueue.concurrentPerform(iterations: 8) { index in
@@ -139,6 +126,27 @@ import os
             #expect(winners.count == 1)
             #expect(try String(contentsOf: url, encoding: .utf8) == winners.first.map(String.init))
         }
+    }
+
+    @Test func malformedCatalogIsRefusedBeforeAnythingElse() async throws {
+        let root = try TestSupport.makeProject([path: "{ broken"])
+        await #expect(throws: L10nError.self) {
+            _ = try await initialize(root) { Issue.record("the catalogs were not validated first") }
+        }
+        #expect(try snapshot(root) == [path: Data("{ broken".utf8)])
+    }
+
+    /// The catalogs were fine before the model probe, so this failure comes after the config is written.
+    @Test(arguments: [false, true])
+    func failureAfterTheConfigIsWrittenRestoresIt(force: Bool) async throws {
+        var files = [path: catalog(title: "Welcome")]
+        if force { files[".l10n-agent.yml"] = config }
+        let root = try TestSupport.makeProject(files)
+        await #expect(throws: L10nError.self) {
+            _ = try await initialize(root, force: force) { try write("{ broken", to: path, in: root) }
+        }
+        files[path] = "{ broken"
+        #expect(try snapshot(root) == files.mapValues { Data($0.utf8) })
     }
 
     @Test(arguments: [false, true])

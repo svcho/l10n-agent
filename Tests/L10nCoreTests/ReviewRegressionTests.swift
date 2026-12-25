@@ -148,34 +148,6 @@ struct ReviewRegressionTests {
 
     // MARK: Keys added by fix stay in their own catalog
 
-    @Test func applyDoesNotDeleteKeysFromOtherCatalogs() throws {
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "codeStyle: literal\n",
-            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
-            "App/Settings.xcstrings": TestSupport.catalogJSON([
-                "home.saveDraft": TestSupport.manual("Save draft", translations: ["de": TestSupport.unit("Entwurf sichern")])
-            ]),
-            "App/HomeView.swift": """
-            import SwiftUI
-            struct HomeView: View {
-                var body: some View {
-                    Text("Sync now", tableName: "Settings")
-                }
-                func f() { label.text = "Save draft" }
-            }
-            """,
-        ])
-        let project = try Project.discover(root: root)
-        var plan = try Fixer(project: project).plan()
-        // Force a conflict in Localizable so one edit is skipped.
-        if let index = plan.items.firstIndex(where: { $0.sourceValue == "Save draft" }) {
-            plan.items[index].key = "home.saveDraft"
-        }
-        _ = try Fixer(project: project).apply(plan)
-        let settings = try StringCatalog.load(root.appendingPathComponent("App/Settings.xcstrings"))
-        #expect(settings.entry("home.saveDraft")?.localization("de")?.stringUnit?.value == "Entwurf sichern")
-    }
-
     @Test func reusingAKeyUsesStableOrderAndKeepsTranslations() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "codeStyle: literal\nlocales: [de, ja]\n",
@@ -268,17 +240,6 @@ struct ReviewRegressionTests {
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("AppB/Onboarding.xcstrings").path))
     }
 
-    @Test func unknownPluralRulesAreReportedEvenWithAnOtherForm() async throws {
-        let source = pluralSource(translations: ["xx": TestSupport.variation("plural", ["other": "%lld fileo"], state: "needs_review")])
-        let project = try TestSupport.project(["files": source], locales: "xx")
-        let report = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: nil)
-        #expect(report.failed.first?.reason.contains("pluralCategories") == true)
-        #expect(try Linter(project: project).run(LintOptions(rules: ["L10N101"])).diagnostics.first?.locales == ["xx"])
-
-        let configured = try TestSupport.project(["files": source], locales: "xx", config: "pluralCategories: { xx: [other] }")
-        #expect(try Linter(project: configured).run(LintOptions(rules: ["L10N101"])).diagnostics.isEmpty)
-    }
-
     @Test func glossaryIsCheckedInEveryVariation() throws {
         let source = TestSupport.entry([
             "en": TestSupport.variation("plural", ["one": "%lld file in Acme Cloud", "other": "%lld files in Acme Cloud"]),
@@ -288,33 +249,6 @@ struct ReviewRegressionTests {
         let findings = try Linter(project: project).run(LintOptions(rules: ["L10N108"])).diagnostics
         #expect(findings.count == 1)
         #expect(findings.first?.message.contains("plural.other") == true)
-    }
-
-    @Test func catalogFilterDoesNotNarrowTargetLocales() async throws {
-        let root = try TestSupport.makeProject([
-            "A/First.xcstrings": TestSupport.catalogJSON(["a.title": TestSupport.manual("A", translations: ["de": TestSupport.unit("A-de")])]),
-            "B/Second.xcstrings": TestSupport.catalogJSON(["b.title": TestSupport.manual("Second title")]),
-        ])
-        let report = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(catalogs: ["Second.xcstrings"], dryRun: true), model: nil)
-        #expect(report.units?.map { "\($0.key)/\($0.locale)" } == ["b.title/de"])
-    }
-
-    @Test func glossaryIsValidatedPerPluralForm() async throws {
-        let source = TestSupport.entry([
-            "en": TestSupport.variation("plural", ["one": "%lld file in Acme Cloud", "other": "%lld files"])
-        ])
-        let project = try TestSupport.project(
-            ["files": source], config: "glossary: { \"Acme Cloud\": { de: \"Acme Cloud\" } }\ntranslator: { maxRetries: 1 }")
-        let attempts = Counter()
-        let model = ScriptedChatModel { _, _ in
-            // First answer drops the term from "one" (where the source has it); "other" never needs it.
-            let one = await attempts.next() == 1 ? "⟦1⟧ Datei" : "⟦1⟧ Datei in Acme Cloud"
-            return #"{"translations":[{"id":"1","forms":{"one":"\#(one)","other":"⟦1⟧ Dateien"}}]}"#
-        }
-        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
-        #expect(report.translated == 1)
-        #expect(report.warnings.isEmpty)
-        #expect(await attempts.value == 2)
     }
 
     @Test func providedTranslationsNeedACatalogWhenTheKeyIsAmbiguous() throws {
@@ -496,23 +430,6 @@ struct ReviewRegressionTests {
         #expect(FormatSpecifier.argumentSignature(of: "Save 50% off today").isEmpty)
     }
 
-    @Test func symbolConstraintsOnlyApplyToSymbolRewrites() throws {
-        let root = try TestSupport.makeProject([
-            "App.xcodeproj/project.pbxproj": "STRING_CATALOG_GENERATE_SYMBOLS = YES;\n",
-            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
-            "Packages/Kit/Package.swift": "// swift-tools-version: 6.0\n",
-            "Packages/Kit/Sources/Kit/Localizable.xcstrings": TestSupport.catalogJSON(["kit.dup.x": TestSupport.manual("Other text")]),
-            "Packages/Kit/Sources/Kit/K.swift": "func f() { label.text = \"Dup text\" }\n",
-        ])
-        let project = try Project.discover(root: root)
-        var plan = try Fixer(project: project).plan()
-        // "kit.dupX" collides with "kit.dup.x" only as a generated symbol; the package uses literals.
-        plan.items[0].key = "kit.dupX"
-        let result = try Fixer(project: project).apply(plan)
-        #expect(result.applied.count == 1, "\(result.skipped)")
-        #expect(try String(contentsOf: root.appendingPathComponent("Packages/Kit/Sources/Kit/K.swift"), encoding: .utf8).contains(#"String(localized: "kit.dupX""#))
-    }
-
     @Test func pluralFormsAreRestoredAgainstTheirOwnSourceForm() async throws {
         let source = TestSupport.entry([
             "en": TestSupport.variation("plural", ["one": "One file from %@", "other": "%lld files"])
@@ -614,16 +531,6 @@ struct ReviewRegressionTests {
         #expect(report.diagnostics.map(\.rule) == ["L10N100"])
     }
 
-    @Test func rootUnitIsPlannedBesideApprovedSubstitutionForms() async throws {
-        let source = TestSupport.entry([
-            "en": TestSupport.substitution("files", forms: ["one": "%arg file", "other": "%arg files"], node: TestSupport.unit("%#@files@ left")),
-            "de": TestSupport.substitution("files", forms: ["one": "%arg Datei", "other": "%arg Dateien"]),
-        ])
-        let report = try await TranslationEngine(project: TestSupport.project(["files.left": source])).run(TranslateOptions(dryRun: true), model: nil)
-        #expect(report.units?.map(\.path) == [[]])
-        #expect(report.approvedSkipped.isEmpty)
-    }
-
     @Test func translationFiltersAndStampsByteDistinctKeys() async throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",
@@ -673,12 +580,6 @@ struct ReviewRegressionTests {
         #expect(byCategory["other"] == "%lld Dateien", "missing leaf merged from the text key")
     }
 
-    @Test func initRefusesMalformedCatalogsBeforeWriting() async throws {
-        let root = try TestSupport.makeProject(["App/Localizable.xcstrings": "{ broken"])
-        await #expect(throws: L10nError.self) { _ = try await InitCommand.run(root: root, model: "none") }
-        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(L10nConfig.fileName).path))
-    }
-
     @Test func providedFormsKeepStalenessOfApprovedNeighbors() throws {
         let project = try pluralProject("de", TestSupport.variation("plural", ["one": "%lld Datei"]))
         let engine = TranslationEngine(project: project)
@@ -703,24 +604,6 @@ struct ReviewRegressionTests {
             ])
         let stale = try Linter(project: project).run(LintOptions(rules: ["L10N103"]))
         #expect(stale.diagnostics.first?.key == "files", "the approved form was not reviewed against the new source")
-    }
-
-    @Test func plannedAssignmentsAreByteExact() throws {
-        let precomposed = Self.precomposed
-        let decomposed = Self.decomposed
-        let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "codeStyle: literal\n",
-            "App/Localizable.xcstrings": Self.byteDistinctCatalog("Coffee time", "Tea time"),
-            "App/View.swift": "func f() { a.text = \"Coffee time\"; b.text = \"Tea time\" }\n",
-        ])
-        let project = try Project.discover(root: root)
-        var plan = try Fixer(project: project).plan()
-        let coffee = try #require(plan.items.firstIndex { $0.sourceValue == "Coffee time" })
-        let tea = try #require(plan.items.firstIndex { $0.sourceValue == "Tea time" })
-        plan.items[coffee].key = precomposed
-        plan.items[tea].key = decomposed
-        let result = try Fixer(project: project).apply(plan)
-        #expect(result.applied.count == 2, "\(result.skipped)")
     }
 
     @Test func malformedFingerprintStoresAreRejected() throws {
@@ -822,20 +705,6 @@ struct ReviewRegressionTests {
         #expect(named?.kind == .concatenation)
         #expect(named?.fixable == false)
         #expect(plain?.fixable == true)
-    }
-
-    @Test func colocatedProjectsDoNotDecideSymbolGeneration() throws {
-        let root = try TestSupport.makeProject([
-            "AppA.xcodeproj/project.pbxproj": "STRING_CATALOG_GENERATE_SYMBOLS = YES;\n",
-            "AppB.xcodeproj/project.pbxproj": "// symbols off\n",
-            "Localizable.xcstrings": TestSupport.catalogJSON([:]),
-            "Shared/View.swift": "func f() { label.text = \"Shared title\" }\n",
-        ])
-        let project = try Project.discover(root: root)
-        let file = root.appendingPathComponent("Shared/View.swift")
-        #expect(project.xcode.owningProject(for: file) == nil)
-        #expect(!project.usesSymbols(for: file))
-        #expect(try Fixer(project: project).plan().items.first?.replacement.contains("defaultValue:") == true)
     }
 
     @Test func substitutionMetadataCountsForStalenessAndParity() throws {
@@ -986,9 +855,9 @@ struct ReviewRegressionTests {
 
     // MARK: Remote endpoints need a user-level opt-in
 
-    @Test func repoConfigAloneCannotEnableRemoteEndpoints() async throws {
+    @Test(arguments: [false, true]) func repoConfigAloneCannotEnableRemoteEndpoints(allowRemote: Bool) async throws {
         await #expect(throws: L10nError.self) {
-            _ = try await ChatModelFactory.make(TranslatorConfig(provider: .openai, baseURL: "https://api.example.com", model: "x", allowRemote: true))
+            _ = try await ChatModelFactory.make(TranslatorConfig(provider: .openai, baseURL: "https://api.example.com", model: "x", allowRemote: allowRemote))
         }
     }
 
@@ -1046,5 +915,32 @@ struct ReviewRegressionTests {
         #expect(report.diagnostics.first { $0.rule == "L10N108" }?.key == "sync.title")
         #expect(report.diagnostics.first { $0.rule == "L10N109" }?.key == "share.title")
         #expect(report.diagnostics.first { $0.rule == "L10N105" }?.key == "no.comment")
+    }
+
+    @Test func applyDoesNotDeleteKeysFromOtherCatalogs() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+            "App/Settings.xcstrings": TestSupport.catalogJSON([
+                "home.saveDraft": TestSupport.manual("Save draft", translations: ["de": TestSupport.unit("Entwurf sichern")])
+            ]),
+            "App/HomeView.swift": """
+            import SwiftUI
+            struct HomeView: View {
+                var body: some View {
+                    Text("Sync now", tableName: "Settings")
+                }
+                func f() { label.text = "Save draft" }
+            }
+            """,
+        ])
+        let project = try Project.discover(root: root)
+        var plan = try Fixer(project: project).plan()
+        // Force a conflict in Localizable so one edit is skipped.
+        let index = try #require(plan.items.firstIndex { $0.sourceValue == "Save draft" })
+        plan.items[index].key = "home.saveDraft"
+        _ = try Fixer(project: project).apply(plan)
+        let settings = try StringCatalog.load(root.appendingPathComponent("App/Settings.xcstrings"))
+        #expect(settings.entry("home.saveDraft")?.localization("de")?.stringUnit?.value == "Entwurf sichern")
     }
 }

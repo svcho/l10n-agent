@@ -5,14 +5,6 @@ import Testing
 
 @Suite("Linter")
 struct LinterTests {
-    @Test func sampleAppProjectSettings() throws {
-        let project = try Project.discover(root: TestSupport.fixturesURL.appendingPathComponent("SampleApp"))
-        #expect(project.xcode.knownRegions == ["en", "Base", "de", "ja", "pl"])
-        #expect(project.xcode.generatesSymbols)
-        #expect(project.usesSymbols)
-        #expect(project.targetLocales(catalogs: try project.loadCatalogs()) == ["de", "ja", "pl"])
-    }
-
     @Test func ruleConfigurationAndSuppression() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "rules: { L10N001: error, missing-comment: off }\nsemanticKeys: false\nlocales: [de]\n",

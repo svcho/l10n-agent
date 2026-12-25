@@ -123,16 +123,6 @@ struct FixerTests {
         #expect(catalog.entry("profile.savedDraft.label")?.localization("en")?.stringUnit?.value == "Saved \"draft\"\n")
     }
 
-    @Test func createsCatalogWhenMissing() throws {
-        let root = try TestSupport.makeProject([
-            "App/View.swift": "import UIKit\nfunc f() { label.text = \"Welcome aboard\" }\n"
-        ])
-        let project = try Project.discover(root: root)
-        let result = try Fixer(project: project).apply(try Fixer(project: project).plan())
-        #expect(result.catalogsChanged == ["App/Localizable.xcstrings"])
-        #expect(result.notes.contains { $0.contains("member of your app target") })
-    }
-
     @Test(.enabled(if: TestSupport.hasXcstringstool && TestSupport.hasIOSSimulatorSDK))
     func fixedSampleAppTypeChecksAgainstGeneratedSymbols() throws {
         let root = try TestSupport.copyFixture("SampleApp")

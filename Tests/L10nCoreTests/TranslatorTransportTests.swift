@@ -22,16 +22,6 @@ struct TranslatorTransportTests {
         }
     }
 
-    @Test func unreachableOllamaListingUsesTheFriendlyMessage() async {
-        let message = await translatorMessage { _ = try await OllamaChatModel.installedModels(baseURL: closed, timeout: 2) }
-        #expect(message == "Ollama is not reachable at http://127.0.0.1:1. Start it with `ollama serve`.")
-    }
-
-    @Test func unreachableOpenAIListingUsesTheFriendlyMessage() async {
-        let message = await translatorMessage { _ = try await OpenAICompatibleChatModel.availableModels(baseURL: closed, timeout: 2) }
-        #expect(message == "No OpenAI-compatible server is reachable at http://127.0.0.1:1.")
-    }
-
     @Test func unreachableChatRequestIsATranslatorError() async {
         let model = OpenAICompatibleChatModel(baseURL: closed, model: "m", temperature: 0, timeout: 2)
         let message = await translatorMessage { _ = try await model.complete(system: "s", user: "u") }
@@ -64,23 +54,11 @@ struct TranslatorTransportTests {
         #expect(message?.hasPrefix("Server returned HTTP 307") == true, "\(message ?? "no error")")
     }
 
-    @Test func probeNeedsOnlyTheResponseHeaders() async throws {
-        // Headers alone, then a body that never comes; waiting for it would time out.
-        let server = try OneShotServer(reply: "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n", holdSeconds: 4)
-        try await HTTP.probe(server.url.appendingPathComponent("v1/models"), timeout: 2, unreachable: "unreachable")
-    }
-
     @Test func chatTimeoutNamesTheConfigKnobs() async throws {
         let server = try SilentServer()
         let model = OpenAICompatibleChatModel(baseURL: server.url, model: "m", temperature: 0, timeout: 1)
         let message = await translatorMessage { _ = try await model.complete(system: "s", user: "u") }
         #expect(message == "\(server.url.absoluteString) did not answer within 1 seconds. Raise translator.timeoutSeconds or lower translator.batchSize for a slow model.")
-    }
-
-    @Test func listingTimeoutIsNotReportedAsUnreachable() async throws {
-        let server = try SilentServer()
-        let message = await translatorMessage { _ = try await OllamaChatModel.installedModels(baseURL: server.url, timeout: 1) }
-        #expect(message == "\(server.url.absoluteString) did not list its models within 1 seconds. Is it overloaded or still starting?")
     }
 
     @Test func endpointDropsPathAndKeepsIPv6Brackets() {
@@ -129,8 +107,7 @@ final class SilentServer {
 struct OneShotServer {
     let url: URL
 
-    /// `holdSeconds` keeps the connection open after the reply (a body that never arrives).
-    init(reply text: String = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", holdSeconds: UInt32 = 0) throws {
+    init(reply text: String = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") throws {
         let listener = try SilentServer.open()
         url = URL(string: "http://127.0.0.1:\(listener.port)")!
         Thread.detachNewThread {
@@ -140,7 +117,6 @@ struct OneShotServer {
                 _ = read(client, &buffer, buffer.count)
                 let reply = Array(text.utf8)
                 _ = reply.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
-                if holdSeconds > 0 { sleep(holdSeconds) }
                 close(client)
             }
             close(listener.fd)

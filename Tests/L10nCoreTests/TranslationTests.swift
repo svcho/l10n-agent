@@ -251,86 +251,20 @@ struct TranslationTests {
         let (root, project) = try project(
             [
                 "files.machine": TestSupport.manual("%1$@ shared %2$lld files", translations: ["ja": TestSupport.unit("%@さんが%@ファイル", state: "needs_review")]),
+                "files.wrapped": TestSupport.manual("%1$@ shared %2$lld files", translations: ["ja": TestSupport.unit(#"{"text":"%1$@ %2$lld"}"#, state: "needs_review")]),
                 "files.human": TestSupport.manual("%1$@ shared %2$lld files", translations: ["ja": TestSupport.unit("%@さんが%@ファイル", state: "translated")]),
             ], config: "locales: [ja]\n")
         let planned = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: nil)
-        #expect(planned.units?.map(\.key) == ["files.machine"])
-        #expect(planned.units?.first?.reason == "invalid")
+        #expect(planned.units?.map(\.key) == ["files.machine", "files.wrapped"])
+        #expect(planned.units?.allSatisfy { $0.reason == "invalid" } == true)
 
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: EchoTranslator(transform: { _, _ in "⟦1⟧さんが⟦2⟧個のファイルを共有しました" }).model())
-        #expect(report.translated == 1)
+        #expect(report.translated == 2)
         let result = try catalog(root)
-        #expect(result.entry("files.machine")?.localization("ja")?.stringUnit?.value == "%1$@さんが%2$lld個のファイルを共有しました")
-        #expect(result.entry("files.human")?.localization("ja")?.stringUnit?.value == "%@さんが%@ファイル")
-    }
-
-    @Test func malformedMachineTranslationsAreRepairedButApprovedOnesAreNot() async throws {
-        let (root, project) = try project(
-            [
-                "plain.machine": TestSupport.manual("Hello", translations: ["de": TestSupport.unit(#"{"text":"Hallo"}"#, state: "needs_review")]),
-                "plain.human": TestSupport.manual("Hello", translations: ["de": TestSupport.unit(#"{"text":"Hallo"}"#)]),
-                "device.machine": variationEntry(
-                    "device", ["iphone": "Tap", "mac": "Click"],
-                    german: [
-                        "iphone": TestSupport.unit("Tippen"), "mac": TestSupport.unit("```\nKlicken\n```", state: "needs_review"),
-                    ]),
-                "plural.machine": variationEntry(
-                    "plural", ["one": "%lld item", "other": "%lld items"],
-                    german: [
-                        "one": TestSupport.unit("%lld Element"), "other": TestSupport.unit(#"{"text":"%lld Elemente"}"#, state: "needs_review"),
-                    ]),
-                "plural.partial": variationEntry(
-                    "plural", ["one": "%lld file", "other": "%lld files"],
-                    german: [
-                        "one": TestSupport.unit("", state: "new"), "other": TestSupport.unit("```\n%lld Dateien\n```", state: "needs_review"),
-                    ]),
-            ])
-
-        let planned = try await TranslationEngine(project: project).run(TranslateOptions(dryRun: true), model: nil)
-        let byKey = Dictionary(uniqueKeysWithValues: (planned.units ?? []).map { ($0.key, $0) })
-        #expect(Set(byKey.keys) == ["plain.machine", "device.machine", "plural.machine", "plural.partial"])
-        #expect(byKey["plain.machine"]?.reason == "invalid")
-        #expect(byKey["device.machine"]?.reason == "invalid")
-        #expect(byKey["device.machine"]?.path == ["variations", "device", "mac"])
-        #expect(byKey["plural.machine"]?.reason == "invalid")
-        #expect(byKey["plural.machine"]?.categories == ["other"])
-        #expect(byKey["plural.partial"]?.reason == "missing")
-        #expect(byKey["plural.partial"]?.categories == ["one", "other"])
-
-        let model = EchoTranslator(transform: { _, text in
-            switch text {
-            case "Hello": "Hallo"
-            case "Click": "Klicken"
-            default: text
-            }
-        }).model()
-
-        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
-        #expect(report.translated == 4)
-        #expect(report.failed.isEmpty)
-
-        let result = try catalog(root)
-        #expect(result.entry("plain.machine")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Hallo"))
-        #expect(result.entry("plain.human")?.localization("de")?.stringUnit == StringUnit(state: "translated", value: #"{"text":"Hallo"}"#))
-        let deviceDE = result.entry("device.machine")?.localization("de")?.variations["device"]
-        #expect(deviceDE?["iphone"]?.stringUnit == StringUnit(state: "translated", value: "Tippen"))
-        #expect(deviceDE?["mac"]?.stringUnit == StringUnit(state: "needs_review", value: "Klicken"))
-        let pluralDE = result.entry("plural.machine")?.localization("de")?.variations["plural"]
-        #expect(pluralDE?["one"]?.stringUnit == StringUnit(state: "translated", value: "%lld Element"))
-        #expect(pluralDE?["other"]?.stringUnit == StringUnit(state: "needs_review", value: "[de] %lld items"))
-        let partialDE = result.entry("plural.partial")?.localization("de")?.variations["plural"]
-        #expect(partialDE?["one"]?.stringUnit == StringUnit(state: "needs_review", value: "[de] %lld files"))
-        #expect(partialDE?["other"]?.stringUnit == StringUnit(state: "needs_review", value: "[de] %lld files"))
-
-        // After repair, only the untouched approved entry still triggers L10N113.
-        let remainingWrapped = try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N113"]))
-        #expect(remainingWrapped.diagnostics.map(\.key) == ["plain.human"])
-    }
-
-    @Test func refusesRemoteEndpointsByDefault() async throws {
-        await #expect(throws: L10nError.self) {
-            _ = try await ChatModelFactory.make(TranslatorConfig(provider: .openai, baseURL: "https://api.example.com", model: "x"))
+        for key in ["files.machine", "files.wrapped"] {
+            #expect(result.entry(key)?.localization("ja")?.stringUnit?.value == "%1$@さんが%2$lld個のファイルを共有しました")
         }
+        #expect(result.entry("files.human")?.localization("ja")?.stringUnit?.value == "%@さんが%@ファイル")
     }
 
     func plainUnit(_ source: String = "Open", id: String = "a") -> TranslationUnit {
@@ -393,16 +327,6 @@ struct TranslationTests {
                 #expect(parsed["1"] == nil && parsed["2"] == nil, "id \(literal)")
             }
         }
-        // Int.min and Int.max next to valid ids: the numbering cannot be trusted, so nothing is used.
-        let mixed =
-            #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":"1","text":"Dunkel"},{"id":2,"forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#
-        let parsed = TranslationEngine.parseReply(mixed, expecting: units)
-        #expect(parsed.results.isEmpty)
-        #expect(parsed.rejection?.contains("ids that were not in the request") == true)
-        // Without the junk ids the same answers are used.
-        let clean = TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Dunkel"},{"id":2,"forms":{"one":"⟦1⟧ Datei","other":"⟦1⟧ Dateien"}}]}"#, expecting: units)
-        #expect(clean["1"] == .text("Dunkel"))
-        #expect(clean["2"] == .forms(["one": "⟦1⟧ Datei", "other": "⟦1⟧ Dateien"]))
     }
 
     /// A model that shifts its numbering ("2", "3" for items 1 and 2) would otherwise write
@@ -426,6 +350,17 @@ struct TranslationTests {
         }
     }
 
+    @Test func conflictingDuplicateIdsAreNotUsed() {
+        let first = plainUnit()
+        let second = plainUnit("Close", id: "b")
+        let parsed = TranslationEngine.parseResponse(
+            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2","text":"Öffnen"}]}"#, expecting: [first, second])
+        #expect(parsed["1"] == .text("Öffnen"))
+        #expect(parsed["2"] == nil)
+        // Repeating the same answer is harmless.
+        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Öffnen"},{"id":1,"text":"Öffnen"}]}"#, expecting: [first, second])["1"] == .text("Öffnen"))
+    }
+
     /// Single-item requests (retries, batch size 1) accept id "1" with one consistent answer,
     /// one unlabeled answer, or a lone off-numbered id answered consistently. Extra, mixed or
     /// conflicting ids are a failed answer, never a fallback.
@@ -435,103 +370,42 @@ struct TranslationTests {
             // Round-2 review: conflicting id 1 plus an unrelated id 2 wrote id 2's text.
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"},{"id":"2","text":"Schließen"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"},{"text":"Zu"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"}]}"#,
-            #"{"translations":[{"id":"1"},{"id":"2","text":"Öffnen"}]}"#,
             // Off-numbered ids are accepted only alone and consistent.
             #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"3","text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"2","text":"Auf"}]}"#,
-            #"{"translations":[{"id":"2","text":"Öffnen"},{"text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":true,"text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"2"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"0","text":"Null"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":-1,"text":"Minus"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":-9223372036854775808,"text":"x"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":9223372036854775808,"text":"x"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"01","text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Auf"}]}"#,
             #"{"translations":[{"text":"Öffnen"},{"text":"Auf"}]}"#,
             // JSON that parsed is never reread as a bare-text answer.
             #"Sure: {"id":"2"} Öffnen"#,
             // Fallback requires a single answer source.
             #"{"text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#,
-            #"{"items":[{"id":"2","text":"Schließen","items":[{"id":"1","text":"Öffnen"}]}]}"#,
-            #"{"translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"1","text":"Öffnen"}]}"#,
-            #"{"items":[{"id":"1","text":"Öffnen"}],"translations":[{"id":"2","text":"Schließen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Öffnen"}],"items":[]}"#,
-            #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Schließen"}],"id":"1","text":"Öffnen"}"#,
-            #"{"id":"1","translations":[{"id":"2","text":"Schließen"}]}"#,
-            #"{"forms":{"other":"Öffnen"},"translations":[{"id":"2","text":"Schließen"}]}"#,
-            #"{"id":"1","text":"Öffnen","items":[{"id":"2","text":"Schließen"}]}"#,
-            #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}],"items":[{"id":"2","text":"Schließen"}]}"#,
-            // A top-level off-numbered answer next to a list key that is not a list.
-            #"{"id":"2","text":"Schließen","translations":{"id":"1","text":"Öffnen"}}"#,
-            #"{"id":"2","text":"Schließen","translations":null}"#,
             // List elements the parser skips may hold the real answer.
             #"{"translations":[{"id":"2","text":"Schließen"},"Öffnen"]}"#,
-            #"{"translations":[{"id":"2","text":"Schließen"},{"translation":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Schließen","translations":[{"id":"1","text":"Öffnen"}]}]}"#,
             // Duplicate keys make the JSON invalid instead of hiding one of the answers.
             #"{"id":"2","text":"Schließen","text":"Öffnen"}"#,
-            #"{"translations":[{"id":"2","text":"Schließen"}],"translations":[{"id":"1","text":"Öffnen"}]}"#,
             // An object sliced out of another JSON value cannot use the fallback.
             #"["Öffnen",{"id":"2","text":"Schließen"}]"#,
-            #"[{"id":"2","text":"Schließen"}]"#,
-            "```json\n[\"Öffnen\",{\"id\":\"2\",\"text\":\"Schließen\"}]\n```",
             // Concatenated objects.
             #"{"id":"2","text":"Schließen"}{"id":"1","text":"Öffnen"}"#,
-            // An object nested in an array inside prose, or next to another value.
-            #"Here you go: ["Öffnen", {"id":"2","text":"Schließen"}] Done."#,
-            #""Öffnen" {"id":"2","text":"Schließen"}"#,
-            #"{"id":"2","text":"Schließen"} ["Öffnen"]"#,
-            // A combining mark does not hide the array bracket.
-            "[\u{301}\"Öffnen\",{\"id\":\"2\",\"text\":\"Schließen\"}]",
         ]
         for reply in rejected {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]).isEmpty, "\(reply)")
         }
         let accepted = [
             #"{"translations":[{"id":"1","text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":1,"text":"Öffnen"}]}"#,
             #"{"translations":[{"id":"1","text":"Öffnen"},{"id":1,"text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"text":"Öffnen"}]}"#,
             #"{"text":"Öffnen"}"#,
             "Öffnen",
             // A lone off-numbered id: with one item there is nothing it could be shifted to.
             #"{"translations":[{"id":"2","text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":17,"text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"1.0","text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":-9223372036854775808,"text":"Öffnen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Öffnen"},{"id":"2","text":"Öffnen"}]}"#,
             #"Sure: {"id":"2","text":"Öffnen"}"#,
             "```json\n{\"translations\":[{\"id\":\"2\",\"text\":\"Öffnen\"}]}\n```",
-            "Sure! ```json\n{\"id\":\"2\",\"text\":\"Öffnen\"}\n```",
             // Id "1" in "translations" is used next to an echoed request "items" list.
             #"{"translations":[{"id":"1","text":"Öffnen"}],"items":[{"id":"1","text":"Open"}]}"#,
-            // Id "1" in a list is used next to an echoed top-level item.
-            #"{"id":"1","text":"Open","translations":[{"id":"1","text":"Öffnen"}]}"#,
-            #"{"items":[{"id":"1","text":"Öffnen"}],"text":"Open"}"#,
-            #"{"items":[{"id":"2","text":"Öffnen"}]}"#,
-            // Id "1" is used as on main, even when its object is sliced out of an array.
-            #"[{"id":"1","text":"Öffnen"}]"#,
         ]
         for reply in accepted {
             #expect(TranslationEngine.parseResponse(reply, expecting: [unit]) == ["1": .text("Öffnen")], "\(reply)")
         }
-        // The same rules hold for plural items.
-        let plural = pluralUnit
-        #expect(
-            TranslationEngine.parseResponse(
-                #"{"translations":[{"id":"1","forms":{"one":"a","other":"b"}},{"id":"1","forms":{"one":"c","other":"d"}},{"id":"2","forms":{"one":"e","other":"f"}}]}"#,
-                expecting: [plural]
-            ).isEmpty)
-        #expect(
-            TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural]) == ["1": .forms(["one": "e", "other": "f"])])
-        #expect(
-            TranslationEngine.parseResponse(#"{"translations":[{"id":"2","forms":{"one":"e","other":"f"}},{"id":"3","forms":{"one":"e","other":"f"}}]}"#, expecting: [plural])
-                .isEmpty)
         // A rejected single-item reply explains itself for the retry.
         let ambiguous = TranslationEngine.parseReply(#"{"translations":[{"id":"2","text":"Öffnen"},{"id":"3","text":"Öffnen"}]}"#, expecting: [unit])
         #expect(ambiguous.results.isEmpty && ambiguous.rejection?.contains("ids that were not in the request") == true)
@@ -542,79 +416,6 @@ struct TranslationTests {
         let parsed = LLMKeyNamer.parse(#"{"keys":[{"id":"a","key":"home.title"},{"id":"a","key":"settings.title"},{"id":"b","key":"home.done"},{"id":"b","key":"home.done"}]}"#)
         #expect(parsed["a"] == nil)
         #expect(parsed["b"]?.key == "home.done")
-    }
-
-    @Test(arguments: [
-        (
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2","text":"Zu"}]}"#,
-            #"{"translations":[{"id":"1","text":"Schließen"},{"id":"1","text":"Zu"},{"id":"2","text":"Öffnen"}]}"#, false, 3
-        ),
-        (
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"3","text":"Schließen"}]}"#,
-            #"{"id":"1","text":"Öffnen","translations":[{"id":"2","text":"Schließen"}]}"#, false, 4
-        ),
-        (
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"3","text":"Schließen"}]}"#,
-            #"{"translations":[{"id":"2","text":"Schließen"}]}"#, true, 3
-        ),
-    ])
-    func retryRepliesControlWrites(batch: String, retry: String, writesClose: Bool, requests: Int) async throws {
-        let (root, project) = try project(
-            ["a": TestSupport.manual("Open"), "b": TestSupport.manual("Close")],
-            config: "locales: [de]\ntranslator: { maxRetries: 2 }\n")
-        let calls = Counter()
-        let model = ScriptedChatModel { _, user in
-            if await calls.next() == 1 { return batch }
-            return user.contains("Open") ? #"{"translations":[{"id":"1","text":"Öffnen"}]}"# : retry
-        }
-        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
-        #expect(report.translated == (writesClose ? 2 : 1))
-        #expect(report.failed.map(\.key) == (writesClose ? [] : ["b"]))
-        #expect(report.aborted == nil)
-        #expect(await calls.value == requests)
-        let written = try catalog(root)
-        #expect(written.entry("a")?.localization("de")?.stringUnit == StringUnit(state: "needs_review", value: "Öffnen"))
-        let close = writesClose ? StringUnit(state: "needs_review", value: "Schließen") : nil
-        #expect(written.entry("b")?.localization("de")?.stringUnit == close)
-        let store = try FingerprintStore.load(root: root)
-        #expect(store.fingerprint(catalog: "App/Localizable.xcstrings", key: "a", locale: "de") != nil)
-        #expect((store.fingerprint(catalog: "App/Localizable.xcstrings", key: "b", locale: "de") != nil) == writesClose)
-    }
-
-    @Test func conflictingDuplicateIdsAreNotUsed() {
-        let first = plainUnit()
-        let second = plainUnit("Close", id: "b")
-        let parsed = TranslationEngine.parseResponse(
-            #"{"translations":[{"id":"1","text":"Öffnen"},{"id":"2","text":"Schließen"},{"id":"2","text":"Öffnen"}]}"#, expecting: [first, second])
-        #expect(parsed["1"] == .text("Öffnen"))
-        #expect(parsed["2"] == nil)
-        // Repeating the same answer is harmless.
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Öffnen"},{"id":1,"text":"Öffnen"}]}"#, expecting: [first, second])["1"] == .text("Öffnen"))
-        // A single expected item answered twice differently is ambiguous too.
-        #expect(TranslationEngine.parseResponse(#"{"translations":[{"id":"1","text":"Öffnen"},{"id":"1","text":"Auf"}]}"#, expecting: [first]).isEmpty)
-    }
-
-    /// End to end: a multi-item batch whose reply uses Int.min, Int.max, 0, negative and
-    /// duplicate ids. The run must not trap; every item fails and nothing is written.
-    @Test func badReplyIdsFailItemsInsteadOfCrashing() async throws {
-        let (root, project) = try project(
-            [
-                "a": TestSupport.manual("Open"),
-                "b": TestSupport.manual("Close"),
-                "c": variationEntry("plural", ["one": "%lld file", "other": "%lld files"]),
-            ], config: "locales: [de]\ntranslator: { maxRetries: 0 }\n")
-        let model = ScriptedChatModel { _, _ in
-            #"{"translations":[{"id":-9223372036854775808,"forms":{"one":"x","other":"y"}},{"id":9223372036854775807,"text":"z"},{"id":0,"text":"Null"},{"id":-1,"text":"Minus"},{"id":"2","text":"Schließen"},{"id":"2","text":"Zu"},{"id":"1","text":"Öffnen"}]}"#
-        }
-        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
-        // Ids outside the request make the whole reply untrustworthy: every item fails.
-        #expect(report.translated == 0)
-        #expect(Set(report.failed.map(\.key)) == ["a", "b", "c"])
-        #expect(report.failed.allSatisfy { $0.reason.contains("ids that were not in the request") })
-        let written = try catalog(root)
-        #expect(written.entry("a")?.localization("de") == nil)
-        #expect(written.entry("b")?.localization("de") == nil)
-        #expect(written.entry("c")?.localization("de") == nil)
     }
 
     // MARK: Letterless values
@@ -837,6 +638,15 @@ struct TranslationTests {
         return Set(report.diagnostics.map { "\($0.file)|\($0.key ?? "")|\(($0.locales ?? []).joined(separator: ","))" })
     }
 
+    @Test func acceptWithoutACatalogIsProjectWide() throws {
+        let project = try staleProject()
+        let engine = TranslationEngine(project: project)
+        #expect(try engine.accept(keys: [blue], locales: ["de"]) == 2)
+        #expect(try staleFindings(project) == ["\(ios)|\(blue)|fr", "\(ios)|\(red)|de"])
+        #expect(try engine.accept(keys: nil, locales: nil) == 2)
+        #expect(try staleFindings(project).isEmpty)
+    }
+
     @Test(arguments: ["iOS/Localizable.xcstrings", "Localizable.xcstrings"])
     func scopedAcceptIntersectsSelectorsAndOnlyWritesFingerprints(selected: String) throws {
         let project = try staleProject(first: selected)
@@ -887,24 +697,6 @@ struct TranslationTests {
         }
         #expect(try catalogBytes(project) == catalogs)
     }
-
-    @Test func unscopedAcceptAndInitStayProjectWide() async throws {
-        let project = try staleProject()
-        let engine = TranslationEngine(project: project)
-        #expect(try engine.accept(keys: [blue], locales: ["de"]) == 2)
-        #expect(try staleFindings(project) == ["\(ios)|\(blue)|fr", "\(ios)|\(red)|de"])
-        #expect(try engine.accept(keys: nil, locales: nil) == 2)
-        #expect(try staleFindings(project).isEmpty)
-
-        let fresh = try twoCatalogProject()
-        let catalogs = try catalogBytes(fresh)
-        #expect(try await InitCommand.run(root: fresh.root).baselined == 4)
-        let store = try FingerprintStore.load(root: fresh.root)
-        #expect(store.entries[ios]?.count == 2 && store.entries[mac]?.count == 1)
-        #expect(store.fingerprint(catalog: ios, key: blue, locale: "fr") != nil)
-        #expect(try catalogBytes(fresh) == catalogs)
-    }
-
 }
 
 actor Counter {

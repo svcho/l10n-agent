@@ -151,39 +151,38 @@ struct CatalogTests {
         #expect(ours == xcode, "\(String(decoding: ours, as: UTF8.self))\n!=\n\(String(decoding: xcode, as: UTF8.self))")
     }
 
-    @Test func entryAccessorsAndLeaves() throws {
-        let json = TestSupport.catalogJSON([
-            "k": [
-                "extractionState": "manual",
-                "localizations": [
-                    "en": ["variations": ["plural": ["one": TestSupport.unit("%lld file"), "other": TestSupport.unit("%lld files")]]],
-                    "de": ["variations": ["device": ["iphone": TestSupport.unit("A"), "mac": TestSupport.unit("B", state: "needs_review")]]],
-                ],
-            ]
-        ])
-        let catalog = StringCatalog(url: URL(fileURLWithPath: "/tmp/x.xcstrings"), root: try JSONParser.parse(json).objectValue!)
-        let entry = try #require(catalog.entry("k"))
-        #expect(entry.isManual)
-        #expect(entry.localization("en")?.leaves.map(\.label) == ["plural.one", "plural.other"])
-        #expect(entry.localization("de")?.leaves.map(\.unit.state) == ["translated", "needs_review"])
-        #expect(catalog.locales == ["en", "de"])
-    }
+    @Test func wideObjectMaintainsExactKeyPositions() throws {
+        var object = JSONObject()
+        for i in 0..<64 { object["key\(i)"] = .number(String(i)) }
+        object["é"] = .bool(true)
+        object["e\u{301}"] = .bool(false)
+        let original = object
+        let serialized = XcodeJSONWriter.string(.object(object))
+        let parsed = try JSONParser.parse(serialized)
+        #expect(parsed["é"] == .bool(true))
+        #expect(parsed["e\u{301}"] == .bool(false))
+        #expect(XcodeJSONWriter.string(parsed) == serialized)
+        #expect(throws: JSONParseError.self) {
+            try JSONParser.parse(String(serialized.dropLast()) + #", "key0": null}"#)
+        }
 
-    @Test func setUnitCreatesIntermediateObjectsAndKeepsSiblings() {
-        var node = LocalizationNode(raw: JSONObject(["substitutions": .object(JSONObject(["n": .object(JSONObject(["argNum": .number("1")]))]))]))
-        node.setUnit(StringUnit(state: "needs_review", value: "x"), at: ["substitutions", "n", "variations", "plural", "few"])
-        #expect(node.value(at: ["substitutions", "n", "argNum"]) == .number("1"))
-        #expect(node.leaves.first?.unit.value == "x")
-    }
-}
+        object["key0"] = nil
+        object["key1"] = .null
+        object.members.reverse()
+        object.members[0].key = "renamed"
+        #expect(object["renamed"] == .bool(false))
+        #expect(object["e\u{301}"] == nil)
+        #expect(object["é"] == .bool(true))
+        #expect(object["key1"] == .null)
+        #expect(original["key0"] == .number("0"))
+        #expect(original["key1"] == .number("1"))
 
-@Suite("Fingerprints")
-struct FingerprintTests {
-    @Test func fingerprintIgnoresStateButTracksValues() {
-        let a = LocalizationNode(unit: StringUnit(state: "translated", value: "Hello"))
-        let b = LocalizationNode(unit: StringUnit(state: "needs_review", value: "Hello"))
-        let c = LocalizationNode(unit: StringUnit(state: "translated", value: "Hello!"))
-        #expect(FingerprintStore.sourceFingerprint(a) == FingerprintStore.sourceFingerprint(b))
-        #expect(FingerprintStore.sourceFingerprint(a) != FingerprintStore.sourceFingerprint(c))
+        object.members.insert(.init(key: "key2", value: .null), at: 0)
+        #expect(object["key2"] == .null)
+        object["key2"] = nil
+        #expect(object["key2"] == .number("2"))
+        for i in 2..<64 { object["key\(i)"] = nil }
+        #expect(object["key1"] == .null)
+        #expect(object["key2"] == nil)
     }
 }

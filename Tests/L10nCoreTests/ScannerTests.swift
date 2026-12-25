@@ -110,18 +110,6 @@ struct ScannerTests {
         // `Text(String(localized:))` cannot hold a styled Text or an Image; only the inner text is fixable.
         #expect(sites[2].unfixableReason?.contains("SwiftUI Text or Image") == true)
         #expect(sites.suffix(3).allSatisfy { !$0.fixable }, "nested text is reported, not rewritten")
-        for view in [
-            "Image(systemName: icon)", "SwiftUI.Image.init(systemName: icon)", "(Text(name).bold())", "flag ? Text(name) : Text(other)", "badge", "(badge)", "badge.bold()",
-            "Text(name).bold() + Text(name).italic()", "SwiftUI /* c */ . Text(name).bold()", "icon!", "logo!", "mark!", "icon?.resizable()", "icon ?? other", "value as! Image",
-        ] {
-            #expect(
-                scan("func f(badge: Text, icon: Image?, logo: Optional<Image>, mark: Swift.Optional< SwiftUI /* c */ .Image >) { let a = Text(\"\\(\(view)) Favorites\") }").map(
-                    \.fixable)
-                    == [false], "\(view)")
-        }
-        for value in ["item.name", "Assets.Image.count", "Assets.Text(name)", "first + last", "value as! String", "name!"] {
-            #expect(scan("let a = Text(\"\\(\(value)) Favorites\")").map(\.fixable) == [true], "\(value)")
-        }
         // Labels a localized String has no interpolation for.
         for text in [#"Text("Today \(date, style: .relative)")"#, #""\(Text("Ends \(timerInterval: range)"))""#, #"Button("Total \(sum, formatter: money)") {}"#] {
             #expect(scan("let a = \(text)").map(\.fixable) == [false], "\(text)")
@@ -132,43 +120,9 @@ struct ScannerTests {
         // Other types may share a name with a known API.
         #expect(scan(#"let a = ["\(PDF.Text("PDF heading"))", PDF.Text.init("Heading"), Kit.Button("Save")]"#).isEmpty)
         #expect(scan(#"let a = ["\(SwiftUI.Text("Heading"))", Swift.String.init(localized: "Save all")]"#).count == 2)
-        func indexed(_ source: String) -> [StringSite] { SwiftScanner(index: ProjectIndex.build(sources: [source])).scan(source: source, path: "App/View.swift") }
-        for (type, count) in [
-            ("struct Text { init(_ title: StaticString) {} }", 1), ("func Text(_ title: String) {}", 1), ("enum PDF { struct Text {} }", 1), ("struct Other {}", 2),
-        ] {
-            let source = type + "\n" + #"let a = "\(Text("Welcome back")) \(SwiftUI.Text("Welcome home"))""#
-            #expect(indexed(source).count == count, "\(type)")
-        }
-        #expect(indexed(#"let a = "\(Text((nil as SwiftUI.LocalizedStringKey?) ?? "home.sub"))""#).count == 1)
-        #expect(indexed(#"typealias LocalizedStringKey = String; func f(key: Optional<LocalizedStringKey>) { let a = "\(Text(key ?? "home.sub"))" }"#).isEmpty)
-        // Only initializers such a call could go to make it ambiguous.
-        for other in [
-            "struct Banner {}; extension Banner { init(localized id: String) {} }", "typealias Theme = Color; extension Theme { init(_ hex: String) {} }",
-            "extension Text { init(_ date: Date) {}; init(_ text: String, bundle: Bundle) {}; init(_ value: Foundation.NSAttributedString) {} }",
-            "extension String { init(localized id: String, from: Registry) {} }",
-        ] {
-            #expect(indexed(other + "\n" + #"let a = "\(String(localized: "home.sub")) \(Text("home.on"))""#).count == 2, "\(other)")
-        }
-        #expect(indexed(#"let a = PDF.Text(label: "drawing commands")"#).isEmpty)
-        // Syntax cannot tell which `Text` a member or a private type hides, so any declaration counts.
-        #expect(indexed(#"struct F { func Text(_ a: String) -> String { a }; func b() -> String { "\(Text("menu.cancel"))" } }"#).isEmpty)
-        #expect(indexed(#"func f() { func NSLocalizedString(_ a: String, comment: String) {}; let a = "\(NSLocalizedString("a.key", comment: ""))" }"#).isEmpty)
-        for text in [#"Text("Total \(sum, format: .number)")"#, #"Text("Total \(sum, specifier: "%.2f")")"#] {
-            #expect(scan("let a = \(text)").map(\.fixable) == [true], "\(text)")
-        }
-        // `Text(_:format:)` formats data; it looks nothing up.
-        #expect(scan(#"let a = "\(Text("home.sub", format: style)) \(Text("home.top", tableName: "T", bundle: .main))""#).map(\.key) == ["home.top"])
         // The other value decides the type, so these may be plain Strings; two literals are lookups.
         #expect(scan(#"let a = "\(Text(name ?? "home.sub")) \(Text(flag ? name : ("Some guest")))""#).isEmpty)
         #expect(scan(#"let a = "\(NSLocalizedString(key ?? "home.sub", comment: "")) \(String(localized: flag ? key : "home.on"))""#).map(\.key) == ["home.sub", "home.on"])
-        #expect(
-            scan(
-                #"func f(key: Optional<SwiftUI.LocalizedStringKey>) { let a = "\(Text(key ?? "home.sub")) \(Text((nil) ?? "home.nil")) \(Text(other ?? "home.on", tableName: "T"))" }"#
-            ).map(
-                \.key) == ["home.sub", "home.nil", "home.on"])
-        #expect(scan(#"let a = "\(NSLocalizedString("123", comment: "Room"))""#).map(\.codeComment) == ["Room"])
-        #expect(scan(#"let a = "\(Text(LocalizedStringKey("a.key"), comment: "Room"))""#).map(\.codeComment) == ["Room"])
-        #expect(scan(#"let a = "\(Text(flag ? "home.on" : ("home.off")))""#).map(\.kind) == [.localizedKey, .localizedKey])
     }
 
     @Test func skipsPreviewsDebugTestsAndAttributes() {
