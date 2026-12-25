@@ -67,6 +67,12 @@ public struct Diagnostic: Codable, Equatable, Sendable {
     public var key: String?
     public var locales: [String]?
     public var fixable: Bool
+    /// Not encoded.
+    var subject = BaselineSubject()
+
+    private enum CodingKeys: String, CodingKey {
+        case id, rule, name, severity, message, file, line, column, key, locales, fixable
+    }
 
     public init(
         rule: RuleInfo, severity: Severity, message: String, file: String, line: Int? = nil, column: Int? = nil, key: String? = nil, locales: [String]? = nil,
@@ -94,8 +100,19 @@ public struct LintSummary: Codable, Equatable, Sendable {
     public var infos = 0
     public var swiftFiles = 0
     public var catalogs = 0
+    /// Findings left out because the baseline lists them; `nil` without a baseline.
+    public var baselined: Int?
+    /// Baseline entries whose findings no longer (all) occur; `nil` without a baseline, or when
+    /// only a part of the project was checked.
+    public var outdatedBaseline: Int?
 
     public init() {}
+
+    mutating func count(_ diagnostics: [Diagnostic]) {
+        errors = diagnostics.count { $0.severity == .error }
+        warnings = diagnostics.count { $0.severity == .warning }
+        infos = diagnostics.count { $0.severity == .info }
+    }
 }
 
 public struct LintReport: Codable, Equatable, Sendable {

@@ -1,0 +1,209 @@
+import Foundation
+import Testing
+
+@testable import L10nCore
+
+@Suite("Lint baseline")
+struct BaselineTests {
+    static let view = """
+        import SwiftUI
+        struct Home: View {
+            var body: some View {
+                Text("Welcome back")
+                Text(String(localized: "home.gone"))
+            }
+        }
+        """
+
+    /// A project with findings in code and in its catalog, and the file its baseline goes to.
+    static func makeProject(locales: String = "de, fr", entries: [String: Any]? = nil) throws -> (root: URL, baseline: URL) {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [\(locales)]\nkeys: { dynamicPrefixes: [home.] }\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(entries ?? ["home.title": TestSupport.manual("Home")]),
+            "App/Home.swift": view,
+        ])
+        return (root, root.appendingPathComponent("l10n-baseline.json"))
+    }
+
+    static func lint(_ root: URL, _ baseline: URL, _ options: LintOptions = LintOptions()) throws -> LintReport {
+        try Linter(project: Project.discover(root: root)).run(options, baseline: LintBaseline.load(baseline))
+    }
+
+    static func write(_ root: URL, _ baseline: URL) throws -> (report: LintReport, recorded: Int) {
+        try LintBaseline.write(project: Project.discover(root: root), to: baseline)
+    }
+
+    static func edit(_ root: URL, _ path: String, _ change: (String) -> String) throws {
+        let url = root.appendingPathComponent(path)
+        try change(String(contentsOf: url, encoding: .utf8)).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    static func setCatalog(_ root: URL, _ entries: [String: Any]) throws {
+        try edit(root, "App/Localizable.xcstrings") { _ in TestSupport.catalogJSON(entries) }
+    }
+
+    @Test func recordedFindingsAreHiddenInEveryFormat() throws {
+        let root = try TestSupport.copyFixture("SampleApp")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("l10n-baseline.json")
+        let before = try Linter(project: Project.discover(root: root)).run()
+        #expect(before.exitCode(failOn: .warning) == 1)
+        #expect(before.summary.baselined == nil)
+
+        let written = try Self.write(root, url)
+        #expect(written.recorded == before.diagnostics.count)
+        let report = try Self.lint(root, url)
+        #expect(report == written.report)
+        #expect(report.diagnostics.isEmpty)
+        #expect(report.exitCode(failOn: .info) == 0)
+        #expect(report.summary.baselined == before.diagnostics.count)
+        #expect(report.summary.outdatedBaseline == 0)
+        #expect(
+            Reporter.render(report, format: .text, root: root)
+                == "0 errors, 0 warnings, 0 info in 3 Swift files and 1 catalog (\(before.diagnostics.count) known findings in the baseline not shown)")
+        #expect(Reporter.render(report, format: .xcode, root: root).isEmpty)
+        #expect(try JSONDecoder().decode(LintReport.self, from: Data(Reporter.render(report, format: .json, root: root).utf8)) == report)
+        #expect(try JSONParser.parse(Reporter.render(report, format: .sarif, root: root))["runs"] != nil)
+
+        // Writing again gives the same bytes, and reading loses nothing.
+        let data = try Data(contentsOf: url)
+        _ = try Self.write(root, url)
+        #expect(try Data(contentsOf: url) == data)
+        #expect(try LintBaseline(data: data).serialized() == data)
+    }
+
+    @Test func onlyNewCodeFindingsAreReported() throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try Self.write(root, url)
+
+        try Self.edit(root, "App/Home.swift") { "// moved\n\n" + $0.replacingOccurrences(of: "Text(\"W", with: "Text( \"W") }
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "        Text(String", with: "        Text(\"Sign out\")\n        Text(String") }
+        let new = try Self.lint(root, url)
+        #expect(new.diagnostics.map(\.rule) == [Rules.textAsKey.id])
+        #expect(new.diagnostics.first?.message.contains("Sign out") == true)
+        #expect(new.summary.warnings == 1 && new.summary.errors == 0)
+        #expect(new.exitCode(failOn: .warning) == 1)
+
+        // Another copy of a recorded text: nothing tells which one is new.
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "Sign out", with: "Welcome back") }
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.textAsKey.id, Rules.textAsKey.id])
+
+        // The same missing key in another table is another finding.
+        try Self.edit(root, "App/Home.swift") {
+            $0.replacingOccurrences(of: "Text(\"Welcome back\")\n        Text(String", with: "Text(String(localized: \"home.gone\", table: \"Other\"))\n        Text(String")
+        }
+        #expect(try Self.lint(root, url).diagnostics.map(\.message) == ["Key \"home.gone\" is not defined in Other.xcstrings"])
+    }
+
+    @Test func onlyNewCatalogFindingsAreReported() throws {
+        func entry(_ translations: [String: [String: Any]]) -> [String: Any] { ["home.title": TestSupport.manual("Home %@", translations: translations)] }
+        let de = TestSupport.unit("Start %@")
+        let fr = TestSupport.unit("Accueil %@")
+        let (root, url) = try Self.makeProject(entries: entry(["de": TestSupport.unit("Start %d"), "fr": fr]))
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try Self.write(root, url)
+
+        // Another problem of the same translation, and the same problem in another locale.
+        try Self.setCatalog(root, entry(["de": TestSupport.unit("Start"), "fr": fr]))
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.formatMismatch.id])
+        try Self.setCatalog(root, entry(["de": TestSupport.unit("Start %d"), "fr": TestSupport.unit("Accueil %d")]))
+        #expect(try Self.lint(root, url).diagnostics.map(\.locales) == [["fr"]])
+
+        // Missing in de and fr, then translated to de: nothing new. Missing in ja too: new.
+        try Self.setCatalog(root, entry([:]))
+        _ = try Self.write(root, url)
+        try Self.setCatalog(root, entry(["de": de]))
+        let translated = try Self.lint(root, url)
+        #expect(translated.diagnostics.isEmpty)
+        #expect(translated.summary.outdatedBaseline == 1)
+        #expect(Reporter.render(translated, format: .text, root: root).contains("1 baseline entry is outdated"))
+        try Self.edit(root, ".l10n-agent.yml") { $0.replacingOccurrences(of: "[de, fr]", with: "[de, fr, ja]") }
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.missingTranslation.id])
+    }
+
+    @Test func aLaterSourceEditOfAStaleTranslationIsNew() throws {
+        func entry(_ source: String) -> [String: Any] { ["home.title": TestSupport.manual(source, translations: ["de": TestSupport.unit("Start")])] }
+        let (root, url) = try Self.makeProject(locales: "de", entries: entry("Home"))
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try TranslationEngine(project: Project.discover(root: root)).accept(keys: nil, locales: nil, catalog: nil)
+        try Self.setCatalog(root, entry("Begin"))
+        _ = try Self.write(root, url)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        try Self.setCatalog(root, entry("Leave"))
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.staleTranslation.id])
+    }
+
+    @Test func partialRunsDoNotCallEntriesOutdated() throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try Self.write(root, url)
+        for options in [LintOptions(rules: ["L10N002"]), LintOptions(files: ["App/Other"]), LintOptions(code: false), LintOptions(catalogs: false)] {
+            let report = try Self.lint(root, url, options)
+            #expect(report.diagnostics.isEmpty)
+            #expect(report.summary.outdatedBaseline == nil)
+        }
+    }
+
+    @Test(arguments: ["", "rules: { L10N100: off }\n"])
+    func unreadableCatalogsAreNeverHidden(config: String) throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try Self.write(root, url)
+        let recorded = try Data(contentsOf: url)
+        try Self.edit(root, ".l10n-agent.yml") { $0 + config }
+        try Self.edit(root, "App/Localizable.xcstrings") { _ in "<<<<<<< HEAD" }
+
+        let report = try Self.lint(root, url)
+        #expect(report.diagnostics.contains { $0.rule == Rules.catalogParse.id } == config.isEmpty)
+        #expect(report.summary.outdatedBaseline == nil)
+        #expect(throws: L10nError.self) { try Self.write(root, url) }
+        #expect(try Data(contentsOf: url) == recorded)
+
+        // Not even when the file names one.
+        let forged = #"{"findings": {"App/Localizable.xcstrings": {"L10N100": [{}]}}, "version": 1}"#
+        #expect(try LintBaseline(data: Data(forged.utf8)).filter(report, complete: false).diagnostics.count == report.diagnostics.count)
+    }
+
+    @Test func otherFilesAreNeverReplaced() throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let catalog = root.appendingPathComponent("App/Localizable.xcstrings")
+        let before = try Data(contentsOf: catalog)
+        #expect(throws: L10nError.self) { try Self.write(root, catalog) }
+        #expect(try Data(contentsOf: catalog) == before)
+        #expect(throws: L10nError.self) { try Self.write(root, root) }
+
+        // A link to a baseline keeps being a link.
+        _ = try Self.write(root, url)
+        let link = root.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "Welcome back", with: "Hello there") }
+        _ = try Self.write(root, link)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == url.path)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+    }
+
+    @Test(arguments: [
+        "", "[]", "{}", #"{"findings": {}}"#, #"{"findings": {}, "version": 2}"#, #"{"findings": [], "version": 1}"#,
+        #"{"findings": {"A.swift": []}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": {}}}, "version": 1}"#,
+        #"{"findings": {"A.swift": {"L10N001": [{"text": 1}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"count": 0}]}}, "version": 1}"#,
+        #"{"findings": {"A.swift": {"L10N001": [{"locales": [1]}]}}, "version": 1}"#,
+        #"{"findings": {"A.swift": {"L10N001": [{"text": "a"}, {"text": "a"}]}}, "version": 1}"#,
+    ])
+    func malformedBaselinesAreRefused(content: String) throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(throws: L10nError.self) { try LintBaseline.load(url) }
+        try content.write(to: url, atomically: true, encoding: .utf8)
+        #expect(throws: L10nError.self) { try LintBaseline.load(url) }
+    }
+
+    @Test func textsAreComparedByBytes() throws {
+        let baseline = try LintBaseline(
+            data: Data("{\"findings\": {\"A.swift\": {\"L10N001\": [{\"text\": \"caf\u{E9}\"}, {\"text\": \"cafe\u{301}\", \"count\": 2}]}}, \"version\": 1}".utf8))
+        #expect(baseline.records.count == 2)
+    }
+}

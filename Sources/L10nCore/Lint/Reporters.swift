@@ -37,7 +37,11 @@ public enum Reporter {
         if !lines.isEmpty { lines.append("") }
         lines.append(
             "\(summary.errors) error\(summary.errors == 1 ? "" : "s"), \(summary.warnings) warning\(summary.warnings == 1 ? "" : "s"), \(summary.infos) info in \(summary.swiftFiles) Swift file\(summary.swiftFiles == 1 ? "" : "s") and \(summary.catalogs) catalog\(summary.catalogs == 1 ? "" : "s")"
+                + (summary.baselined.map { " (\($0) known finding\($0 == 1 ? "" : "s") in the baseline not shown)" } ?? "")
         )
+        if let outdated = summary.outdatedBaseline, outdated > 0 {
+            lines.append("\(outdated) baseline entr\(outdated == 1 ? "y is" : "ies are") outdated (findings fixed since); once lint passes, write the baseline again to drop them")
+        }
         return lines.joined(separator: "\n")
     }
 

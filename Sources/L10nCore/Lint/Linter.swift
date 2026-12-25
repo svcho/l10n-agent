@@ -96,15 +96,26 @@ public struct Linter {
         return severity(rule) != .off
     }
 
-    public func run(_ options: LintOptions = LintOptions()) throws -> LintReport {
+    /// With a baseline, the report leaves out the findings it lists.
+    public func run(_ options: LintOptions = LintOptions(), baseline: LintBaseline? = nil) throws -> LintReport {
+        let (report, unreadable) = try collect(options)
+        guard let baseline else { return report }
+        let complete = options.rules == nil && options.files == nil && options.code && options.catalogs && unreadable.isEmpty
+        return baseline.filter(report, complete: complete)
+    }
+
+    /// All findings, and the catalogs that could not be parsed (also when L10N100 is off).
+    func collect(_ options: LintOptions) throws -> (report: LintReport, unreadable: [String]) {
         var diagnostics: [Diagnostic] = []
         var summary = LintSummary()
+        var unreadable: [String] = []
 
         var catalogs: [StringCatalog] = []
         for url in project.catalogURLs {
             do {
                 catalogs.append(try StringCatalog.load(url))
             } catch let error as L10nError {
+                unreadable.append(project.relativePath(url))
                 if enabled(Rules.catalogParse, options) {
                     diagnostics.append(
                         Diagnostic(rule: Rules.catalogParse, severity: severity(Rules.catalogParse), message: error.description, file: project.relativePath(url), line: 1))
@@ -128,15 +139,8 @@ public struct Linter {
             if (lhs.column ?? 0) != (rhs.column ?? 0) { return (lhs.column ?? 0) < (rhs.column ?? 0) }
             return lhs.rule < rhs.rule
         }
-        for diagnostic in diagnostics {
-            switch diagnostic.severity {
-            case .error: summary.errors += 1
-            case .warning: summary.warnings += 1
-            case .info: summary.infos += 1
-            case .off: break
-            }
-        }
-        return LintReport(diagnostics: diagnostics, summary: summary)
+        summary.count(diagnostics)
+        return (LintReport(diagnostics: diagnostics, summary: summary), unreadable)
     }
 
     // MARK: Code
@@ -230,10 +234,12 @@ public struct Linter {
         var result: [Diagnostic] = []
         func add(_ rule: RuleInfo, _ message: String, fixable: Bool) {
             guard enabled(rule, options) else { return }
-            result.append(
-                Diagnostic(
-                    rule: rule, severity: severity(rule), message: message, file: site.file, line: site.line, column: site.column, key: site.key, fixable: fixable,
-                    identity: site.displayText))
+            var diagnostic = Diagnostic(
+                rule: rule, severity: severity(rule), message: message, file: site.file, line: site.line, column: site.column, key: site.key, fixable: fixable,
+                identity: site.displayText)
+            // A missing key is one of its table; other findings are about the text itself.
+            diagnostic.subject = rule == Rules.missingKey ? BaselineSubject(key: site.displayText, text: site.table) : BaselineSubject(text: site.displayText)
+            result.append(diagnostic)
         }
         let quoted = "\"\(Self.abbreviate(site.displayText))\""
 
@@ -320,16 +326,20 @@ public struct Linter {
             let file = project.relativePath(catalog.url)
             let lines = Self.keyLines(catalog: catalog)
             let source = catalog.sourceLanguage
-            func add(_ rule: RuleInfo, _ message: String, key: String?, locales: [String]? = nil, fixable: Bool = false) {
+            // `subject` tells a baseline what else than the key and the locales makes the finding a new one.
+            func add(_ rule: RuleInfo, _ message: String, key: String?, locales: [String]? = nil, fixable: Bool = false, subject: String? = nil) {
                 guard enabled(rule, options) else { return }
-                diagnostics.append(
-                    Diagnostic(
-                        rule: rule, severity: severity(rule), message: message, file: file, line: key.flatMap { lines[$0] } ?? 1, column: key == nil ? nil : 5, key: key,
-                        locales: locales, fixable: fixable, identity: locales?.joined(separator: ",") ?? ""))
+                var diagnostic = Diagnostic(
+                    rule: rule, severity: severity(rule), message: message, file: file, line: key.flatMap { lines[$0] } ?? 1, column: key == nil ? nil : 5, key: key,
+                    locales: locales, fixable: fixable, identity: locales?.joined(separator: ",") ?? "")
+                diagnostic.subject = BaselineSubject(key: key, text: subject)
+                diagnostics.append(diagnostic)
             }
 
             if source != projectSource {
-                add(Rules.sourceLanguageMismatch, "Catalog sourceLanguage is \"\(source)\" but the project source language is \"\(projectSource)\"", key: nil)
+                add(
+                    Rules.sourceLanguageMismatch, "Catalog sourceLanguage is \"\(source)\" but the project source language is \"\(projectSource)\"", key: nil,
+                    subject: "\(source), project \(projectSource)")
             }
 
             var manualKeys: [String] = []
@@ -351,7 +361,7 @@ public struct Linter {
                 if entry.isManual, project.config.semanticKeys {
                     let violations = project.config.keys.violations(for: key)
                     if !violations.isEmpty {
-                        add(Rules.keyStyle, "Key \"\(key)\" \(violations.joined(separator: "; "))", key: key)
+                        add(Rules.keyStyle, "Key \"\(key)\" \(violations.joined(separator: "; "))", key: key, subject: violations.joined(separator: "; "))
                     }
                 }
                 guard entry.shouldTranslate else { continue }
@@ -395,21 +405,25 @@ public struct Linter {
                     for (name, substitution) in target.substitutions.sorted(by: { $0.key < $1.key }) {
                         guard let expected = sourceNode.substitutions[name] else { continue }
                         if substitution.argNum != expected.argNum || substitution.formatSpecifier != expected.formatSpecifier {
+                            let problem =
+                                "substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))"
                             add(
-                                Rules.formatMismatch,
-                                "Translation \(locale) of \"\(key)\": substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))",
-                                key: key, locales: [locale])
+                                Rules.formatMismatch, "Translation \(locale) of \"\(key)\": \(problem)", key: key, locales: [locale], subject: "\(locale): \(problem)")
                         }
                     }
                     for leaf in populatedLeaves {
                         guard let match = FormatParity.sourceLeaf(for: leaf.path, in: sourceNode) else { continue }
                         if let problem = FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: match.isPluralCase && leaf.path.last != "other") {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            add(Rules.formatMismatch, "Translation \(locale)\(place) of \"\(key)\": \(problem)", key: key, locales: [locale])
+                            add(
+                                Rules.formatMismatch, "Translation \(locale)\(place) of \"\(key)\": \(problem)", key: key, locales: [locale],
+                                subject: "\(locale)\(place): \(problem)")
                         }
                         if let problem = FormatParity.wrapperProblem(source: match.leaf.value, target: leaf.unit.value) {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            add(Rules.malformedTranslation, "Translation \(locale)\(place) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale])
+                            add(
+                                Rules.malformedTranslation, "Translation \(locale)\(place) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale],
+                                subject: "\(locale)\(place): \(problem)")
                         }
                         if leaf.unit.value == match.leaf.value, leaf.unit.value.contains(" "), leaf.unit.value.contains(where: \.isLetter) {
                             if !identical.contains(locale) { identical.append(locale) }
@@ -427,7 +441,9 @@ public struct Linter {
                         if !violating.isEmpty {
                             let place = violating.map(\.label).filter { !$0.isEmpty }
                             let scope = place.isEmpty ? "" : " (\(place.joined(separator: ", ")))"
-                            add(Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale])
+                            add(
+                                Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale],
+                                subject: "\(locale)\(scope): \(term)")
                         }
                     }
                 }
@@ -439,7 +455,9 @@ public struct Linter {
                     add(Rules.needsReview, "Key \"\(key)\" needs review in \(review.joined(separator: ", "))", key: key, locales: review)
                 }
                 if !stale.isEmpty {
-                    add(Rules.staleTranslation, "Source of \"\(key)\" changed since it was translated to \(stale.joined(separator: ", "))", key: key, locales: stale, fixable: true)
+                    add(
+                        Rules.staleTranslation, "Source of \"\(key)\" changed since it was translated to \(stale.joined(separator: ", "))", key: key, locales: stale, fixable: true,
+                        subject: "source \(currentFingerprint)")
                 }
                 if !identical.isEmpty {
                     add(Rules.untranslatedCopy, "Translation of \"\(key)\" is identical to the source in \(identical.joined(separator: ", "))", key: key, locales: identical)
@@ -449,12 +467,13 @@ public struct Linter {
             // Symbol checks only apply where Xcode actually generates symbols for this catalog.
             if project.usesSymbols(for: catalog.url) {
                 for key in manualKeys where SymbolNaming.symbol(for: key) == .reserved {
-                    add(Rules.symbolCollision, "Key \"\(key)\" is too close to a Swift keyword to generate a symbol", key: key)
+                    add(Rules.symbolCollision, "Key \"\(key)\" is too close to a Swift keyword to generate a symbol", key: key, subject: "reserved")
                 }
                 for group in SymbolNaming.collisions(among: manualKeys) {
                     let name = SymbolNaming.bareName(for: group[0]) ?? ""
+                    let names = group.map { "\"\($0)\"" }.joined(separator: ", ")
                     for key in group {
-                        add(Rules.symbolCollision, "Keys \(group.map { "\"\($0)\"" }.joined(separator: ", ")) all generate the symbol .\(name)", key: key)
+                        add(Rules.symbolCollision, "Keys \(names) all generate the symbol .\(name)", key: key, subject: names)
                     }
                 }
             }

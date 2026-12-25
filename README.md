@@ -108,7 +108,8 @@ Saved plans are treated as untrusted input. `apply` re-scans every file and take
 
 | Command | Purpose |
 |---|---|
-| `lint [--format text\|xcode\|json\|sarif] [--rules …] [--files …] [--fail-on error\|warning\|info\|off]` | Report findings. Exit code 1 when a finding reaches `--fail-on` (default `warning`, so unlocalized text and missing or stale translations fail; info never does). |
+| `lint [--format text\|xcode\|json\|sarif] [--rules …] [--files …] [--fail-on error\|warning\|info\|off] [--baseline <file>]` | Report findings. Exit code 1 when a finding reaches `--fail-on` (default `warning`, so unlocalized text and missing or stale translations fail; info never does). With `--baseline`, only findings that the file does not list are reported and can fail. |
+| `lint --write-baseline <file>` | Record all current findings of the project for `--baseline` (see [Failing on new findings only](#failing-on-new-findings-only)). |
 | `fix [--apply] [--include-review] [--llm-keys] [--plan-out plan.json] [--plan plan.json] [--ids …] [--files …]` | Preview or apply code + catalog fixes. `--llm-keys` asks the local model for better key names and comments. Plans can be saved, edited and applied later; apply refuses if a file changed in between. |
 | `translate [--locale …] [--key …] [--catalog …] [--model …] [--batch-size N] [--dry-run]` | Translate missing and stale strings with the local model. Repeated locales count once. A dry run also says when the real run would be refused (for example a cloud model without the opt-in). |
 | `set-translation --key K --locale L (--value V \| --form one=… --form other=…) [--catalog C] [--replace-approved]`, or `--file t.json` | Write translations you made yourself. Same validation as MCP `l10n_set_translations`; written as `needs_review`. Your format specifiers are kept as written and checked against the source (index, conversion and length of every use, so `%d` or `%hhd` for `%lld` is refused while flags, width and precision may change; no mixed positional and sequential forms; `*` widths only in the source's order); a mismatch is refused, never rewritten. Plural form names must be categories of the locale. Approved entries are never overwritten, except a plain approved value with the explicit `--replace-approved` (for a broken value; it then needs review again). |
@@ -164,6 +165,23 @@ debugLabel.text = "Internal build"
 
 Rule severities can be changed or turned off in `.l10n-agent.yml` under `rules:`.
 
+### Failing on new findings only
+
+An app that already has findings can still use `lint` as a gate. Record what is there once, commit the file, and pass it to every run:
+
+```bash
+l10n-agent lint --write-baseline l10n-baseline.json
+l10n-agent lint --baseline l10n-baseline.json
+```
+
+Recorded findings, errors included, no longer appear in any output format and do not fail the run; the text and JSON summaries say how many were left out. `fix`, `translate` and `status` ignore the baseline, so you can work through the old findings at your own pace.
+
+- A finding is recognized by its file, rule, and text or key, not by its line, so edits elsewhere in a file do not bring it back. Moving or renaming the file does.
+- These count as new: one more copy of a recorded text in the same file (all copies are listed, since nothing tells which one is new), a recorded key that is missing, stale or waiting for review in one more locale, another format problem in a translation, and another source edit after a stale translation was recorded. Replacing one copy of a text with another in the same file does not.
+- A catalog that cannot be parsed (L10N100) is always reported, and no baseline is written while there is one.
+- When recorded findings are fixed, `lint` tells how many entries are outdated. Once it passes, write the baseline again to drop them, so that they fail if they come back. Writing it while `lint` fails would record the new findings too.
+- `--write-baseline` checks the whole project, so it does not take `--files`, `--rules`, `--catalogs-only` or `--code-only`. It replaces an earlier baseline, but no other file. A missing or damaged baseline stops `lint` with exit code 2.
+
 ## Translating with a local model
 
 ```yaml
@@ -207,6 +225,8 @@ As a gate (pre-commit hook or CI), run both: `lint` fails on unlocalized text an
 ```bash
 l10n-agent lint && l10n-agent status --fail-under 100
 ```
+
+If the project still has old findings, gate on new ones with [`lint --baseline`](#failing-on-new-findings-only).
 
 For CI, upload SARIF to GitHub code scanning:
 
@@ -278,7 +298,7 @@ translator: { provider: ollama, model: qwen3, instructions: { de: "Use informal 
 
 ## Adoption guides
 
-**App with a String Catalog already.** Run `init`, then `lint`. Existing translations are adopted as they are (fingerprints are recorded so future source edits are detected). Use `fix` to move English-text keys to semantic keys; existing translations move with them.
+**App with a String Catalog already.** Run `init`, then `lint`. Existing translations are adopted as they are (fingerprints are recorded so future source edits are detected). Use `fix` to move English-text keys to semantic keys; existing translations move with them. To gate CI before all findings are fixed, [record them in a baseline](#failing-on-new-findings-only).
 
 **App with legacy `Localizable.strings`.** Run `l10n-agent migrate` to preview, then `l10n-agent migrate --apply --remove-legacy`. Every `<locale>.lproj/<Table>.strings` group becomes `<Table>.xcstrings` next to the `.lproj` folders:
 

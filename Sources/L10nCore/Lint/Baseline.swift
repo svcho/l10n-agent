@@ -1,0 +1,174 @@
+import Foundation
+
+/// What a baseline recognizes a finding by, besides its rule and file. Unlike the finding's
+/// `id` it has no line or column, so edits elsewhere in the file do not matter.
+struct BaselineSubject: Equatable, Sendable {
+    var key: String?
+    /// The text in code, or what tells two findings of one key apart.
+    var text: String?
+
+    /// Only the linter sets a subject and it is not encoded, so it never makes findings differ.
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
+/// Known findings that `lint --baseline` leaves out, so that a project with existing findings
+/// can fail on new ones only. The user chooses the file, and only `lint` uses it.
+public struct LintBaseline: Sendable {
+    struct Identity: Hashable, Sendable {
+        var file: ByteKey
+        var rule: String
+        var key: ByteKey?
+        var text: ByteKey?
+
+        init(file: String, rule: String, key: String?, text: String?) {
+            self.file = ByteKey(file)
+            self.rule = rule
+            self.key = key.map(ByteKey.init)
+            self.text = text.map(ByteKey.init)
+        }
+
+        init(_ diagnostic: Diagnostic) {
+            self.init(file: diagnostic.file, rule: diagnostic.rule, key: diagnostic.subject.key, text: diagnostic.subject.text)
+        }
+    }
+
+    struct Record: Equatable, Sendable {
+        var count = 0
+        var locales: Set<String> = []
+
+        func covers(_ other: Record) -> Bool { other.count <= count && other.locales.isSubset(of: locales) }
+    }
+
+    private(set) var records: [Identity: Record]
+
+    init(_ diagnostics: [Diagnostic]) {
+        records = Self.group(diagnostics.filter(Self.canHide))
+    }
+
+    private static func group(_ diagnostics: [Diagnostic]) -> [Identity: Record] {
+        diagnostics.reduce(into: [:]) { result, diagnostic in
+            result[Identity(diagnostic), default: Record()].count += 1
+            result[Identity(diagnostic), default: Record()].locales.formUnion(diagnostic.locales ?? [])
+        }
+    }
+
+    /// A catalog that cannot be read hides all its other findings.
+    private static func canHide(_ diagnostic: Diagnostic) -> Bool { diagnostic.rule != Rules.catalogParse.id }
+
+    /// The report without the recorded findings. When a text occurs more often than recorded,
+    /// all its occurrences stay, since nothing tells which one is new; so does a finding with a
+    /// locale that was not recorded.
+    /// - Parameter complete: the report covers the whole project, so records without a finding are outdated.
+    func filter(_ report: LintReport, complete: Bool) -> LintReport {
+        let current = Self.group(report.diagnostics)
+        let kept = report.diagnostics.filter { diagnostic in
+            let identity = Identity(diagnostic)
+            guard Self.canHide(diagnostic), let known = records[identity], let found = current[identity] else { return true }
+            return !known.covers(found)
+        }
+        var result = LintReport(diagnostics: kept, summary: report.summary)
+        result.summary.count(kept)
+        result.summary.baselined = report.diagnostics.count - kept.count
+        if complete { result.summary.outdatedBaseline = records.count { current[$0.key]?.covers($0.value) != true } }
+        return result
+    }
+
+    // MARK: File
+
+    /// `{"findings": {file: {rule: [{"key", "text", "locales", "count"}]}}, "version": 1}`
+    func serialized() -> Data {
+        var files = JSONObject()
+        for (file, inFile) in Dictionary(grouping: records, by: \.key.file) {
+            var rules = JSONObject()
+            for (rule, inRule) in Dictionary(grouping: inFile, by: \.key.rule) {
+                let empty = ByteKey("")
+                let sorted = inRule.sorted { ($0.key.key ?? empty, $0.key.text ?? empty) < ($1.key.key ?? empty, $1.key.text ?? empty) }
+                rules[rule] = .array(
+                    sorted.map { identity, record in
+                        var entry = JSONObject()
+                        if let key = identity.key { entry["key"] = .string(key.string) }
+                        if let text = identity.text { entry["text"] = .string(text.string) }
+                        if !record.locales.isEmpty { entry["locales"] = .array(record.locales.sorted().map(JSONValue.string)) }
+                        if record.count > 1 { entry["count"] = .number(String(record.count)) }
+                        return .object(entry)
+                    })
+            }
+            files[file.string] = .object(rules)
+        }
+        let root = JSONValue.object(JSONObject(["findings": .object(files), "version": .number("1")]))
+        return Data((XcodeJSONWriter.string(root, keyOrder: .codePoint) + "\n").utf8)
+    }
+
+    struct Malformed: Error, CustomStringConvertible { let description: String }
+
+    /// Anything but the exact schema is refused: skipping a damaged entry would report its
+    /// finding as new.
+    init(data: Data) throws {
+        func malformed(_ detail: String) -> Malformed { Malformed(description: "it is not a valid lint baseline (\(detail))") }
+        let root: JSONValue
+        do { root = try JSONParser.parse(data) } catch { throw malformed("\(error)") }
+        guard root["version"] == .number("1") else { throw malformed("missing or unsupported \"version\"") }
+        guard let files = root["findings"]?.objectValue else { throw malformed("missing \"findings\" object") }
+        records = [:]
+        for file in files.members {
+            guard let rules = file.value.objectValue else { throw malformed("\(file.key) is not an object") }
+            for rule in rules.members {
+                guard case .array(let entries) = rule.value else { throw malformed("\(rule.key) of \(file.key) is not a list") }
+                for entry in entries {
+                    var record = Record(count: 1)
+                    var key: String?
+                    var text: String?
+                    guard let fields = entry.objectValue else { throw malformed("an entry of \(file.key) is not an object") }
+                    for field in fields.members {
+                        switch (field.key, field.value) {
+                        case ("key", .string(let value)): key = value
+                        case ("text", .string(let value)): text = value
+                        case ("count", .number(let value)):
+                            guard let count = Int(value), count > 0 else { throw malformed("invalid \"count\" in \(file.key)") }
+                            record.count = count
+                        case ("locales", .array(let values)):
+                            record.locales = Set(values.compactMap(\.stringValue))
+                            guard record.locales.count == values.count else { throw malformed("invalid \"locales\" in \(file.key)") }
+                        default: throw malformed("unexpected \"\(field.key)\" in \(file.key)")
+                        }
+                    }
+                    guard records.updateValue(record, forKey: Identity(file: file.key, rule: rule.key, key: key, text: text)) == nil else {
+                        throw malformed("repeated entry in \(file.key)")
+                    }
+                }
+            }
+        }
+    }
+
+    public static func load(_ url: URL) throws -> LintBaseline {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw L10nError.notFound("The lint baseline \(url.path) does not exist; create it with `l10n-agent lint --write-baseline <file>`")
+        }
+        do {
+            return try LintBaseline(data: Data(contentsOf: url))
+        } catch {
+            throw L10nError.config("could not use \(url.path): \((error as? Malformed)?.description ?? error.localizedDescription)")
+        }
+    }
+
+    /// Records every current finding of the project in `url` and returns the report that
+    /// linting with this baseline gives, and how many findings it recorded.
+    public static func write(project: Project, to url: URL) throws -> (report: LintReport, recorded: Int) {
+        // Replacing a symlink itself would fail.
+        let url = url.resolvingSymlinksInPath()
+        return try ProjectLock.withLock(root: project.root) {
+            let (report, unreadable) = try Linter(project: project).collect(LintOptions())
+            guard unreadable.isEmpty else {
+                throw L10nError.config("no baseline written, since findings of these catalogs are unknown until they can be parsed: \(unreadable.joined(separator: ", "))")
+            }
+            if FileManager.default.fileExists(atPath: url.path) {
+                do { _ = try load(url) } catch {
+                    throw L10nError.config("\(url.path) was not replaced, since it is not a valid lint baseline; choose another file, or delete it first")
+                }
+            }
+            let baseline = LintBaseline(report.diagnostics)
+            try AtomicFile.write(baseline.serialized(), to: url)
+            return (baseline.filter(report, complete: true), report.diagnostics.count)
+        }
+    }
+}
