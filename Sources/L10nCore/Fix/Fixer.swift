@@ -771,6 +771,7 @@ public struct Fixer {
                     entry.setLocalization(target.sourceLanguage, oldSourceNode)
                     sameText = true
                 }
+                let oldFingerprint = FingerprintStore.sourceFingerprint(oldSource)
                 let newFingerprint = FingerprintStore.sourceFingerprint(entry.sourceNode(key: item.key, sourceLanguage: target.sourceLanguage))
                 for locale in old.localizationLocales where locale != target.sourceLanguage {
                     guard let node = old.localization(locale) else { continue }
@@ -780,7 +781,10 @@ public struct Fixer {
                         continue
                     }
                     entry.setLocalization(locale, node)
-                    if sameText {
+                    // A translation that was already stale keeps its fingerprint: moving it is no review.
+                    if let recorded = fingerprints.fingerprint(catalog: item.catalog, key: migrateFrom, locale: locale), recorded != oldFingerprint {
+                        fingerprints.set(catalog: item.catalog, key: item.key, locale: locale, fingerprint: recorded)
+                    } else if sameText {
                         fingerprints.set(catalog: item.catalog, key: item.key, locale: locale, fingerprint: newFingerprint)
                     }
                 }
