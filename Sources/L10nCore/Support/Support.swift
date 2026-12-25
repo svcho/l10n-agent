@@ -62,11 +62,13 @@ public struct FileTransaction {
 }
 
 public enum AtomicFile {
-    /// Writes via a temporary file in the same directory and renames it into place.
+    /// Writes via a temporary file in the same directory and renames it into place. The
+    /// temporary file never stays behind, also when that fails (a symlink at `url`, for one).
     public static func write(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: temporary) }
         try data.write(to: temporary)
         if FileManager.default.fileExists(atPath: url.path) {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
@@ -75,7 +77,7 @@ public enum AtomicFile {
         }
     }
 
-    /// Like `write`, but never replaces a file: moving onto an existing one fails.
+    /// Like `write`, but never replaces a file: the rename fails when one exists.
     static func create(_ data: Data, at url: URL) throws -> Bool {
         guard !FileManager.default.fileExists(atPath: url.path) else { return false }
         let directory = url.deletingLastPathComponent()
@@ -83,12 +85,17 @@ public enum AtomicFile {
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         defer { try? FileManager.default.removeItem(at: temporary) }
         try data.write(to: temporary)
-        do {
-            try FileManager.default.moveItem(at: temporary, to: url)
-            return true
-        } catch CocoaError.fileWriteFileExists {
-            return false
+        // Not `moveItem`: it checks for an existing file first and then renames over a newer one.
+        if renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 { return true }
+        let code = errno
+        if code == EEXIST { return false }
+        guard code == ENOTSUP else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path, NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)])
         }
+        // A volume without exclusive renames (exFAT, some network shares).
+        guard !FileManager.default.fileExists(atPath: url.path) else { return false }
+        try FileManager.default.moveItem(at: temporary, to: url)
+        return true
     }
 
     public static func write(_ string: String, to url: URL) throws {

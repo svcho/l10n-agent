@@ -116,6 +116,16 @@ import os
         #expect(try snapshot(root) == files.mapValues { Data($0.utf8) })
     }
 
+    @Test func failedReplacementOfALinkedConfigLeavesNothingBehind() async throws {
+        let root = try TestSupport.makeProject([path: catalog(title: "Welcome"), "shared.yml": config])
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(".l10n-agent.yml").path, withDestinationPath: "shared.yml")
+        let before = try snapshot(root)
+        await #expect(throws: (any Error).self) { _ = try await initialize(root, force: true) }
+        #expect(try snapshot(root) == before)
+        // Without --force a linked config is a config like any other.
+        #expect(try await !initialize(root).createdConfig)
+    }
+
     @Test func onlyOneOfSeveralCreatorsWins() throws {
         let root = try TestSupport.makeProject([:])
         for round in 0..<100 {
