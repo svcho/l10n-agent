@@ -105,7 +105,9 @@ public struct Linter {
         let (report, unreadable) = try collect(options)
         // A baseline says nothing about a catalog that cannot be parsed, so a project that turned
         // L10N100 off must not pass with one.
-        if !unreadable.isEmpty, options.rules == nil, severity(Rules.catalogParse) == .off {
+        let rule = Rules.catalogParse
+        let isSelected = options.rules.map { $0.contains(rule.id) || $0.contains(rule.name) } ?? true
+        if !unreadable.isEmpty, isSelected, severity(rule) == .off {
             throw L10nError.config("the baseline cannot be used until these catalogs can be parsed: \(unreadable.joined(separator: ", "))")
         }
         let complete = options.rules == nil && options.files == nil && options.code && options.catalogs && unreadable.isEmpty
@@ -247,7 +249,7 @@ public struct Linter {
                 identity: site.displayText)
             // These are about the entry a table lacks, the others about the text itself.
             let isAboutEntry = rule == Rules.missingKey || rule == Rules.nonTextLiteral
-            diagnostic.subject = isAboutEntry ? BaselineSubject(key: site.key, text: "table \(site.table ?? "Localizable")") : BaselineSubject(text: site.displayText)
+            diagnostic.subject = isAboutEntry ? BaselineSubject(key: site.key, text: "table \(site.table ?? "Localizable")") : BaselineSubject(text: site.unambiguousText)
             result.append(diagnostic)
         }
         let quoted = "\"\(Self.abbreviate(site.displayText))\""
@@ -335,20 +337,19 @@ public struct Linter {
             let file = project.relativePath(catalog.url)
             let lines = Self.keyLines(catalog: catalog)
             let source = catalog.sourceLanguage
-            // `subject` tells a baseline what else than the key and the locales makes the finding a new one.
+            // A baseline takes a finding with another message for a new one, unless `subject` says what
+            // to compare instead: where the message lists locales (compared one by one) or only gives advice.
             func add(_ rule: RuleInfo, _ message: String, key: String?, locales: [String]? = nil, fixable: Bool = false, subject: String? = nil) {
                 guard enabled(rule, options) else { return }
                 var diagnostic = Diagnostic(
                     rule: rule, severity: severity(rule), message: message, file: file, line: key.flatMap { lines[$0] } ?? 1, column: key == nil ? nil : 5, key: key,
                     locales: locales, fixable: fixable, identity: locales?.joined(separator: ",") ?? "")
-                diagnostic.subject = BaselineSubject(key: key, text: subject)
+                diagnostic.subject = BaselineSubject(key: key, text: subject ?? message)
                 diagnostics.append(diagnostic)
             }
 
             if source != projectSource {
-                add(
-                    Rules.sourceLanguageMismatch, "Catalog sourceLanguage is \"\(source)\" but the project source language is \"\(projectSource)\"", key: nil,
-                    subject: "\(source), project \(projectSource)")
+                add(Rules.sourceLanguageMismatch, "Catalog sourceLanguage is \"\(source)\" but the project source language is \"\(projectSource)\"", key: nil)
             }
 
             var manualKeys: [String] = []
@@ -358,19 +359,19 @@ public struct Linter {
             for (key, entry) in catalog.entries {
                 if entry.isManual { manualKeys.append(key) }
                 if entry.isStale {
-                    add(Rules.unusedKey, "Key \"\(key)\" is no longer referenced in code (extractionState: stale)", key: key)
+                    add(Rules.unusedKey, "Key \"\(key)\" is no longer referenced in code (extractionState: stale)", key: key, subject: "unused")
                     continue
                 }
                 if entry.isManual, checksReferences, !isReferenced(key, in: references) {
                     add(
                         Rules.unusedKey,
                         "Key \"\(key)\" is not referenced by any Swift file that uses this catalog; remove it (l10n-agent keys remove), or list its prefix under keys.dynamicPrefixes if code builds it at runtime",
-                        key: key)
+                        key: key, subject: "unused")
                 }
                 if entry.isManual, project.config.semanticKeys {
                     let violations = project.config.keys.violations(for: key)
                     if !violations.isEmpty {
-                        add(Rules.keyStyle, "Key \"\(key)\" \(violations.joined(separator: "; "))", key: key, subject: violations.joined(separator: "; "))
+                        add(Rules.keyStyle, "Key \"\(key)\" \(violations.joined(separator: "; "))", key: key)
                     }
                 }
                 guard entry.shouldTranslate else { continue }
@@ -378,12 +379,12 @@ public struct Linter {
                 guard sourceNode.hasTranslatableText(fallback: key) else { continue }
 
                 if entry.comment?.trimmingCharacters(in: .whitespaces).isEmpty ?? true {
-                    add(Rules.missingComment, "Key \"\(key)\" has no comment for translators", key: key)
+                    add(Rules.missingComment, "Key \"\(key)\" has no comment for translators", key: key, subject: "no comment")
                 }
                 if sourceNode.variations.isEmpty, sourceNode.substitutions.isEmpty, let hint = Self.catalogPluralHint(sourceNode.stringUnit?.value ?? key) {
                     add(
                         Rules.catalogPluralCandidate, "Key \"\(key)\" counts something (\"\(hint)\"); add a plural variation (Vary by Plural) instead of one text for every count",
-                        key: key, subject: hint)
+                        key: key)
                 }
 
                 let currentFingerprint = FingerprintStore.sourceFingerprint(sourceNode)
@@ -414,29 +415,29 @@ public struct Linter {
                     for (name, substitution) in target.substitutions.sorted(by: { $0.key < $1.key }) {
                         guard let expected = sourceNode.substitutions[name] else { continue }
                         if substitution.argNum != expected.argNum || substitution.formatSpecifier != expected.formatSpecifier {
-                            let problem =
-                                "substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))"
                             add(
-                                Rules.formatMismatch, "Translation \(locale) of \"\(key)\": \(problem)", key: key, locales: [locale], subject: "\(locale): \(problem)")
+                                Rules.formatMismatch,
+                                "Translation \(locale) of \"\(key)\": substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))",
+                                key: key, locales: [locale])
                         }
                     }
                     for leaf in populatedLeaves {
                         guard let match = FormatParity.sourceLeaf(for: leaf.path, in: sourceNode) else { continue }
-                        if let problem = FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: match.isPluralCase && leaf.path.last != "other") {
+                        let allowsOmission = match.isPluralCase && leaf.path.last != "other"
+                        if let problem = FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: allowsOmission) {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            // `problem` is only the first one of the translation.
+                            let message = "Translation \(locale)\(place) of \"\(key)\": \(problem)"
+                            // The message names only the first problem; these decide about the others.
                             let used = [leaf.unit.value, match.leaf.value].map {
                                 FormatSpecifier.tokens(in: $0).filter { $0.kind != .percentLiteral }.map(\.text).joined(separator: " ")
                             }
                             add(
-                                Rules.formatMismatch, "Translation \(locale)\(place) of \"\(key)\": \(problem)", key: key, locales: [locale],
-                                subject: "\(locale)\(place): \"\(used[0])\" for \"\(used[1])\"")
+                                Rules.formatMismatch, message, key: key, locales: [locale],
+                                subject: "\(message) (\(used[0]) for \(used[1])\(allowsOmission ? ", may omit arguments" : ""))")
                         }
                         if let problem = FormatParity.wrapperProblem(source: match.leaf.value, target: leaf.unit.value) {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            add(
-                                Rules.malformedTranslation, "Translation \(locale)\(place) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale],
-                                subject: "\(locale)\(place): \(problem)")
+                            add(Rules.malformedTranslation, "Translation \(locale)\(place) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale])
                         }
                         if leaf.unit.value == match.leaf.value, leaf.unit.value.contains(" "), leaf.unit.value.contains(where: \.isLetter) {
                             if !identical.contains(locale) { identical.append(locale) }
@@ -454,18 +455,18 @@ public struct Linter {
                         if !violating.isEmpty {
                             let place = violating.map(\.label).filter { !$0.isEmpty }
                             let scope = place.isEmpty ? "" : " (\(place.joined(separator: ", ")))"
-                            add(
-                                Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale],
-                                subject: "\(locale)\(scope): \(term) = \(required.forms.sorted().joined(separator: " or "))")
+                            add(Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale])
                         }
                     }
                 }
 
                 if !missing.isEmpty {
-                    add(Rules.missingTranslation, "Key \"\(key)\" is missing translations for \(missing.joined(separator: ", "))", key: key, locales: missing, fixable: true)
+                    add(
+                        Rules.missingTranslation, "Key \"\(key)\" is missing translations for \(missing.joined(separator: ", "))", key: key, locales: missing, fixable: true,
+                        subject: "missing")
                 }
                 if !review.isEmpty {
-                    add(Rules.needsReview, "Key \"\(key)\" needs review in \(review.joined(separator: ", "))", key: key, locales: review)
+                    add(Rules.needsReview, "Key \"\(key)\" needs review in \(review.joined(separator: ", "))", key: key, locales: review, subject: "needs review")
                 }
                 if !stale.isEmpty {
                     add(
@@ -473,20 +474,21 @@ public struct Linter {
                         subject: "source \(currentFingerprint)")
                 }
                 if !identical.isEmpty {
-                    add(Rules.untranslatedCopy, "Translation of \"\(key)\" is identical to the source in \(identical.joined(separator: ", "))", key: key, locales: identical)
+                    add(
+                        Rules.untranslatedCopy, "Translation of \"\(key)\" is identical to the source in \(identical.joined(separator: ", "))", key: key, locales: identical,
+                        subject: "identical")
                 }
             }
 
             // Symbol checks only apply where Xcode actually generates symbols for this catalog.
             if project.usesSymbols(for: catalog.url) {
                 for key in manualKeys where SymbolNaming.symbol(for: key) == .reserved {
-                    add(Rules.symbolCollision, "Key \"\(key)\" is too close to a Swift keyword to generate a symbol", key: key, subject: "reserved")
+                    add(Rules.symbolCollision, "Key \"\(key)\" is too close to a Swift keyword to generate a symbol", key: key)
                 }
                 for group in SymbolNaming.collisions(among: manualKeys) {
                     let name = SymbolNaming.bareName(for: group[0]) ?? ""
-                    let names = group.map { "\"\($0)\"" }.joined(separator: ", ")
                     for key in group {
-                        add(Rules.symbolCollision, "Keys \(names) all generate the symbol .\(name)", key: key, subject: names)
+                        add(Rules.symbolCollision, "Keys \(group.map { "\"\($0)\"" }.joined(separator: ", ")) all generate the symbol .\(name)", key: key)
                     }
                 }
             }

@@ -98,6 +98,16 @@ struct BaselineTests {
         #expect(try Self.lint(root, url).diagnostics.map(\.message) == ["Key \"home.gone\" is not defined in Other.xcstrings"])
     }
 
+    @Test func anInterpolationIsNotItsEscapedText() throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "Welcome back", with: #"Welcome \\(name)"#) }
+        _ = try Self.write(root, url)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: #"\\(name)"#, with: #"\(name)"#) }
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.textAsKey.id])
+    }
+
     @Test func onlyNewCatalogFindingsAreReported() throws {
         func entry(_ translations: [String: [String: Any]]) -> [String: Any] { ["home.title": TestSupport.manual("Home %@", translations: translations)] }
         let de = TestSupport.unit("Start %@")
@@ -146,17 +156,34 @@ struct BaselineTests {
         #expect(try Self.lint(root, url).diagnostics.isEmpty)
         try Self.setCatalog(root, entry("Start %d %f"))
         #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.formatMismatch.id])
+
+        // The same texts, but only a plural case may leave out an argument.
+        func plural(_ source: [String: Any], _ de: [String: Any]) -> [String: Any] { ["home.title": TestSupport.entry(["en": source, "de": de])] }
+        for text in ["Start %#@EXTRA@", "Start %d"] {
+            let de = TestSupport.variation("plural", ["one": text, "other": "Starts %@ %@"])
+            try Self.setCatalog(root, plural(TestSupport.variation("plural", ["one": "Home %@ %@", "other": "Homes %@ %@"]), de))
+            _ = try Self.write(root, url)
+            #expect(try Self.lint(root, url).diagnostics.isEmpty)
+            try Self.setCatalog(root, plural(TestSupport.unit("Homes %@ %@"), TestSupport.unit(text)))
+            #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.formatMismatch.id])
+        }
+        try Self.setCatalog(root, plural(TestSupport.variation("plural", ["one": "Home %@", "other": "Homes %@"]), TestSupport.unit("Start %#@EXTRA@")))
+        _ = try Self.write(root, url)
+        try Self.setCatalog(root, plural(TestSupport.unit("Homes %@"), TestSupport.unit("Start %#@EXTRA@")))
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.formatMismatch.id])
     }
 
     @Test func aChangedGlossaryTermIsNew() throws {
         let entries = ["home.title": TestSupport.manual("Folder", translations: ["de": TestSupport.unit("Mappe")])]
         let (root, url) = try Self.makeProject(locales: "de", entries: entries)
         defer { try? FileManager.default.removeItem(at: root) }
-        try Self.edit(root, ".l10n-agent.yml") { $0 + "glossary: { Folder: { de: Ordner } }\n" }
+        try Self.edit(root, ".l10n-agent.yml") { $0 + "glossary: { Folder: { de: [Ordner, Verzeichnis] } }\n" }
         _ = try Self.write(root, url)
         #expect(try Self.lint(root, url).diagnostics.isEmpty)
-        try Self.edit(root, ".l10n-agent.yml") { $0.replacingOccurrences(of: "Ordner", with: "Verzeichnis") }
-        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.glossary.id])
+        for forms in ["Verzeichnis", "Ordner or Verzeichnis"] {
+            try Self.edit(root, ".l10n-agent.yml") { $0.replacing(/de: .* } }/, with: "de: \(forms) } }") }
+            #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.glossary.id])
+        }
     }
 
     @Test func entriesATableLacksAreFindingsOfThatTable() throws {
@@ -195,7 +222,9 @@ struct BaselineTests {
         #expect(try Data(contentsOf: url) == recorded)
         guard config.isEmpty else {
             // Turned off, it cannot be reported, so the run must not pass.
-            #expect(throws: L10nError.self) { try Self.lint(root, url) }
+            for rules in [nil, ["L10N100"], ["catalog-parse"]] as [Set<String>?] {
+                #expect(throws: L10nError.self) { try Self.lint(root, url, LintOptions(rules: rules)) }
+            }
             return
         }
         let report = try Self.lint(root, url)

@@ -106,6 +106,16 @@ public struct StringSite: Equatable, Sendable, Codable {
         }.joined()
     }
 
+    /// Like `displayText`, but `\(name)` in the text itself (`"\\(name)"`) does not look like an interpolation.
+    var unambiguousText: String {
+        segments.map {
+            switch $0 {
+            case .text(let text): return text.replacingOccurrences(of: "\\", with: "\\\\")
+            case .expression(let expression): return "\\(\(expression))"
+            }
+        }.joined()
+    }
+
     public var staticText: String {
         segments.compactMap { if case .text(let text) = $0 { return text } else { return nil } }.joined()
     }
