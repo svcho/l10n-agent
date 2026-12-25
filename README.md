@@ -109,7 +109,7 @@ Saved plans are treated as untrusted input. `apply` re-scans every file and take
 | Command | Purpose |
 |---|---|
 | `lint [--format text\|xcode\|json\|sarif] [--rules …] [--files …] [--fail-on error\|warning\|info\|off] [--baseline <file>]` | Report findings. Exit code 1 when a finding reaches `--fail-on` (default `warning`, so unlocalized text and missing or stale translations fail; info never does). With `--baseline`, only findings that the file does not list are reported and can fail. |
-| `lint --write-baseline <file>` | Record all current findings of the project for `--baseline` (see [Failing on new findings only](#failing-on-new-findings-only)). |
+| `lint --print-baseline > <file>` | Print a file for `--baseline` that lists all current findings of the project (see [Failing on new findings only](#failing-on-new-findings-only)). |
 | `fix [--apply] [--include-review] [--llm-keys] [--plan-out plan.json] [--plan plan.json] [--ids …] [--files …]` | Preview or apply code + catalog fixes. `--llm-keys` asks the local model for better key names and comments. Plans can be saved, edited and applied later; apply refuses if a file changed in between. |
 | `translate [--locale …] [--key …] [--catalog …] [--model …] [--batch-size N] [--dry-run]` | Translate missing and stale strings with the local model. Repeated locales count once. A dry run also says when the real run would be refused (for example a cloud model without the opt-in). |
 | `set-translation --key K --locale L (--value V \| --form one=… --form other=…) [--catalog C] [--replace-approved]`, or `--file t.json` | Write translations you made yourself. Same validation as MCP `l10n_set_translations`; written as `needs_review`. Your format specifiers are kept as written and checked against the source (index, conversion and length of every use, so `%d` or `%hhd` for `%lld` is refused while flags, width and precision may change; no mixed positional and sequential forms; `*` widths only in the source's order); a mismatch is refused, never rewritten. Plural form names must be categories of the locale. Approved entries are never overwritten, except a plain approved value with the explicit `--replace-approved` (for a broken value; it then needs review again). |
@@ -170,7 +170,7 @@ Rule severities can be changed or turned off in `.l10n-agent.yml` under `rules:`
 An app that already has findings can still use `lint` as a gate. Record what is there once, commit the file, and pass it to every run:
 
 ```bash
-l10n-agent lint --write-baseline l10n-baseline.json
+l10n-agent lint --print-baseline > l10n-baseline.json
 l10n-agent lint --baseline l10n-baseline.json
 ```
 
@@ -178,9 +178,9 @@ Recorded findings, errors included, no longer appear in any output format and do
 
 - A finding is recognized by its file, rule, and text or key, not by its line, so edits elsewhere in a file do not bring it back. Moving or renaming the file does.
 - These count as new: one more copy of a recorded text in the same file (all copies are listed, since nothing tells which one is new), a recorded key that is missing, stale or waiting for review in one more locale, other format specifiers in a broken translation, a changed glossary term, and another source edit after a stale translation was recorded. Replacing one copy of a text with another in the same file does not.
-- A catalog that cannot be parsed (L10N100) is always reported, and no baseline is written while there is one. If you turned that rule off, `lint --baseline` stops with exit code 2 instead.
-- When recorded findings are fixed, `lint` tells how many entries are outdated. Once it passes, write the baseline again to drop them, so that they fail if they come back. Writing it while `lint` fails would record the new findings too.
-- `--write-baseline` checks the whole project, so it does not take `--files`, `--rules`, `--catalogs-only` or `--code-only`. The file must be a `.json` file other than `fingerprints.json`, in a folder that exists. An earlier baseline is replaced, any other file is not. A missing or damaged baseline stops `lint` with exit code 2.
+- A catalog that cannot be parsed (L10N100) is always reported, and no baseline is printed while there is one. If you turned that rule off, `lint --baseline` stops with exit code 2 instead.
+- When recorded findings are fixed, `lint` tells how many entries are outdated. Once it passes, print the baseline again to drop them, so that they fail if they come back. Printing it while `lint` fails would record the new findings too.
+- `--print-baseline` checks the whole project, so it takes no other `lint` options. `lint` itself writes no file; `>` replaces whatever file you name, even when the command then fails, so keep the baseline in git. A missing, empty or damaged baseline stops `lint` with exit code 2.
 
 ## Translating with a local model
 

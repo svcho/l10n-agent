@@ -478,9 +478,15 @@ public struct Linter {
                     add(Rules.needsReview, "Key \"\(key)\" needs review in \(review.joined(separator: ", "))", key: key, locales: review, subject: "needs review")
                 }
                 if !stale.isEmpty {
+                    // What the fingerprint covers, but as separate values: joined, two sources can read the same.
+                    let leaves = sourceNode.leaves
+                    let texts = leaves.flatMap { leaf -> [String?] in leaf.path + [nil, leaf.unit.value] }
+                    let substitutions = sourceNode.substitutions.sorted { $0.key < $1.key }.flatMap { name, substitution -> [String?] in
+                        [name, substitution.argNum.map(String.init), substitution.formatSpecifier]
+                    }
                     add(
                         Rules.staleTranslation, "Source of \"\(key)\" changed since it was translated to \(stale.joined(separator: ", "))", key: key, locales: stale, fixable: true,
-                        subject: "source \(currentFingerprint)")
+                        subject: "source changed", values: [String(leaves.count)] + texts + substitutions)
                 }
                 if !identical.isEmpty {
                     add(

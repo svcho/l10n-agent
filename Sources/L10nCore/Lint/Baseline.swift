@@ -152,7 +152,7 @@ public struct LintBaseline: Sendable {
 
     public static func load(_ url: URL) throws -> LintBaseline {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw L10nError.notFound("The lint baseline \(url.path) does not exist; create it with `l10n-agent lint --write-baseline <file>`")
+            throw L10nError.notFound("The lint baseline \(url.path) does not exist; create it with `l10n-agent lint --print-baseline > <file>`")
         }
         do {
             return try LintBaseline(data: Data(contentsOf: url))
@@ -161,73 +161,13 @@ public struct LintBaseline: Sendable {
         }
     }
 
-    /// Replaces only a valid baseline that is still the file just checked: the project lock does
-    /// not keep other programs from saving here.
-    private func save(to url: URL, root: URL) throws {
-        let data = serialized()
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            // Lint would read the new file as whatever the link stands for, such as the fingerprints.
-            if let link = Self.link(to: url, in: root) {
-                throw L10nError.config("no baseline written, since \(link.path) is a link to \(url.path); choose another file, or remove the link")
-            }
-            guard try AtomicFile.create(data, at: url) else { throw L10nError.config("\(url.path) was not replaced, since it appeared just now") }
-            return
+    /// The baseline file for every current finding of the project, and how many it lists. Only the
+    /// caller decides where it goes: `lint` never writes files.
+    public static func record(project: Project) throws -> (file: Data, recorded: Int) {
+        let (report, unreadable) = try Linter(project: project).collect(LintOptions())
+        guard unreadable.isEmpty else {
+            throw L10nError.config("no baseline recorded, since findings of these catalogs are unknown until they can be parsed: \(unreadable.joined(separator: ", "))")
         }
-        guard let existing = try? Data(contentsOf: url), (try? LintBaseline(data: existing)) != nil else {
-            throw L10nError.config("\(url.path) was not replaced, since it is not a valid lint baseline; choose another file, or delete it first")
-        }
-        guard (try? Data(contentsOf: url)) == existing else { throw L10nError.config("\(url.path) was not replaced, since it changed just now") }
-        try AtomicFile.write(data, to: url)
-    }
-
-    /// A symbolic link in the project that leads to `url`, where nothing exists yet.
-    private static func link(to url: URL, in root: URL) -> URL? {
-        let files = FileManager.default
-        /// The folder itself, however its path is spelled.
-        func folder(_ url: URL) -> [NSNumber]? {
-            guard let attributes = try? files.attributesOfItem(atPath: url.deletingLastPathComponent().path + "/.") else { return nil }
-            return [attributes[.systemNumber], attributes[.systemFileNumber]].compactMap { $0 as? NSNumber }
-        }
-        let destination = folder(url)
-        // The folder of the fingerprints may be a link out of the project, which is not searched.
-        var links = [FingerprintStore.path(root: root)]
-        let entries = files.enumerator(at: root.resolvingSymlinksInPath(), includingPropertiesForKeys: nil)
-        while let entry = entries?.nextObject() as? URL {
-            if (try? files.destinationOfSymbolicLink(atPath: entry.path)) != nil { links.append(entry) }
-        }
-        for link in links {
-            var target = link
-            // As many links in a row as the system follows.
-            for _ in 0..<32 {
-                guard let next = try? files.destinationOfSymbolicLink(atPath: target.path) else { break }
-                // Not standardized: `..` after a linked folder is the parent of the folder it leads to.
-                target = URL(fileURLWithPath: next.hasPrefix("/") ? next : target.deletingLastPathComponent().path + "/" + next)
-                if target.lastPathComponent.caseInsensitiveCompare(url.lastPathComponent) == .orderedSame, folder(target) == destination { return link }
-            }
-        }
-        return nil
-    }
-
-    /// Records every current finding of the project in `url` and returns the report that
-    /// linting with this baseline gives, and how many findings it recorded.
-    public static func write(project: Project, to url: URL) throws -> (report: LintReport, recorded: Int) {
-        // Replacing a symlink itself would fail.
-        let url = url.resolvingSymlinksInPath()
-        // A new file must not become a catalog, the config, source code or the fingerprints.
-        guard url.pathExtension.lowercased() == "json", url.lastPathComponent.lowercased() != FingerprintStore.path(root: project.root).lastPathComponent else {
-            throw L10nError.config("a lint baseline must be a .json file, and not named fingerprints.json: \(url.path)")
-        }
-        guard FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path) else {
-            throw L10nError.notFound("The folder \(url.deletingLastPathComponent().path) does not exist")
-        }
-        return try ProjectLock.withLock(root: project.root) {
-            let (report, unreadable) = try Linter(project: project).collect(LintOptions())
-            guard unreadable.isEmpty else {
-                throw L10nError.config("no baseline written, since findings of these catalogs are unknown until they can be parsed: \(unreadable.joined(separator: ", "))")
-            }
-            let baseline = LintBaseline(report.diagnostics)
-            try baseline.save(to: url, root: project.root)
-            return (baseline.filter(report, complete: true), report.diagnostics.count)
-        }
+        return (LintBaseline(report.diagnostics).serialized(), report.diagnostics.count)
     }
 }

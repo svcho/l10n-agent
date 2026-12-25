@@ -63,7 +63,7 @@ struct Lint: AsyncParsableCommand {
         abstract: "Report unlocalized code and catalog problems.",
         discussion: """
             To fail only on new findings in a project that already has some, record them once and commit the file:
-              l10n-agent lint --write-baseline l10n-baseline.json
+              l10n-agent lint --print-baseline > l10n-baseline.json
               l10n-agent lint --baseline l10n-baseline.json
             """)
 
@@ -78,22 +78,21 @@ struct Lint: AsyncParsableCommand {
             "Exit non-zero when a finding has at least this severity: error, warning (default; includes missing and stale translations and unlocalized text), info, off (never fail)."
     ) var failOn: Severity = .warning
     @Option(help: "Leave out the findings recorded in this file, so only new ones are reported and fail.") var baseline: String?
-    @Option(help: "Record all current findings in this file for --baseline. Checks the whole project.") var writeBaseline: String?
+    @Flag(help: "Print a file for --baseline that lists all current findings of the whole project.") var printBaseline = false
 
     func validate() throws {
-        if writeBaseline != nil, baseline != nil || !rules.isEmpty || !files.isEmpty || catalogsOnly || codeOnly {
-            throw ValidationError("--write-baseline records the whole project; it cannot be combined with --baseline, --rules, --files, --catalogs-only or --code-only.")
+        if printBaseline, baseline != nil || !rules.isEmpty || !files.isEmpty || catalogsOnly || codeOnly || format != .text || failOn != .warning {
+            throw ValidationError("--print-baseline records the whole project; it cannot be combined with other lint options.")
         }
     }
 
     func run() async throws {
         try await execute {
             let project = try global.project()
-            if let writeBaseline {
-                let result = try LintBaseline.write(project: project, to: URL(fileURLWithPath: writeBaseline))
-                FileHandle.standardError.write(Data("Recorded \(result.recorded) finding(s) in \(writeBaseline).\n".utf8))
-                let output = Reporter.render(result.report, format: format, root: project.root)
-                if !output.isEmpty { print(output) }
+            if printBaseline {
+                let (file, recorded) = try LintBaseline.record(project: project)
+                try FileHandle.standardOutput.write(contentsOf: file)
+                FileHandle.standardError.write(Data("Recorded \(recorded) finding(s).\n".utf8))
                 return 0
             }
             let known = try baseline.map { try LintBaseline.load(URL(fileURLWithPath: $0)) }

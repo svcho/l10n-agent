@@ -29,8 +29,11 @@ struct BaselineTests {
         try Linter(project: Project.discover(root: root)).run(options, baseline: LintBaseline.load(baseline))
     }
 
-    static func write(_ root: URL, _ baseline: URL) throws -> (report: LintReport, recorded: Int) {
-        try LintBaseline.write(project: Project.discover(root: root), to: baseline)
+    /// As `lint --print-baseline > file` does, and how many findings it recorded.
+    static func write(_ root: URL, _ baseline: URL) throws -> Int {
+        let (file, recorded) = try LintBaseline.record(project: Project.discover(root: root))
+        try file.write(to: baseline)
+        return recorded
     }
 
     static func edit(_ root: URL, _ path: String, _ change: (String) -> String) throws {
@@ -50,10 +53,8 @@ struct BaselineTests {
         #expect(before.exitCode(failOn: .warning) == 1)
         #expect(before.summary.baselined == nil)
 
-        let written = try Self.write(root, url)
-        #expect(written.recorded == before.diagnostics.count)
+        #expect(try Self.write(root, url) == before.diagnostics.count)
         let report = try Self.lint(root, url)
-        #expect(report == written.report)
         #expect(report.diagnostics.isEmpty)
         #expect(report.exitCode(failOn: .info) == 0)
         #expect(report.summary.baselined == before.diagnostics.count)
@@ -143,6 +144,23 @@ struct BaselineTests {
         _ = try Self.write(root, url)
         #expect(try Self.lint(root, url).diagnostics.isEmpty)
         try Self.setCatalog(root, entry("Leave"))
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.staleTranslation.id])
+
+        // Two sources with the same fingerprint, since that joins the texts.
+        func plural(_ one: String, _ other: String) -> [String: Any] {
+            ["home.title": TestSupport.entry(["en": TestSupport.variation("plural", ["one": one, "other": other]), "de": TestSupport.unit("Start")])]
+        }
+        func fingerprint() throws -> String? {
+            let catalog = try StringCatalog.load(root.appendingPathComponent("App/Localizable.xcstrings"))
+            return catalog.entry("home.title")?.localization("en").map(FingerprintStore.sourceFingerprint)
+        }
+        let joint = "\u{1E}variations/plural/other="
+        try Self.setCatalog(root, plural("a", "b\(joint)c"))
+        _ = try Self.write(root, url)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        let before = try #require(try fingerprint())
+        try Self.setCatalog(root, plural("a\(joint)b", "c"))
+        #expect(try fingerprint() == before)
         #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.staleTranslation.id])
     }
 
@@ -248,12 +266,10 @@ struct BaselineTests {
         let (root, url) = try Self.makeProject()
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try Self.write(root, url)
-        let recorded = try Data(contentsOf: url)
         try Self.edit(root, ".l10n-agent.yml") { $0 + config }
         try Self.edit(root, "App/Localizable.xcstrings") { _ in "<<<<<<< HEAD" }
 
         #expect(throws: L10nError.self) { try Self.write(root, url) }
-        #expect(try Data(contentsOf: url) == recorded)
         guard config.isEmpty else {
             // Turned off, it cannot be reported, so the run must not pass.
             for rules in [nil, ["L10N100"], ["catalog-parse"]] as [Set<String>?] {
@@ -268,91 +284,6 @@ struct BaselineTests {
         // Not even when the file names one.
         let forged = #"{"findings": {"App/Localizable.xcstrings": {"L10N100": [{}]}}, "version": 1}"#
         #expect(try LintBaseline(data: Data(forged.utf8)).filter(report, complete: false).diagnostics.count == report.diagnostics.count)
-    }
-
-    @Test func otherFilesAreNeverReplaced() throws {
-        let (root, url) = try Self.makeProject()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let catalog = root.appendingPathComponent("App/Localizable.xcstrings")
-        let before = try Data(contentsOf: catalog)
-        #expect(throws: L10nError.self) { try Self.write(root, catalog) }
-        #expect(try Data(contentsOf: catalog) == before)
-        #expect(throws: L10nError.self) { try Self.write(root, root) }
-
-        // A link to a baseline keeps being a link.
-        _ = try Self.write(root, url)
-        let link = root.appendingPathComponent("link.json")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
-        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "Welcome back", with: "Hello there") }
-        _ = try Self.write(root, link)
-        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == url.path)
-        #expect(try Self.lint(root, url).diagnostics.isEmpty)
-    }
-
-    @Test(arguments: [".l10n-agent/fingerprints.json", ".l10n-agent/Fingerprints.JSON", "App/Settings.xcstrings", "App/New.swift", "App/baseline"])
-    func filesTheToolReadsAreNeverCreated(path: String) throws {
-        let (root, _) = try Self.makeProject()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let before = try Linter(project: Project.discover(root: root)).run()
-        let url = root.appendingPathComponent(path)
-        #expect(throws: L10nError.self) { try Self.write(root, url) }
-        #expect(!FileManager.default.fileExists(atPath: url.path))
-        #expect(try Linter(project: Project.discover(root: root)).run() == before)
-    }
-
-    /// Links that lead nowhere until the baseline exists.
-    @Test(
-        arguments: [".l10n-agent/fingerprints.json", "App/Settings.xcstrings", ".l10n-agent.yml"],
-        ["l10n-baseline.json", "App/../L10N-baseline.json", "linked/../l10n-baseline.json", "hop.json"])
-    func aBaselineNeverBecomesAFileTheToolReads(link: String, target: String) throws {
-        let (root, url) = try Self.makeProject()
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("linked").path, withDestinationPath: "App")
-        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("hop.json").path, withDestinationPath: "l10n-baseline.json")
-        let link = root.appendingPathComponent(link)
-        try? FileManager.default.removeItem(at: link)
-        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: root.path + "/" + target)
-        let before = try Linter(project: Project.discover(root: root)).run()
-        #expect(!before.diagnostics.isEmpty)
-        #expect(throws: L10nError.self) { try Self.write(root, url) }
-        #expect(!FileManager.default.fileExists(atPath: url.path))
-        #expect(try Linter(project: Project.discover(root: root)).run() == before)
-    }
-
-    @Test func linkedProjectsAndStateFoldersAreSearchedToo() throws {
-        let (root, url) = try Self.makeProject()
-        let outside = try TestSupport.makeProject(["state/keep": ""])
-        defer { for folder in [root, outside] { try? FileManager.default.removeItem(at: folder) } }
-        let alias = outside.appendingPathComponent("alias")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
-        let catalog = root.appendingPathComponent("App/Settings.xcstrings")
-        try FileManager.default.createSymbolicLink(at: catalog, withDestinationURL: url)
-        #expect(throws: L10nError.self) { try Self.write(alias, alias.appendingPathComponent("l10n-baseline.json")) }
-        try FileManager.default.removeItem(at: catalog)
-
-        let state = root.appendingPathComponent(".l10n-agent")
-        try? FileManager.default.removeItem(at: state)
-        try FileManager.default.createSymbolicLink(at: state, withDestinationURL: outside.appendingPathComponent("state"))
-        let fingerprints = outside.appendingPathComponent("state/fingerprints.json")
-        try FileManager.default.createSymbolicLink(at: fingerprints, withDestinationURL: url)
-        #expect(throws: L10nError.self) { try Self.write(root, url) }
-        #expect(!FileManager.default.fileExists(atPath: url.path))
-
-        try FileManager.default.removeItem(at: fingerprints)
-        _ = try Self.write(root, url)
-        #expect(try Self.lint(root, url).diagnostics.isEmpty)
-    }
-
-    @Test func missingFoldersAreNotCreated() throws {
-        let (root, _) = try Self.makeProject()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let state = root.appendingPathComponent(".l10n-agent")
-        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(atPath: state.appendingPathComponent("fingerprints.json").path, withDestinationPath: "../reports")
-        #expect(throws: L10nError.self) { try Self.write(root, root.appendingPathComponent("reports/baseline.json")) }
-        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("reports").path))
-        #expect(try !Linter(project: Project.discover(root: root)).run().diagnostics.isEmpty)
     }
 
     @Test(arguments: [
