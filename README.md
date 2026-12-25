@@ -180,7 +180,7 @@ Recorded findings, errors included, no longer appear in any output format and do
 - These count as new: one more copy of a recorded text in the same file (all copies are listed, since nothing tells which one is new), a recorded key that is missing, stale or waiting for review in one more locale, other format specifiers in a broken translation, a changed glossary term, and another source edit after a stale translation was recorded. Replacing one copy of a text with another in the same file does not.
 - A catalog that cannot be parsed (L10N100) is always reported, and no baseline is printed while there is one. If you turned that rule off, `lint --baseline` stops with exit code 2 instead.
 - When recorded findings are fixed, `lint` tells how many entries are outdated. Once it passes, print the baseline again to drop them, so that they fail if they come back. Printing it while `lint` fails would record the new findings too.
-- `--print-baseline` checks the whole project, so it takes no other `lint` options. `lint` itself writes no file; `>` replaces whatever file you name, even when the command then fails, so keep the baseline in git. A missing, empty or damaged baseline stops `lint` with exit code 2.
+- `--print-baseline` checks the whole project and prints only the baseline, so it refuses options that would narrow the check or change the output or exit code. `lint` itself writes no file; `>` replaces whatever file you name, even when the command then fails, so keep the baseline in git. A missing, empty or damaged baseline stops `lint` with exit code 2.
 
 ## Translating with a local model
 
