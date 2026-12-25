@@ -292,8 +292,6 @@ struct BaselineTests {
         #"{"findings": {"A.swift": {"L10N001": [{"text": 1}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"count": 0}]}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"locales": [1]}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"values": [1]}]}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"text": "a"}, {"text": "a"}]}}, "version": 1}"#,
-        #"{"extra": "# + String(repeating: "[", count: 20_000) + String(repeating: "]", count: 20_000) + #", "findings": {}, "version": 1}"#,
-        #"{"extra": "# + String(repeating: "[", count: 500) + String(repeating: "]", count: 500) + #", "findings": {}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"text": "H\u+065llo"}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"text": "\u-000"}]}}, "version": 1}"#,
     ])
     func malformedBaselinesAreRefused(content: String) throws {
@@ -302,6 +300,12 @@ struct BaselineTests {
         #expect(throws: L10nError.self) { try LintBaseline.load(url) }
         try content.write(to: url, atomically: true, encoding: .utf8)
         #expect(throws: L10nError.self) { try LintBaseline.load(url) }
+    }
+
+    @Test(arguments: [500, 20_000])
+    func nestedBaselinesAreRefused(depth: Int) {
+        let nested = String(repeating: "[", count: depth) + String(repeating: "]", count: depth)
+        #expect(throws: LintBaseline.Malformed.self) { try LintBaseline(data: Data("{\"extra\": \(nested), \"findings\": {}, \"version\": 1}".utf8)) }
     }
 
     @Test func everyTextSurvivesTheFile() throws {
