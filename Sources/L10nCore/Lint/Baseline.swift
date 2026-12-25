@@ -113,6 +113,8 @@ public struct LintBaseline: Sendable {
         func malformed(_ detail: String) -> Malformed { Malformed(description: "it is not a valid lint baseline (\(detail))") }
         let root: JSONValue
         do { root = try JSONParser.parse(data) } catch { throw malformed("\(error)") }
+        // The parser, which also reads catalogs, takes `\u+065` for an escape; a damaged text must not hide a finding.
+        guard (try? JSONSerialization.jsonObject(with: data)) != nil else { throw malformed("invalid JSON") }
         // Another program's file may have these two fields too.
         guard root.objectValue?.members.count == 2 else { throw malformed("expected only \"findings\" and \"version\"") }
         guard root["version"] == .number("1") else { throw malformed("missing or unsupported \"version\"") }

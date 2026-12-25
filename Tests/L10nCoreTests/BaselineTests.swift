@@ -292,6 +292,7 @@ struct BaselineTests {
         #"{"findings": {"A.swift": {"L10N001": [{"text": 1}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"count": 0}]}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"locales": [1]}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"values": [1]}]}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"text": "a"}, {"text": "a"}]}}, "version": 1}"#,
+        #"{"findings": {"A.swift": {"L10N001": [{"text": "H\u+065llo"}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"text": "\u-000"}]}}, "version": 1}"#,
     ])
     func malformedBaselinesAreRefused(content: String) throws {
         let (root, url) = try Self.makeProject()
@@ -299,6 +300,14 @@ struct BaselineTests {
         #expect(throws: L10nError.self) { try LintBaseline.load(url) }
         try content.write(to: url, atomically: true, encoding: .utf8)
         #expect(throws: L10nError.self) { try LintBaseline.load(url) }
+    }
+
+    @Test func everyTextSurvivesTheFile() throws {
+        let scalars = (0...0x2FF).compactMap(Unicode.Scalar.init) + ["\u{2028}", "\u{FEFF}", "\u{FFFF}", "\u{1F600}", "\u{10FFFF}"]
+        var diagnostic = Diagnostic(rule: Rules.textAsKey, severity: .warning, message: "", file: "A \"b\"\\c.swift", line: 1)
+        diagnostic.subject = BaselineSubject(key: "", text: scalars.map { String(Character($0)) }.joined(), values: scalars.map { String(Character($0)) } + [nil, ""])
+        let baseline = LintBaseline([diagnostic])
+        #expect(try LintBaseline(data: baseline.serialized()).records == baseline.records)
     }
 
     @Test func textsAreComparedByBytes() throws {
