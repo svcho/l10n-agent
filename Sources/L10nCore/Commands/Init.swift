@@ -15,8 +15,12 @@ public enum InitCommand {
         try await run(root: root, model: model, force: force, allowRemote: allowRemote, appleAvailable: { AppleFoundationChatModel.isAvailableOnThisMachine })
     }
 
-    /// `appleAvailable` is a test seam for the on-device model check.
-    static func run(root: URL, model: String?, force: Bool, allowRemote: Bool, appleAvailable: () -> Bool) async throws -> InitResult {
+    /// `installedModels` and `appleAvailable` are test seams for the model detection.
+    static func run(
+        root: URL, model: String?, force: Bool, allowRemote: Bool,
+        installedModels: (URL) async throws -> [OllamaChatModel.InstalledModel] = { try await OllamaChatModel.installedModels(baseURL: $0) },
+        appleAvailable: () -> Bool
+    ) async throws -> InitResult {
         let project = try Project.discover(root: root)
         let configURL = project.root.appendingPathComponent(L10nConfig.fileName)
         var notes: [String] = []
@@ -28,15 +32,14 @@ public enum InitCommand {
         let catalogs = try project.loadCatalogs()
         let locales = project.targetLocales(catalogs: catalogs)
         var detectedModel = model
-        let apple = needsConfig && model == nil && appleAvailable()
         if needsConfig, detectedModel == nil, let baseURL = URL(string: project.config.translator.baseURL), HTTP.isLocal(baseURL),
-            let installed = try? await OllamaChatModel.installedModels(baseURL: baseURL)
+            let installed = try? await installedModels(baseURL)
         {
             detectedModel = installed.first { !$0.isRemote }?.name
         }
 
         // Without a local Ollama model, Apple's on-device model needs no setup at all.
-        let provider: TranslatorConfig.Provider = apple && detectedModel == nil ? .apple : .ollama
+        let provider: TranslatorConfig.Provider = needsConfig && detectedModel == nil && appleAvailable() ? .apple : .ollama
 
         var remoteModel = false
         if needsConfig, let detectedModel {
@@ -48,8 +51,7 @@ public enum InitCommand {
         let baselined: Int = try ProjectLock.withLock(root: project.root) {
             var transaction = FileTransaction()
             do {
-                // The probe takes seconds: a config written meanwhile is not ours to replace.
-                if needsConfig, force || !FileManager.default.fileExists(atPath: configURL.path) {
+                if needsConfig {
                     let config = configTemplate(
                         sourceLanguage: project.sourceLanguage,
                         locales: locales,
@@ -59,8 +61,13 @@ public enum InitCommand {
                         allowRemote: allowRemote,
                         keys: keyPolicy
                     )
-                    try transaction.write(Data(config.utf8), to: configURL)
-                    created = true
+                    if force {
+                        try transaction.write(Data(config.utf8), to: configURL)
+                        created = true
+                    } else {
+                        // The probe takes seconds: a config written meanwhile is not ours to replace.
+                        created = try transaction.create(Data(config.utf8), at: configURL)
+                    }
                 }
                 let ignore = project.root.appendingPathComponent(".l10n-agent/.gitignore")
                 if !FileManager.default.fileExists(atPath: ignore.path) {

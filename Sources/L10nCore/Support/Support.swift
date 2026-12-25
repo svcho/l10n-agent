@@ -39,6 +39,14 @@ public struct FileTransaction {
         return true
     }
 
+    /// Writes `data` only when nothing exists at `url`, however late a file appears there.
+    /// Returns whether it wrote.
+    public mutating func create(_ data: Data, at url: URL) throws -> Bool {
+        guard try AtomicFile.create(data, at: url) else { return false }
+        undo.append((url, nil))
+        return true
+    }
+
     /// Restores every written file to its previous content (or removes files that did not exist).
     public mutating func rollBack() {
         for step in undo.reversed() {
@@ -63,6 +71,21 @@ public enum AtomicFile {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
         } else {
             try FileManager.default.moveItem(at: temporary, to: url)
+        }
+    }
+
+    /// Like `write`, but never replaces a file: moving onto an existing one fails.
+    static func create(_ data: Data, at url: URL) throws -> Bool {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try data.write(to: temporary)
+        do {
+            try FileManager.default.moveItem(at: temporary, to: url)
+            return true
+        } catch CocoaError.fileWriteFileExists {
+            return false
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import L10nCore
 
@@ -19,6 +20,16 @@ import Testing
         try Data(text.utf8).write(to: root.appendingPathComponent(path))
     }
 
+    /// Runs `init` without asking the machine's own Ollama or Apple model.
+    func initialize(_ root: URL, force: Bool = false, duringProbe: () throws -> Void = {}) async throws -> InitResult {
+        try await InitCommand.run(
+            root: root, model: nil, force: force, allowRemote: false,
+            installedModels: { _ in
+                try duringProbe()
+                return []
+            }, appleAvailable: { true })
+    }
+
     func staleLocales(_ root: URL) throws -> [String] {
         try Linter(project: try Project.discover(root: root)).run(LintOptions(rules: ["L10N103"], code: false)).diagnostics.flatMap { $0.locales ?? [] }.sorted()
     }
@@ -36,7 +47,7 @@ import Testing
     @Test(arguments: [false, true])
     func rerunKeepsStaleFindingsAndSeedsOnlyNewTranslations(force: Bool) async throws {
         let root = try TestSupport.makeProject([".l10n-agent.yml": config, path: catalog(title: "Welcome")])
-        #expect(try await InitCommand.run(root: root, model: "none").baselined == 1)
+        #expect(try await initialize(root).baselined == 1)
         let approved = try FingerprintStore.load(root: root).fingerprint(catalog: path, key: "home.title", locale: "de")
 
         // The source changes, and a translation the store does not know yet is added.
@@ -44,7 +55,7 @@ import Testing
         #expect(try staleLocales(root) == ["de"])
         let catalogBytes = try Data(contentsOf: root.appendingPathComponent(path))
 
-        let result = try await InitCommand.run(root: root, model: "none", force: force)
+        let result = try await initialize(root, force: force)
         #expect(result.createdConfig == force)
         #expect(result.baselined == 1, "only the new French translation")
         #expect(try staleLocales(root) == ["de"], "nobody reviewed the German translation")
@@ -62,16 +73,35 @@ import Testing
     func configWrittenDuringTheModelProbeIsReplacedOnlyWithForce(force: Bool) async throws {
         let root = try TestSupport.makeProject([path: catalog(title: "Welcome")])
         let configURL = root.appendingPathComponent(L10nConfig.fileName)
-        let result = try await InitCommand.run(
-            root: root, model: nil, force: force, allowRemote: false,
-            appleAvailable: {
-                try? Data(config.utf8).write(to: configURL)
-                return true
-            })
+        let result = try await initialize(root, force: force) { try Data(config.utf8).write(to: configURL) }
         #expect(result.createdConfig == force)
         #expect((try String(contentsOf: configURL, encoding: .utf8) == config) == !force)
         #expect(result.notes.contains { $0.contains("already exists") } == !force)
         #expect(result.baselined == 1)
+    }
+
+    @Test func createNeverReplacesAFileAndIsUndone() throws {
+        let root = try TestSupport.makeProject(["kept.txt": "theirs"])
+        var transaction = FileTransaction()
+        #expect(try !transaction.create(Data("ours".utf8), at: root.appendingPathComponent("kept.txt")))
+        #expect(try transaction.create(Data("ours".utf8), at: root.appendingPathComponent("new/file.txt")))
+        #expect(try snapshot(root) == ["kept.txt": Data("theirs".utf8), "new/file.txt": Data("ours".utf8)], "no temporary file stays")
+        transaction.rollBack()
+        #expect(try snapshot(root) == ["kept.txt": Data("theirs".utf8)])
+    }
+
+    @Test func onlyOneOfSeveralCreatorsWins() throws {
+        let root = try TestSupport.makeProject([:])
+        for round in 0..<100 {
+            let url = root.appendingPathComponent("race-\(round)")
+            let wins = OSAllocatedUnfairLock<[Int]>(initialState: [])
+            DispatchQueue.concurrentPerform(iterations: 8) { index in
+                if (try? AtomicFile.create(Data("\(index)".utf8), at: url)) == true { wins.withLock { $0.append(index) } }
+            }
+            let winners = wins.withLock { $0 }
+            #expect(winners.count == 1)
+            #expect(try String(contentsOf: url, encoding: .utf8) == winners.first.map(String.init))
+        }
     }
 
     @Test(arguments: [false, true])
@@ -80,7 +110,7 @@ import Testing
         if hasConfig { files[".l10n-agent.yml"] = config }
         let root = try TestSupport.makeProject(files)
         let before = try snapshot(root)
-        await #expect(throws: L10nError.self) { _ = try await InitCommand.run(root: root, model: "none", force: true) }
+        await #expect(throws: L10nError.self) { _ = try await initialize(root, force: true) }
         #expect(try snapshot(root) == before)
     }
 }

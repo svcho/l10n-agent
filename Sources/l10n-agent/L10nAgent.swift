@@ -331,7 +331,7 @@ struct Doctor: AsyncParsableCommand {
 }
 
 struct Init: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Create .l10n-agent.yml and record fingerprints for existing translations.")
+    static let configuration = CommandConfiguration(abstract: "Create .l10n-agent.yml and record fingerprints for translations that have none.")
     @OptionGroup var global: GlobalOptions
     @Option(help: "Model to configure.") var model: String?
     @Flag(help: "Overwrite an existing config.") var force = false
