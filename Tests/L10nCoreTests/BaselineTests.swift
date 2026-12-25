@@ -136,6 +136,41 @@ struct BaselineTests {
         #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.staleTranslation.id])
     }
 
+    @Test func everyFormatProblemOfATranslationCounts() throws {
+        func entry(_ de: String, source: String = "Home %@ %@") -> [String: Any] { ["home.title": TestSupport.manual(source, translations: ["de": TestSupport.unit(de)])] }
+        let (root, url) = try Self.makeProject(locales: "de", entries: entry("Start %d %@"))
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try Self.write(root, url)
+        // The words do not matter, but a second mismatch does, although the message names only the first.
+        try Self.setCatalog(root, entry("Anfang: %d %@", source: "Home: %@ %@"))
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        try Self.setCatalog(root, entry("Start %d %f"))
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.formatMismatch.id])
+    }
+
+    @Test func aChangedGlossaryTermIsNew() throws {
+        let entries = ["home.title": TestSupport.manual("Folder", translations: ["de": TestSupport.unit("Mappe")])]
+        let (root, url) = try Self.makeProject(locales: "de", entries: entries)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.edit(root, ".l10n-agent.yml") { $0 + "glossary: { Folder: { de: Ordner } }\n" }
+        _ = try Self.write(root, url)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        try Self.edit(root, ".l10n-agent.yml") { $0.replacingOccurrences(of: "Ordner", with: "Verzeichnis") }
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.glossary.id])
+    }
+
+    @Test func entriesATableLacksAreFindingsOfThatTable() throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "Text(\"Welcome back\")", with: "Text(\"404\", tableName: \"First\")") }
+        _ = try Self.write(root, url)
+        // Naming the default table changes nothing.
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "\"home.gone\"", with: "\"home.gone\", table: \"Localizable\"") }
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        try Self.edit(root, "App/Home.swift") { $0.replacingOccurrences(of: "First", with: "Second") }
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.nonTextLiteral.id])
+    }
+
     @Test func partialRunsDoNotCallEntriesOutdated() throws {
         let (root, url) = try Self.makeProject()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -156,11 +191,16 @@ struct BaselineTests {
         try Self.edit(root, ".l10n-agent.yml") { $0 + config }
         try Self.edit(root, "App/Localizable.xcstrings") { _ in "<<<<<<< HEAD" }
 
-        let report = try Self.lint(root, url)
-        #expect(report.diagnostics.contains { $0.rule == Rules.catalogParse.id } == config.isEmpty)
-        #expect(report.summary.outdatedBaseline == nil)
         #expect(throws: L10nError.self) { try Self.write(root, url) }
         #expect(try Data(contentsOf: url) == recorded)
+        guard config.isEmpty else {
+            // Turned off, it cannot be reported, so the run must not pass.
+            #expect(throws: L10nError.self) { try Self.lint(root, url) }
+            return
+        }
+        let report = try Self.lint(root, url)
+        #expect(report.diagnostics.contains { $0.rule == Rules.catalogParse.id })
+        #expect(report.summary.outdatedBaseline == nil)
 
         // Not even when the file names one.
         let forged = #"{"findings": {"App/Localizable.xcstrings": {"L10N100": [{}]}}, "version": 1}"#
@@ -187,7 +227,7 @@ struct BaselineTests {
     }
 
     @Test(arguments: [
-        "", "[]", "{}", #"{"findings": {}}"#, #"{"findings": {}, "version": 2}"#, #"{"findings": [], "version": 1}"#,
+        "", "[]", "{}", #"{"findings": {}}"#, #"{"findings": {}, "version": 2}"#, #"{"application": {}, "findings": {}, "version": 1}"#, #"{"findings": [], "version": 1}"#,
         #"{"findings": {"A.swift": []}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": {}}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"text": 1}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"count": 0}]}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"locales": [1]}]}}, "version": 1}"#,

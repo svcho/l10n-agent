@@ -96,10 +96,18 @@ public struct Linter {
         return severity(rule) != .off
     }
 
-    /// With a baseline, the report leaves out the findings it lists.
-    public func run(_ options: LintOptions = LintOptions(), baseline: LintBaseline? = nil) throws -> LintReport {
+    public func run(_ options: LintOptions = LintOptions()) throws -> LintReport {
+        try collect(options).report
+    }
+
+    /// Leaves out the findings the baseline lists.
+    public func run(_ options: LintOptions = LintOptions(), baseline: LintBaseline) throws -> LintReport {
         let (report, unreadable) = try collect(options)
-        guard let baseline else { return report }
+        // A baseline says nothing about a catalog that cannot be parsed, so a project that turned
+        // L10N100 off must not pass with one.
+        if !unreadable.isEmpty, options.rules == nil, severity(Rules.catalogParse) == .off {
+            throw L10nError.config("the baseline cannot be used until these catalogs can be parsed: \(unreadable.joined(separator: ", "))")
+        }
         let complete = options.rules == nil && options.files == nil && options.code && options.catalogs && unreadable.isEmpty
         return baseline.filter(report, complete: complete)
     }
@@ -237,8 +245,9 @@ public struct Linter {
             var diagnostic = Diagnostic(
                 rule: rule, severity: severity(rule), message: message, file: site.file, line: site.line, column: site.column, key: site.key, fixable: fixable,
                 identity: site.displayText)
-            // A missing key is one of its table; other findings are about the text itself.
-            diagnostic.subject = rule == Rules.missingKey ? BaselineSubject(key: site.displayText, text: site.table) : BaselineSubject(text: site.displayText)
+            // These are about the entry a table lacks, the others about the text itself.
+            let isAboutEntry = rule == Rules.missingKey || rule == Rules.nonTextLiteral
+            diagnostic.subject = isAboutEntry ? BaselineSubject(key: site.key, text: "table \(site.table ?? "Localizable")") : BaselineSubject(text: site.displayText)
             result.append(diagnostic)
         }
         let quoted = "\"\(Self.abbreviate(site.displayText))\""
@@ -374,7 +383,7 @@ public struct Linter {
                 if sourceNode.variations.isEmpty, sourceNode.substitutions.isEmpty, let hint = Self.catalogPluralHint(sourceNode.stringUnit?.value ?? key) {
                     add(
                         Rules.catalogPluralCandidate, "Key \"\(key)\" counts something (\"\(hint)\"); add a plural variation (Vary by Plural) instead of one text for every count",
-                        key: key)
+                        key: key, subject: hint)
                 }
 
                 let currentFingerprint = FingerprintStore.sourceFingerprint(sourceNode)
@@ -415,9 +424,13 @@ public struct Linter {
                         guard let match = FormatParity.sourceLeaf(for: leaf.path, in: sourceNode) else { continue }
                         if let problem = FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: match.isPluralCase && leaf.path.last != "other") {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
+                            // `problem` is only the first one of the translation.
+                            let used = [leaf.unit.value, match.leaf.value].map {
+                                FormatSpecifier.tokens(in: $0).filter { $0.kind != .percentLiteral }.map(\.text).joined(separator: " ")
+                            }
                             add(
                                 Rules.formatMismatch, "Translation \(locale)\(place) of \"\(key)\": \(problem)", key: key, locales: [locale],
-                                subject: "\(locale)\(place): \(problem)")
+                                subject: "\(locale)\(place): \"\(used[0])\" for \"\(used[1])\"")
                         }
                         if let problem = FormatParity.wrapperProblem(source: match.leaf.value, target: leaf.unit.value) {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
@@ -443,7 +456,7 @@ public struct Linter {
                             let scope = place.isEmpty ? "" : " (\(place.joined(separator: ", ")))"
                             add(
                                 Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale],
-                                subject: "\(locale)\(scope): \(term)")
+                                subject: "\(locale)\(scope): \(term) = \(required.forms.sorted().joined(separator: " or "))")
                         }
                     }
                 }

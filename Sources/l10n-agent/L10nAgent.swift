@@ -97,13 +97,14 @@ struct Lint: AsyncParsableCommand {
                 return 0
             }
             let known = try baseline.map { try LintBaseline.load(URL(fileURLWithPath: $0)) }
-            let report = try Linter(project: project).run(
-                LintOptions(
-                    rules: rules.isEmpty ? nil : Set(rules),
-                    files: files.isEmpty ? nil : files,
-                    code: !catalogsOnly,
-                    catalogs: !codeOnly
-                ), baseline: known)
+            let options = LintOptions(
+                rules: rules.isEmpty ? nil : Set(rules),
+                files: files.isEmpty ? nil : files,
+                code: !catalogsOnly,
+                catalogs: !codeOnly
+            )
+            let linter = Linter(project: project)
+            let report = try known.map { try linter.run(options, baseline: $0) } ?? linter.run(options)
             let output = Reporter.render(report, format: format, root: project.root)
             if !output.isEmpty { print(output) }
             return report.exitCode(failOn: failOn) == 0 ? 0 : ExitCodes.findings

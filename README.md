@@ -177,8 +177,8 @@ l10n-agent lint --baseline l10n-baseline.json
 Recorded findings, errors included, no longer appear in any output format and do not fail the run; the text and JSON summaries say how many were left out. `fix`, `translate` and `status` ignore the baseline, so you can work through the old findings at your own pace.
 
 - A finding is recognized by its file, rule, and text or key, not by its line, so edits elsewhere in a file do not bring it back. Moving or renaming the file does.
-- These count as new: one more copy of a recorded text in the same file (all copies are listed, since nothing tells which one is new), a recorded key that is missing, stale or waiting for review in one more locale, another format problem in a translation, and another source edit after a stale translation was recorded. Replacing one copy of a text with another in the same file does not.
-- A catalog that cannot be parsed (L10N100) is always reported, and no baseline is written while there is one.
+- These count as new: one more copy of a recorded text in the same file (all copies are listed, since nothing tells which one is new), a recorded key that is missing, stale or waiting for review in one more locale, other format specifiers in a broken translation, a changed glossary term, and another source edit after a stale translation was recorded. Replacing one copy of a text with another in the same file does not.
+- A catalog that cannot be parsed (L10N100) is always reported, and no baseline is written while there is one. If you turned that rule off, `lint --baseline` stops with exit code 2 instead.
 - When recorded findings are fixed, `lint` tells how many entries are outdated. Once it passes, write the baseline again to drop them, so that they fail if they come back. Writing it while `lint` fails would record the new findings too.
 - `--write-baseline` checks the whole project, so it does not take `--files`, `--rules`, `--catalogs-only` or `--code-only`. It replaces an earlier baseline, but no other file. A missing or damaged baseline stops `lint` with exit code 2.
 

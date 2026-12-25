@@ -107,6 +107,8 @@ public struct LintBaseline: Sendable {
         func malformed(_ detail: String) -> Malformed { Malformed(description: "it is not a valid lint baseline (\(detail))") }
         let root: JSONValue
         do { root = try JSONParser.parse(data) } catch { throw malformed("\(error)") }
+        // Another program's file may have these two fields too.
+        guard root.objectValue?.members.count == 2 else { throw malformed("expected only \"findings\" and \"version\"") }
         guard root["version"] == .number("1") else { throw malformed("missing or unsupported \"version\"") }
         guard let files = root["findings"]?.objectValue else { throw malformed("missing \"findings\" object") }
         records = [:]
@@ -151,6 +153,21 @@ public struct LintBaseline: Sendable {
         }
     }
 
+    /// Replaces only a valid baseline that is still the file just checked: the project lock does
+    /// not keep other programs from saving here.
+    private func save(to url: URL) throws {
+        let data = serialized()
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            guard try AtomicFile.create(data, at: url) else { throw L10nError.config("\(url.path) was not replaced, since it appeared just now") }
+            return
+        }
+        guard let existing = try? Data(contentsOf: url), (try? LintBaseline(data: existing)) != nil else {
+            throw L10nError.config("\(url.path) was not replaced, since it is not a valid lint baseline; choose another file, or delete it first")
+        }
+        guard (try? Data(contentsOf: url)) == existing else { throw L10nError.config("\(url.path) was not replaced, since it changed just now") }
+        try AtomicFile.write(data, to: url)
+    }
+
     /// Records every current finding of the project in `url` and returns the report that
     /// linting with this baseline gives, and how many findings it recorded.
     public static func write(project: Project, to url: URL) throws -> (report: LintReport, recorded: Int) {
@@ -161,13 +178,8 @@ public struct LintBaseline: Sendable {
             guard unreadable.isEmpty else {
                 throw L10nError.config("no baseline written, since findings of these catalogs are unknown until they can be parsed: \(unreadable.joined(separator: ", "))")
             }
-            if FileManager.default.fileExists(atPath: url.path) {
-                do { _ = try load(url) } catch {
-                    throw L10nError.config("\(url.path) was not replaced, since it is not a valid lint baseline; choose another file, or delete it first")
-                }
-            }
             let baseline = LintBaseline(report.diagnostics)
-            try AtomicFile.write(baseline.serialized(), to: url)
+            try baseline.save(to: url)
             return (baseline.filter(report, complete: true), report.diagnostics.count)
         }
     }
