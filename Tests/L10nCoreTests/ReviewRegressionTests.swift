@@ -660,12 +660,15 @@ struct ReviewRegressionTests {
         let plural = TestSupport.variation("plural", ["one": "One item", "other": "%lld items"])
         let form = TestSupport.variation("plural", ["one": "x", "other": "%lld x"])
         let root = try TestSupport.makeProject([
-            ".l10n-agent.yml": "codeStyle: literal\nlocales: [de, es, fr]\n",
+            ".l10n-agent.yml": "codeStyle: literal\nlocales: [de, es, fr, it]\n",
             "App/Localizable.xcstrings": TestSupport.catalogJSON([
                 "%lld items": TestSupport.entry(["en": plural, "de": form, "es": form, "fr": form], manual: false),
                 // The source value differs from the text in code, which becomes the source of the new key.
                 "Goodbye": TestSupport.entry(
-                    ["en": TestSupport.unit("See you"), "de": TestSupport.unit("x"), "es": TestSupport.unit("x")], manual: false),
+                    [
+                        "en": TestSupport.unit("See you"), "de": TestSupport.unit("x"), "es": TestSupport.unit("x"), "fr": TestSupport.unit("x"),
+                        "it": TestSupport.unit("x"),
+                    ], manual: false),
             ]),
             "App/HomeView.swift":
                 "import SwiftUI\nstruct HomeView: View { let count = 2; var body: some View { VStack { Text(\"\\(count) items\"); Text(\"Goodbye\") } } }\n",
@@ -680,8 +683,8 @@ struct ReviewRegressionTests {
         var store = try FingerprintStore.load(root: root)
         for key in ["%lld items", "Goodbye"] {
             store.set(catalog: path, key: key, locale: "de", fingerprint: "older source")
+            store.set(catalog: path, key: key, locale: "fr", fingerprint: try current(key, in: before))
         }
-        store.set(catalog: path, key: "%lld items", locale: "fr", fingerprint: try current("%lld items", in: before))
         // Stale for "See you", but made from the text the new key gets.
         store.set(catalog: path, key: "Goodbye", locale: "es", fingerprint: goodbye)
         try store.save()
@@ -692,11 +695,12 @@ struct ReviewRegressionTests {
         let farewell = try #require(plan.items.first { $0.migrateFrom == "Goodbye" }).key
         let after = try #require(try project.loadCatalogs().first)
         let moved = try FingerprintStore.load(root: root)
-        func recorded(_ key: String) -> [String?] { ["de", "es", "fr"].map { moved.fingerprint(catalog: path, key: key, locale: $0) } }
+        func recorded(_ key: String) -> [String?] { ["de", "es", "fr", "it"].map { moved.fingerprint(catalog: path, key: key, locale: $0) } }
         let itemsNow = try current(items, in: after)
-        #expect(recorded(items) == ["older source", itemsNow, itemsNow])
+        #expect(recorded(items) == ["older source", itemsNow, itemsNow, nil])
         #expect(try current(farewell, in: after) == goodbye)
-        #expect(recorded(farewell) == ["older source", goodbye, nil])
+        #expect(after.entry(farewell)?.localizationLocales.sorted() == ["de", "en", "es", "fr", "it"])
+        #expect(recorded(farewell) == ["older source", goodbye, nil, nil])
 
         let findings = try Linter(project: project).run(LintOptions(rules: ["L10N103"])).diagnostics
         for key in [items, farewell] { #expect(findings.first { $0.key == key }?.locales == ["de"]) }
