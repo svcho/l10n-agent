@@ -71,10 +71,7 @@ public enum InitCommand {
                         created = try transaction.create(Data(config.utf8), at: configURL)
                     }
                 }
-                let ignore = project.root.appendingPathComponent(".l10n-agent/.gitignore")
-                if !FileManager.default.fileExists(atPath: ignore.path) {
-                    try transaction.write(Data("lock\n".utf8), to: ignore)
-                }
+                _ = try transaction.create(Data("lock\n".utf8), at: project.root.appendingPathComponent(".l10n-agent/.gitignore"))
                 // Reads the config written above.
                 return try TranslationEngine(project: try Project.discover(root: root)).recordMissingFingerprints(in: &transaction)
             } catch {

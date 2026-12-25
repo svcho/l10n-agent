@@ -48,6 +48,7 @@ import os
     func rerunKeepsStaleFindingsAndSeedsOnlyNewTranslations(force: Bool) async throws {
         let root = try TestSupport.makeProject([".l10n-agent.yml": config, path: catalog(title: "Welcome")])
         #expect(try await initialize(root).baselined == 1)
+        #expect(try snapshot(root)[".l10n-agent/.gitignore"] == Data("lock\n".utf8))
         let approved = try FingerprintStore.load(root: root).fingerprint(catalog: path, key: "home.title", locale: "de")
 
         // The source changes, and a translation the store does not know yet is added.
