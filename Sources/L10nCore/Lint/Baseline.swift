@@ -39,7 +39,7 @@ public struct LintBaseline: Sendable {
 
     struct Record: Equatable, Sendable {
         var count = 0
-        var locales: Set<String> = []
+        var locales: Set<ByteKey> = []
 
         func covers(_ other: Record) -> Bool { other.count <= count && other.locales.isSubset(of: locales) }
     }
@@ -53,7 +53,7 @@ public struct LintBaseline: Sendable {
     private static func group(_ diagnostics: [Diagnostic]) -> [Identity: Record] {
         diagnostics.reduce(into: [:]) { result, diagnostic in
             result[Identity(diagnostic), default: Record()].count += 1
-            result[Identity(diagnostic), default: Record()].locales.formUnion(diagnostic.locales ?? [])
+            result[Identity(diagnostic), default: Record()].locales.formUnion((diagnostic.locales ?? []).map(ByteKey.init))
         }
     }
 
@@ -92,7 +92,7 @@ public struct LintBaseline: Sendable {
                     if let key = identity.key { entry["key"] = .string(key.string) }
                     if let text = identity.text { entry["text"] = .string(text.string) }
                     if !identity.values.isEmpty { entry["values"] = values }
-                    if !record.locales.isEmpty { entry["locales"] = .array(record.locales.sorted().map(JSONValue.string)) }
+                    if !record.locales.isEmpty { entry["locales"] = .array(record.locales.sorted().map { .string($0.string) }) }
                     if record.count > 1 { entry["count"] = .number(String(record.count)) }
                     let order = (identity.key ?? ByteKey(""), identity.text ?? ByteKey(""), ByteKey(XcodeJSONWriter.string(values, keyOrder: .codePoint)))
                     return (order: order, entry: JSONValue.object(entry))
@@ -112,9 +112,10 @@ public struct LintBaseline: Sendable {
     init(data: Data) throws {
         func malformed(_ detail: String) -> Malformed { Malformed(description: "it is not a valid lint baseline (\(detail))") }
         let root: JSONValue
-        do { root = try JSONParser.parse(data) } catch { throw malformed("\(error)") }
-        // The parser, which also reads catalogs, takes `\u+065` for an escape; a damaged text must not hide a finding.
+        // The parser, which also reads catalogs, takes `\u+065` for an escape and has no limit for
+        // nesting; a damaged file must neither hide a finding nor crash.
         guard (try? JSONSerialization.jsonObject(with: data)) != nil else { throw malformed("invalid JSON") }
+        do { root = try JSONParser.parse(data) } catch { throw malformed("\(error)") }
         // Another program's file may have these two fields too.
         guard root.objectValue?.members.count == 2 else { throw malformed("expected only \"findings\" and \"version\"") }
         guard root["version"] == .number("1") else { throw malformed("missing or unsupported \"version\"") }
@@ -139,7 +140,7 @@ public struct LintBaseline: Sendable {
                             guard let count = Int(value), count > 0 else { throw malformed("invalid \"count\" in \(file.key)") }
                             record.count = count
                         case ("locales", .array(let values)):
-                            record.locales = Set(values.compactMap(\.stringValue))
+                            record.locales = Set(values.compactMap(\.stringValue).map(ByteKey.init))
                             guard record.locales.count == values.count else { throw malformed("invalid \"locales\" in \(file.key)") }
                         default: throw malformed("unexpected \"\(field.key)\" in \(file.key)")
                         }
