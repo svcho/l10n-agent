@@ -6,6 +6,9 @@ struct BaselineSubject: Equatable, Sendable {
     var key: String?
     /// The text in code, or what tells two findings of one key apart.
     var text: String?
+    /// The raw values a message is made of, where its text alone could stand for others: a
+    /// missing value and `"?"`, or one glossary form that reads like two.
+    var values: [String?] = []
 
     /// Only the linter sets a subject and it is not encoded, so it never makes findings differ.
     static func == (lhs: Self, rhs: Self) -> Bool { true }
@@ -19,16 +22,18 @@ public struct LintBaseline: Sendable {
         var rule: String
         var key: ByteKey?
         var text: ByteKey?
+        var values: [ByteKey?]
 
-        init(file: String, rule: String, key: String?, text: String?) {
+        init(file: String, rule: String, _ subject: BaselineSubject) {
             self.file = ByteKey(file)
             self.rule = rule
-            self.key = key.map(ByteKey.init)
-            self.text = text.map(ByteKey.init)
+            key = subject.key.map(ByteKey.init)
+            text = subject.text.map(ByteKey.init)
+            values = subject.values.map { $0.map(ByteKey.init) }
         }
 
         init(_ diagnostic: Diagnostic) {
-            self.init(file: diagnostic.file, rule: diagnostic.rule, key: diagnostic.subject.key, text: diagnostic.subject.text)
+            self.init(file: diagnostic.file, rule: diagnostic.rule, diagnostic.subject)
         }
     }
 
@@ -75,23 +80,24 @@ public struct LintBaseline: Sendable {
 
     // MARK: File
 
-    /// `{"findings": {file: {rule: [{"key", "text", "locales", "count"}]}}, "version": 1}`
+    /// `{"findings": {file: {rule: [{"key", "text", "values", "locales", "count"}]}}, "version": 1}`
     func serialized() -> Data {
         var files = JSONObject()
         for (file, inFile) in Dictionary(grouping: records, by: \.key.file) {
             var rules = JSONObject()
             for (rule, inRule) in Dictionary(grouping: inFile, by: \.key.rule) {
-                let empty = ByteKey("")
-                let sorted = inRule.sorted { ($0.key.key ?? empty, $0.key.text ?? empty) < ($1.key.key ?? empty, $1.key.text ?? empty) }
-                rules[rule] = .array(
-                    sorted.map { identity, record in
-                        var entry = JSONObject()
-                        if let key = identity.key { entry["key"] = .string(key.string) }
-                        if let text = identity.text { entry["text"] = .string(text.string) }
-                        if !record.locales.isEmpty { entry["locales"] = .array(record.locales.sorted().map(JSONValue.string)) }
-                        if record.count > 1 { entry["count"] = .number(String(record.count)) }
-                        return .object(entry)
-                    })
+                let entries = inRule.map { identity, record in
+                    var entry = JSONObject()
+                    let values = JSONValue.array(identity.values.map { $0.map { .string($0.string) } ?? .null })
+                    if let key = identity.key { entry["key"] = .string(key.string) }
+                    if let text = identity.text { entry["text"] = .string(text.string) }
+                    if !identity.values.isEmpty { entry["values"] = values }
+                    if !record.locales.isEmpty { entry["locales"] = .array(record.locales.sorted().map(JSONValue.string)) }
+                    if record.count > 1 { entry["count"] = .number(String(record.count)) }
+                    let order = (identity.key ?? ByteKey(""), identity.text ?? ByteKey(""), ByteKey(XcodeJSONWriter.string(values, keyOrder: .codePoint)))
+                    return (order: order, entry: JSONValue.object(entry))
+                }
+                rules[rule] = .array(entries.sorted { $0.order < $1.order }.map(\.entry))
             }
             files[file.string] = .object(rules)
         }
@@ -118,13 +124,15 @@ public struct LintBaseline: Sendable {
                 guard case .array(let entries) = rule.value else { throw malformed("\(rule.key) of \(file.key) is not a list") }
                 for entry in entries {
                     var record = Record(count: 1)
-                    var key: String?
-                    var text: String?
+                    var subject = BaselineSubject()
                     guard let fields = entry.objectValue else { throw malformed("an entry of \(file.key) is not an object") }
                     for field in fields.members {
                         switch (field.key, field.value) {
-                        case ("key", .string(let value)): key = value
-                        case ("text", .string(let value)): text = value
+                        case ("key", .string(let value)): subject.key = value
+                        case ("text", .string(let value)): subject.text = value
+                        case ("values", .array(let values)):
+                            guard values.allSatisfy({ $0 == .null || $0.stringValue != nil }) else { throw malformed("invalid \"values\" in \(file.key)") }
+                            subject.values = values.map(\.stringValue)
                         case ("count", .number(let value)):
                             guard let count = Int(value), count > 0 else { throw malformed("invalid \"count\" in \(file.key)") }
                             record.count = count
@@ -134,7 +142,7 @@ public struct LintBaseline: Sendable {
                         default: throw malformed("unexpected \"\(field.key)\" in \(file.key)")
                         }
                     }
-                    guard records.updateValue(record, forKey: Identity(file: file.key, rule: rule.key, key: key, text: text)) == nil else {
+                    guard records.updateValue(record, forKey: Identity(file: file.key, rule: rule.key, subject)) == nil else {
                         throw malformed("repeated entry in \(file.key)")
                     }
                 }

@@ -339,17 +339,20 @@ public struct Linter {
             let source = catalog.sourceLanguage
             // A baseline takes a finding with another message for a new one, unless `subject` says what
             // to compare instead: where the message lists locales (compared one by one) or only gives advice.
-            func add(_ rule: RuleInfo, _ message: String, key: String?, locales: [String]? = nil, fixable: Bool = false, subject: String? = nil) {
+            // `values` holds what the message shows ambiguously or not at all.
+            func add(_ rule: RuleInfo, _ message: String, key: String?, locales: [String]? = nil, fixable: Bool = false, subject: String? = nil, values: [String?] = []) {
                 guard enabled(rule, options) else { return }
                 var diagnostic = Diagnostic(
                     rule: rule, severity: severity(rule), message: message, file: file, line: key.flatMap { lines[$0] } ?? 1, column: key == nil ? nil : 5, key: key,
                     locales: locales, fixable: fixable, identity: locales?.joined(separator: ",") ?? "")
-                diagnostic.subject = BaselineSubject(key: key, text: subject ?? message)
+                diagnostic.subject = BaselineSubject(key: key, text: subject ?? message, values: values)
                 diagnostics.append(diagnostic)
             }
 
             if source != projectSource {
-                add(Rules.sourceLanguageMismatch, "Catalog sourceLanguage is \"\(source)\" but the project source language is \"\(projectSource)\"", key: nil)
+                add(
+                    Rules.sourceLanguageMismatch, "Catalog sourceLanguage is \"\(source)\" but the project source language is \"\(projectSource)\"", key: nil,
+                    values: [source, projectSource])
             }
 
             var manualKeys: [String] = []
@@ -371,7 +374,7 @@ public struct Linter {
                 if entry.isManual, project.config.semanticKeys {
                     let violations = project.config.keys.violations(for: key)
                     if !violations.isEmpty {
-                        add(Rules.keyStyle, "Key \"\(key)\" \(violations.joined(separator: "; "))", key: key)
+                        add(Rules.keyStyle, "Key \"\(key)\" \(violations.joined(separator: "; "))", key: key, values: project.config.keys.violatedNames(for: key))
                     }
                 }
                 guard entry.shouldTranslate else { continue }
@@ -418,7 +421,10 @@ public struct Linter {
                             add(
                                 Rules.formatMismatch,
                                 "Translation \(locale) of \"\(key)\": substitution %#@\(name)@ uses argument \(substitution.argNum.map(String.init) ?? "?") (\(substitution.formatSpecifier ?? "?")) but the source uses \(expected.argNum.map(String.init) ?? "?") (\(expected.formatSpecifier ?? "?"))",
-                                key: key, locales: [locale])
+                                key: key, locales: [locale],
+                                values: [
+                                    name, substitution.argNum.map(String.init), substitution.formatSpecifier, expected.argNum.map(String.init), expected.formatSpecifier,
+                                ])
                         }
                     }
                     for leaf in populatedLeaves {
@@ -426,18 +432,19 @@ public struct Linter {
                         let allowsOmission = match.isPluralCase && leaf.path.last != "other"
                         if let problem = FormatParity.problem(source: match.leaf.value, target: leaf.unit.value, allowsOmission: allowsOmission) {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            let message = "Translation \(locale)\(place) of \"\(key)\": \(problem)"
-                            // The message names only the first problem; these decide about the others.
-                            let used = [leaf.unit.value, match.leaf.value].map {
-                                FormatSpecifier.tokens(in: $0).filter { $0.kind != .percentLiteral }.map(\.text).joined(separator: " ")
+                            // The message names only the first problem; the specifiers of both texts decide about the others.
+                            let used = [leaf.unit.value, match.leaf.value].flatMap { text -> [String?] in
+                                [nil] + FormatSpecifier.tokens(in: text).filter { $0.kind != .percentLiteral }.map(\.text)
                             }
                             add(
-                                Rules.formatMismatch, message, key: key, locales: [locale],
-                                subject: "\(message) (\(used[0]) for \(used[1])\(allowsOmission ? ", may omit arguments" : ""))")
+                                Rules.formatMismatch, "Translation \(locale)\(place) of \"\(key)\": \(problem)", key: key, locales: [locale],
+                                values: leaf.path + [nil, allowsOmission ? "may omit arguments" : nil] + used)
                         }
                         if let problem = FormatParity.wrapperProblem(source: match.leaf.value, target: leaf.unit.value) {
                             let place = leaf.label.isEmpty ? "" : " (\(leaf.label))"
-                            add(Rules.malformedTranslation, "Translation \(locale)\(place) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale])
+                            add(
+                                Rules.malformedTranslation, "Translation \(locale)\(place) of \"\(key)\" \(problem); users would see it verbatim", key: key, locales: [locale],
+                                values: leaf.path)
                         }
                         if leaf.unit.value == match.leaf.value, leaf.unit.value.contains(" "), leaf.unit.value.contains(where: \.isLetter) {
                             if !identical.contains(locale) { identical.append(locale) }
@@ -455,7 +462,9 @@ public struct Linter {
                         if !violating.isEmpty {
                             let place = violating.map(\.label).filter { !$0.isEmpty }
                             let scope = place.isEmpty ? "" : " (\(place.joined(separator: ", ")))"
-                            add(Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale])
+                            add(
+                                Rules.glossary, "Translation \(locale) of \"\(key)\"\(scope) should use \(required.display) for \"\(term)\"", key: key, locales: [locale],
+                                values: [term, nil] + required.forms.sorted() + violating.flatMap { leaf -> [String?] in [nil] + leaf.path })
                         }
                     }
                 }
@@ -488,7 +497,7 @@ public struct Linter {
                 for group in SymbolNaming.collisions(among: manualKeys) {
                     let name = SymbolNaming.bareName(for: group[0]) ?? ""
                     for key in group {
-                        add(Rules.symbolCollision, "Keys \(group.map { "\"\($0)\"" }.joined(separator: ", ")) all generate the symbol .\(name)", key: key)
+                        add(Rules.symbolCollision, "Keys \(group.map { "\"\($0)\"" }.joined(separator: ", ")) all generate the symbol .\(name)", key: key, values: group)
                     }
                 }
             }

@@ -173,6 +173,40 @@ struct BaselineTests {
         #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.formatMismatch.id])
     }
 
+    @Test func aMissingSpecifierOfASubstitutionIsNotAQuestionMark() throws {
+        func entry(_ format: String?) -> [String: Any] {
+            func node(_ argument: Int, _ format: String?) -> [String: Any] {
+                var node = TestSupport.counted("%#@COUNT@", index: argument, forms: ["one": "%arg file", "other": "%arg files"])
+                var substitution = (node["substitutions"] as! [String: [String: Any]])["COUNT"]!
+                substitution["formatSpecifier"] = format
+                node["substitutions"] = ["COUNT": substitution]
+                return node
+            }
+            return ["home.title": TestSupport.entry(["en": node(1, nil), "de": node(2, format)])]
+        }
+        let (root, url) = try Self.makeProject(locales: "de", entries: entry(nil))
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try Self.write(root, url)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        try Self.setCatalog(root, entry("?"))
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.formatMismatch.id])
+    }
+
+    @Test func changedKeyRulesAreNew() throws {
+        let (root, url) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func setKeys(_ keys: String) throws { try Self.edit(root, ".l10n-agent.yml") { _ in "locales: []\nkeys: { dynamicPrefixes: [home.], \(keys) }\n" } }
+        try setKeys("scopes: [a, b]")
+        _ = try Self.write(root, url)
+        try setKeys("scopes: ['a, b']")
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.keyStyle.id])
+        try setKeys("forbiddenPrefixes: [home.]")
+        _ = try Self.write(root, url)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+        try setKeys("forbiddenPrefixes: [home., home.t]")
+        #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.keyStyle.id])
+    }
+
     @Test func aChangedGlossaryTermIsNew() throws {
         let entries = ["home.title": TestSupport.manual("Folder", translations: ["de": TestSupport.unit("Mappe")])]
         let (root, url) = try Self.makeProject(locales: "de", entries: entries)
@@ -180,7 +214,7 @@ struct BaselineTests {
         try Self.edit(root, ".l10n-agent.yml") { $0 + "glossary: { Folder: { de: [Ordner, Verzeichnis] } }\n" }
         _ = try Self.write(root, url)
         #expect(try Self.lint(root, url).diagnostics.isEmpty)
-        for forms in ["Verzeichnis", "Ordner or Verzeichnis"] {
+        for forms in ["Verzeichnis", "Ordner or Verzeichnis", #"'Ordner" or "Verzeichnis'"#] {
             try Self.edit(root, ".l10n-agent.yml") { $0.replacing(/de: .* } }/, with: "de: \(forms) } }") }
             #expect(try Self.lint(root, url).diagnostics.map(\.rule) == [Rules.glossary.id])
         }
@@ -259,7 +293,7 @@ struct BaselineTests {
         "", "[]", "{}", #"{"findings": {}}"#, #"{"findings": {}, "version": 2}"#, #"{"application": {}, "findings": {}, "version": 1}"#, #"{"findings": [], "version": 1}"#,
         #"{"findings": {"A.swift": []}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": {}}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"text": 1}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"count": 0}]}}, "version": 1}"#,
-        #"{"findings": {"A.swift": {"L10N001": [{"locales": [1]}]}}, "version": 1}"#,
+        #"{"findings": {"A.swift": {"L10N001": [{"locales": [1]}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"values": [1]}]}}, "version": 1}"#,
         #"{"findings": {"A.swift": {"L10N001": [{"text": "a"}, {"text": "a"}]}}, "version": 1}"#,
     ])
     func malformedBaselinesAreRefused(content: String) throws {

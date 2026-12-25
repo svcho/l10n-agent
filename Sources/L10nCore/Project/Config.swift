@@ -125,6 +125,13 @@ public struct KeyPolicy: Codable, Sendable, Equatable {
         return problems
     }
 
+    /// The configured names behind `violations(for:)`: the scopes a key is not in, then every
+    /// forbidden prefix it has.
+    func violatedNames(for key: String) -> [String?] {
+        let first = key.split(separator: ".", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        return (scopes.contains(first) ? [] : scopes) + [nil] + forbiddenPrefixes.filter { key.hasPrefix($0) }
+    }
+
     /// A key looks semantic (rather than English text used as a key) when it has no
     /// whitespace and at least one dot.
     public static func looksSemantic(_ key: String) -> Bool {
