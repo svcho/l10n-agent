@@ -90,6 +90,32 @@ import os
         #expect(try snapshot(root) == ["kept.txt": Data("theirs".utf8)])
     }
 
+    @Test func rollBackLeavesFilesOthersChanged() throws {
+        let root = try TestSupport.makeProject(["replaced.txt": "old", "deleted.txt": "old", "ours.txt": "old"])
+        func url(_ name: String) -> URL { root.appendingPathComponent(name) }
+        var transaction = FileTransaction()
+        for name in ["replaced.txt", "deleted.txt", "ours.txt"] { try transaction.write(Data("new".utf8), to: url(name)) }
+        #expect(try transaction.create(Data("new".utf8), at: url("created.txt")))
+        try write("theirs", to: "replaced.txt", in: root)
+        try write("theirs", to: "created.txt", in: root)
+        try FileManager.default.removeItem(at: url("deleted.txt"))
+        transaction.rollBack()
+        #expect(try snapshot(root).mapValues { String(decoding: $0, as: UTF8.self) } == ["replaced.txt": "theirs", "created.txt": "theirs", "ours.txt": "old"])
+    }
+
+    /// The catalogs were fine before the model probe, so this failure comes after the config is written.
+    @Test(arguments: [false, true])
+    func failureAfterTheConfigIsWrittenRestoresIt(force: Bool) async throws {
+        var files = [path: catalog(title: "Welcome")]
+        if force { files[".l10n-agent.yml"] = config }
+        let root = try TestSupport.makeProject(files)
+        await #expect(throws: L10nError.self) {
+            _ = try await initialize(root, force: force) { try write("{ broken", to: path, in: root) }
+        }
+        files[path] = "{ broken"
+        #expect(try snapshot(root) == files.mapValues { Data($0.utf8) })
+    }
+
     @Test func onlyOneOfSeveralCreatorsWins() throws {
         let root = try TestSupport.makeProject([:])
         for round in 0..<100 {

@@ -49,6 +49,8 @@ public enum InitCommand {
 
         // Every write below happens under one project lock, and all of them or none.
         let baselined: Int = try ProjectLock.withLock(root: project.root) {
+            // A malformed store stops init before anything is written, too.
+            _ = try FingerprintStore.load(root: project.root)
             var transaction = FileTransaction()
             do {
                 if needsConfig {

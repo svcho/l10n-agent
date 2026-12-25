@@ -25,7 +25,7 @@ public enum L10nError: Error, CustomStringConvertible, Equatable {
 
 /// Groups several atomic file writes so they can be undone together.
 public struct FileTransaction {
-    private var undo: [(url: URL, original: Data?)] = []
+    private var undo: [(url: URL, original: Data?, written: Data)] = []
 
     public init() {}
 
@@ -35,7 +35,7 @@ public struct FileTransaction {
         let original = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
         guard original != data else { return false }
         try AtomicFile.write(data, to: url)
-        undo.append((url, original))
+        undo.append((url, original, data))
         return true
     }
 
@@ -43,13 +43,14 @@ public struct FileTransaction {
     /// Returns whether it wrote.
     public mutating func create(_ data: Data, at url: URL) throws -> Bool {
         guard try AtomicFile.create(data, at: url) else { return false }
-        undo.append((url, nil))
+        undo.append((url, nil, data))
         return true
     }
 
-    /// Restores every written file to its previous content (or removes files that did not exist).
+    /// Restores every written file to its previous content (or removes files that did not
+    /// exist). A file somebody else changed or deleted since then is left to them.
     public mutating func rollBack() {
-        for step in undo.reversed() {
+        for step in undo.reversed() where (try? Data(contentsOf: step.url)) == step.written {
             if let original = step.original {
                 try? AtomicFile.write(original, to: step.url)
             } else {
@@ -76,6 +77,7 @@ public enum AtomicFile {
 
     /// Like `write`, but never replaces a file: moving onto an existing one fails.
     static func create(_ data: Data, at url: URL) throws -> Bool {
+        guard !FileManager.default.fileExists(atPath: url.path) else { return false }
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
