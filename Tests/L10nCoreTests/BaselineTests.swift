@@ -280,19 +280,15 @@ struct BaselineTests {
         let report = try Self.lint(root, url)
         #expect(report.diagnostics.contains { $0.rule == Rules.catalogParse.id })
         #expect(report.summary.outdatedBaseline == nil)
+    }
 
-        // Not even when the file names one.
-        let forged = #"{"findings": {"App/Localizable.xcstrings": {"L10N100": [{}]}}, "version": 1}"#
-        #expect(try LintBaseline(data: Data(forged.utf8)).filter(report, complete: false).diagnostics.count == report.diagnostics.count)
+    static func file(_ entries: String, rule: String = "L10N002") -> Data {
+        Data(#"{"findings": {"A.swift": {"\#(rule)": \#(entries)}}, "version": 1}"#.utf8)
     }
 
     @Test(arguments: [
         "", "[]", "{}", #"{"findings": {}}"#, #"{"findings": {}, "version": 2}"#, #"{"application": {}, "findings": {}, "version": 1}"#, #"{"findings": [], "version": 1}"#,
-        #"{"findings": {"A.swift": []}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": {}}}, "version": 1}"#,
-        #"{"findings": {"A.swift": {"L10N001": [{"text": 1}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"count": 0}]}}, "version": 1}"#,
-        #"{"findings": {"A.swift": {"L10N001": [{"locales": [1]}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"values": [1]}]}}, "version": 1}"#,
-        #"{"findings": {"A.swift": {"L10N001": [{"text": "a"}, {"text": "a"}]}}, "version": 1}"#,
-        #"{"findings": {"A.swift": {"L10N001": [{"text": "H\u+065llo"}]}}, "version": 1}"#, #"{"findings": {"A.swift": {"L10N001": [{"text": "\u-000"}]}}, "version": 1}"#,
+        #"{"findings": {"A.swift": []}, "version": 1}"#,
     ])
     func malformedBaselinesAreRefused(content: String) throws {
         let (root, url) = try Self.makeProject()
@@ -300,6 +296,31 @@ struct BaselineTests {
         #expect(throws: L10nError.self) { try LintBaseline.load(url) }
         try content.write(to: url, atomically: true, encoding: .utf8)
         #expect(throws: L10nError.self) { try LintBaseline.load(url) }
+    }
+
+    @Test func malformedEntriesAreRefused() throws {
+        let fields = [("key", #""a""#), ("text", #""b""#), ("values", #"["c", null]"#), ("locales", #"["de"]"#), ("count", "2")]
+        func entry(_ fields: [(String, String)]) -> String { "{" + fields.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ", ") + "}" }
+        func refuses(_ entries: String, rule: String = "L10N002") -> Bool { (try? LintBaseline(data: Self.file(entries, rule: rule))) == nil }
+        let valid = entry(fields)
+        #expect(!refuses("[\(valid)]"))
+        #expect(refuses(valid) && refuses("[{}]") && refuses("[1]") && refuses("[\(valid), \(valid)]"))
+        #expect(refuses("[\(valid)]", rule: "L10N100") && refuses("[\(valid)]", rule: "L10N0O2"))
+        #expect(refuses("[\(entry(fields + [("extra", "1")]))]"))
+        let invalid = [
+            "key": ["1"], "text": ["null", "1", #""H\u+065llo""#, #""\u-000""#], "values": ["[]", "[1]", #""c""#],
+            "locales": ["[]", "[1]", #"["de", "de"]"#, #""de""#], "count": ["null", "0", "-1", "1.5", #""1""#],
+        ]
+        for (index, field) in fields.enumerated() {
+            var other = fields
+            other.remove(at: index)
+            #expect(refuses("[\(entry(other))]"), "without \(field.0)")
+            for value in invalid[field.0] ?? [] {
+                other = fields
+                other[index].1 = value
+                #expect(refuses("[\(entry(other))]"), "\(field.0): \(value)")
+            }
+        }
     }
 
     @Test(arguments: [500, 20_000])
@@ -317,8 +338,7 @@ struct BaselineTests {
     }
 
     @Test func textsAreComparedByBytes() throws {
-        let baseline = try LintBaseline(
-            data: Data("{\"findings\": {\"A.swift\": {\"L10N001\": [{\"text\": \"caf\u{E9}\"}, {\"text\": \"cafe\u{301}\", \"count\": 2}]}}, \"version\": 1}".utf8))
-        #expect(baseline.records.count == 2)
+        let entries = ["caf\u{E9}", "cafe\u{301}"].map { #"{"key": null, "text": "\#($0)", "values": null, "locales": null, "count": 1}"# }
+        #expect(try LintBaseline(data: Self.file("[\(entries.joined(separator: ", "))]")).records.count == 2)
     }
 }

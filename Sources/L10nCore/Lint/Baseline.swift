@@ -81,19 +81,20 @@ public struct LintBaseline: Sendable {
     // MARK: File
 
     /// `{"findings": {file: {rule: [{"key", "text", "values", "locales", "count"}]}}, "version": 1}`
+    /// Every entry has all five fields, `null` for none, so that a lost one is noticed.
     func serialized() -> Data {
         var files = JSONObject()
         for (file, inFile) in Dictionary(grouping: records, by: \.key.file) {
             var rules = JSONObject()
             for (rule, inRule) in Dictionary(grouping: inFile, by: \.key.rule) {
                 let entries = inRule.map { identity, record in
-                    var entry = JSONObject()
                     let values = JSONValue.array(identity.values.map { $0.map { .string($0.string) } ?? .null })
-                    if let key = identity.key { entry["key"] = .string(key.string) }
-                    if let text = identity.text { entry["text"] = .string(text.string) }
-                    if !identity.values.isEmpty { entry["values"] = values }
-                    if !record.locales.isEmpty { entry["locales"] = .array(record.locales.sorted().map { .string($0.string) }) }
-                    if record.count > 1 { entry["count"] = .number(String(record.count)) }
+                    var entry = JSONObject()
+                    entry["key"] = identity.key.map { .string($0.string) } ?? .null
+                    entry["text"] = identity.text.map { .string($0.string) } ?? .null
+                    entry["values"] = identity.values.isEmpty ? .null : values
+                    entry["locales"] = record.locales.isEmpty ? .null : .array(record.locales.sorted().map { .string($0.string) })
+                    entry["count"] = .number(String(record.count))
                     let order = (identity.key ?? ByteKey(""), identity.text ?? ByteKey(""), ByteKey(XcodeJSONWriter.string(values, keyOrder: .codePoint)))
                     return (order: order, entry: JSONValue.object(entry))
                 }
@@ -124,25 +125,26 @@ public struct LintBaseline: Sendable {
         for file in files.members {
             guard let rules = file.value.objectValue else { throw malformed("\(file.key) is not an object") }
             for rule in rules.members {
+                guard rule.key != Rules.catalogParse.id, Rules.all.contains(where: { $0.id == rule.key }) else { throw malformed("unknown rule \(rule.key)") }
                 guard case .array(let entries) = rule.value else { throw malformed("\(rule.key) of \(file.key) is not a list") }
                 for entry in entries {
-                    var record = Record(count: 1)
+                    var record = Record()
                     var subject = BaselineSubject()
-                    guard let fields = entry.objectValue else { throw malformed("an entry of \(file.key) is not an object") }
+                    guard let fields = entry.objectValue, fields.members.count == 5 else { throw malformed("an entry of \(file.key) does not have the five fields") }
                     for field in fields.members {
                         switch (field.key, field.value) {
+                        case ("key", .null), ("values", .null), ("locales", .null): break
                         case ("key", .string(let value)): subject.key = value
                         case ("text", .string(let value)): subject.text = value
-                        case ("values", .array(let values)):
-                            guard values.allSatisfy({ $0 == .null || $0.stringValue != nil }) else { throw malformed("invalid \"values\" in \(file.key)") }
+                        case ("values", .array(let values)) where !values.isEmpty && values.allSatisfy { $0 == .null || $0.stringValue != nil }:
                             subject.values = values.map(\.stringValue)
+                        case ("locales", .array(let values)) where !values.isEmpty:
+                            record.locales = Set(values.compactMap(\.stringValue).map(ByteKey.init))
+                            guard record.locales.count == values.count else { throw malformed("invalid \"locales\" in \(file.key)") }
                         case ("count", .number(let value)):
                             guard let count = Int(value), count > 0 else { throw malformed("invalid \"count\" in \(file.key)") }
                             record.count = count
-                        case ("locales", .array(let values)):
-                            record.locales = Set(values.compactMap(\.stringValue).map(ByteKey.init))
-                            guard record.locales.count == values.count else { throw malformed("invalid \"locales\" in \(file.key)") }
-                        default: throw malformed("unexpected \"\(field.key)\" in \(file.key)")
+                        default: throw malformed("unexpected or invalid \"\(field.key)\" in \(file.key)")
                         }
                     }
                     guard records.updateValue(record, forKey: Identity(file: file.key, rule: rule.key, subject)) == nil else {
