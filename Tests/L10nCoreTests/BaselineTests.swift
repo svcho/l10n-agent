@@ -301,19 +301,58 @@ struct BaselineTests {
     }
 
     /// Links that lead nowhere until the baseline exists.
-    @Test(arguments: [".l10n-agent/fingerprints.json", "App/Settings.xcstrings", ".l10n-agent.yml"])
-    func aBaselineNeverBecomesAFileTheToolReads(link: String) throws {
+    @Test(
+        arguments: [".l10n-agent/fingerprints.json", "App/Settings.xcstrings", ".l10n-agent.yml"],
+        ["l10n-baseline.json", "App/../L10N-baseline.json", "linked/../l10n-baseline.json", "hop.json"])
+    func aBaselineNeverBecomesAFileTheToolReads(link: String, target: String) throws {
         let (root, url) = try Self.makeProject()
         defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("linked").path, withDestinationPath: "App")
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("hop.json").path, withDestinationPath: "l10n-baseline.json")
         let link = root.appendingPathComponent(link)
         try? FileManager.default.removeItem(at: link)
         try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: root.path + "/" + target)
         let before = try Linter(project: Project.discover(root: root)).run()
         #expect(!before.diagnostics.isEmpty)
         #expect(throws: L10nError.self) { try Self.write(root, url) }
         #expect(!FileManager.default.fileExists(atPath: url.path))
         #expect(try Linter(project: Project.discover(root: root)).run() == before)
+    }
+
+    @Test func linkedProjectsAndStateFoldersAreSearchedToo() throws {
+        let (root, url) = try Self.makeProject()
+        let outside = try TestSupport.makeProject(["state/keep": ""])
+        defer { for folder in [root, outside] { try? FileManager.default.removeItem(at: folder) } }
+        let alias = outside.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        let catalog = root.appendingPathComponent("App/Settings.xcstrings")
+        try FileManager.default.createSymbolicLink(at: catalog, withDestinationURL: url)
+        #expect(throws: L10nError.self) { try Self.write(alias, alias.appendingPathComponent("l10n-baseline.json")) }
+        try FileManager.default.removeItem(at: catalog)
+
+        let state = root.appendingPathComponent(".l10n-agent")
+        try? FileManager.default.removeItem(at: state)
+        try FileManager.default.createSymbolicLink(at: state, withDestinationURL: outside.appendingPathComponent("state"))
+        let fingerprints = outside.appendingPathComponent("state/fingerprints.json")
+        try FileManager.default.createSymbolicLink(at: fingerprints, withDestinationURL: url)
+        #expect(throws: L10nError.self) { try Self.write(root, url) }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+
+        try FileManager.default.removeItem(at: fingerprints)
+        _ = try Self.write(root, url)
+        #expect(try Self.lint(root, url).diagnostics.isEmpty)
+    }
+
+    @Test func missingFoldersAreNotCreated() throws {
+        let (root, _) = try Self.makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = root.appendingPathComponent(".l10n-agent")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: state.appendingPathComponent("fingerprints.json").path, withDestinationPath: "../reports")
+        #expect(throws: L10nError.self) { try Self.write(root, root.appendingPathComponent("reports/baseline.json")) }
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("reports").path))
+        #expect(try !Linter(project: Project.discover(root: root)).run().diagnostics.isEmpty)
     }
 
     @Test(arguments: [

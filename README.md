@@ -180,7 +180,7 @@ Recorded findings, errors included, no longer appear in any output format and do
 - These count as new: one more copy of a recorded text in the same file (all copies are listed, since nothing tells which one is new), a recorded key that is missing, stale or waiting for review in one more locale, other format specifiers in a broken translation, a changed glossary term, and another source edit after a stale translation was recorded. Replacing one copy of a text with another in the same file does not.
 - A catalog that cannot be parsed (L10N100) is always reported, and no baseline is written while there is one. If you turned that rule off, `lint --baseline` stops with exit code 2 instead.
 - When recorded findings are fixed, `lint` tells how many entries are outdated. Once it passes, write the baseline again to drop them, so that they fail if they come back. Writing it while `lint` fails would record the new findings too.
-- `--write-baseline` checks the whole project, so it does not take `--files`, `--rules`, `--catalogs-only` or `--code-only`. The file must be a `.json` file other than `fingerprints.json`. An earlier baseline is replaced, any other file is not. A missing or damaged baseline stops `lint` with exit code 2.
+- `--write-baseline` checks the whole project, so it does not take `--files`, `--rules`, `--catalogs-only` or `--code-only`. The file must be a `.json` file other than `fingerprints.json`, in a folder that exists. An earlier baseline is replaced, any other file is not. A missing or damaged baseline stops `lint` with exit code 2.
 
 ## Translating with a local model
 
