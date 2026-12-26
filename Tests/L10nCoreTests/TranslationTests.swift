@@ -697,6 +697,32 @@ struct TranslationTests {
         }
         #expect(try catalogBytes(project) == catalogs)
     }
+
+    @Test func translateRefusesACatalogTheProjectDoesNotHave() async throws {
+        let project = try twoCatalogProject()
+        let engine = TranslationEngine(project: project)
+        func planned(_ selectors: [String]) async throws -> Set<String> {
+            let report = try await engine.run(TranslateOptions(catalogs: selectors, dryRun: true), model: nil)
+            return Set((report.units ?? []).map { "\($0.catalog)|\($0.key)|\($0.locale)" })
+        }
+        #expect(try await planned([mac]) == ["\(mac)|\(blue)|fr"])
+        // Unlike `accept`, a file name selects every catalog of that name.
+        #expect(try await planned(["Localizable.xcstrings"]) == ["\(ios)|\(red)|fr", "\(mac)|\(blue)|fr"])
+
+        let catalogs = try catalogBytes(project)
+        let model = ScriptedChatModel { _, _ in
+            Issue.record("Asked the model")
+            return "{}"
+        }
+        // A wrong name used to select nothing (or only the others) and report success.
+        for selectors in [["Mac/Localisable.xcstrings"], [mac, "Missing.xcstrings"], [""]] {
+            let error = L10nError.invalidArgument("\"\(selectors.last!)\" is not a String Catalog of this project; it has \(mac), \(ios)")
+            await #expect(throws: error) { try await planned(selectors) }
+            await #expect(throws: error) { try await engine.run(TranslateOptions(catalogs: selectors), model: model) }
+        }
+        #expect(try catalogBytes(project) == catalogs)
+        #expect(!FileManager.default.fileExists(atPath: FingerprintStore.path(root: project.root).path))
+    }
 }
 
 actor Counter {

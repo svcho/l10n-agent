@@ -159,6 +159,11 @@ public final class TranslationEngine: @unchecked Sendable {
     }
 
     func load(_ options: TranslateOptions) throws -> Loaded {
+        let paths = project.catalogURLs.map(project.relativePath)
+        let names = paths + project.catalogURLs.map(\.lastPathComponent)
+        if let unknown = options.catalogs?.first(where: { !names.contains($0) }) {
+            throw L10nError.invalidArgument("\"\(unknown)\" is not a String Catalog of this project; it has \(paths.isEmpty ? "none" : paths.joined(separator: ", "))")
+        }
         var catalogs: [String: StringCatalog] = [:]
         var order: [String] = []
         var allCatalogs: [StringCatalog] = []
