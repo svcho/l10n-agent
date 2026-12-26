@@ -54,9 +54,9 @@ public enum Rules {
     }
 
     /// The rule IDs and names in command-line values, each of which may list several, separated
-    /// by commas or spaces.
+    /// by commas or spaces. A blank value (an unset shell variable) stays, as a name to refuse.
     public static func names(in values: [String]) -> Set<String> {
-        Set(values.flatMap { $0.split { $0 == "," || $0.isWhitespace } }.map(String.init))
+        Set(values.flatMap { value in value.allSatisfy(\.isWhitespace) ? [""] : value.split { $0 == "," || $0.isWhitespace }.map(String.init) })
     }
 
     static func unknown(in names: some Sequence<String>) -> [String] {
@@ -65,7 +65,7 @@ public enum Rules {
 
     /// Refuses a selection that checks less than it says: an unknown name would match no finding.
     static func validate(selection: Set<String>) throws {
-        guard !selection.isEmpty else {
+        guard !selection.allSatisfy(\.isEmpty) else {
             throw L10nError.invalidArgument("The rule selection is empty; name at least one rule, or leave it out for the default.")
         }
         let unknown = unknown(in: selection)

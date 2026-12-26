@@ -43,7 +43,9 @@ struct LinterTests {
         func planned(_ rules: Set<String>) throws -> [String] { try Fixer(project: project).plan(rules: rules).items.map(\.rule) }
 
         // An unknown name next to a valid one is refused too: a gate must not check less than it was told to.
-        for (rules, unknown) in [(["L10N0101"], "\"L10N0101\""), (["l10n001"], "\"l10n001\""), (["L10N101", "stale", "gone"], "\"gone\", \"stale\"")] as [(Set<String>, String)] {
+        for (rules, unknown) in [(["L10N0101"], "\"L10N0101\""), (["l10n001"], "\"l10n001\""), (["L10N101", "stale", "gone"], "\"gone\", \"stale\""), (["L10N001", ""], "\"\"")]
+            as [(Set<String>, String)]
+        {
             let expected = L10nError.invalidArgument("Unknown rule(s): \(unknown). `l10n-agent rules` lists the rule IDs and names.")
             #expect(throws: expected) { try lint(rules) }
             #expect(throws: expected) { try planned(rules) }
@@ -51,6 +53,7 @@ struct LinterTests {
         let empty = L10nError.invalidArgument("The rule selection is empty; name at least one rule, or leave it out for the default.")
         #expect(throws: empty) { try lint([]) }
         #expect(throws: empty) { try planned([]) }
+        #expect(throws: empty) { try lint([""]) }
 
         #expect(try lint(["L10N101", "unlocalized-string"]) == ["L10N001", "L10N101"])
         #expect(try planned(["unlocalized-string"]) == ["L10N001"])
@@ -63,7 +66,10 @@ struct LinterTests {
 
     @Test func ruleNamesMayBeSeparatedByCommasOrSpaces() {
         #expect(Rules.names(in: ["L10N001,L10N101", "glossary, L10N004 L10N006", "L10N002,"]) == ["L10N001", "L10N101", "glossary", "L10N004", "L10N006", "L10N002"])
-        #expect(Rules.names(in: ["", " , "]).isEmpty)
+        #expect(Rules.names(in: ["L10N001", ",", "L10N002"]) == ["L10N001", "L10N002"])
+        #expect(Rules.names(in: [" , "]).isEmpty)
+        // `--rules L10N001 "$UNSET"` must not check less than it was told to.
+        #expect(Rules.names(in: ["L10N001", " "]) == ["L10N001", ""])
     }
 
     @Test func doctorNamesRuleSettingsWithoutEffect() throws {
