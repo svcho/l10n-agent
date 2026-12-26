@@ -69,7 +69,7 @@ struct Lint: AsyncParsableCommand {
 
     @OptionGroup var global: GlobalOptions
     @Option(help: "Output format: text, xcode, json, sarif.") var format: OutputFormat = .text
-    @Option(parsing: .upToNextOption, help: "Only run these rules (IDs or names).") var rules: [String] = []
+    @Option(parsing: .upToNextOption, help: "Only run these rules (IDs or names, separated by spaces or commas).") var rules: [String] = []
     @Option(parsing: .upToNextOption, help: "Only scan these Swift files or folders.") var files: [String] = []
     @Flag(help: "Skip Swift code; check catalogs only.") var catalogsOnly = false
     @Flag(help: "Skip catalogs; check Swift code only.") var codeOnly = false
@@ -97,7 +97,7 @@ struct Lint: AsyncParsableCommand {
             }
             let known = try baseline.map { try LintBaseline.load(URL(fileURLWithPath: $0)) }
             let options = LintOptions(
-                rules: rules.isEmpty ? nil : Set(rules),
+                rules: rules.isEmpty ? nil : Rules.names(in: rules),
                 files: files.isEmpty ? nil : files,
                 code: !catalogsOnly,
                 catalogs: !codeOnly
@@ -118,7 +118,7 @@ struct Fix: AsyncParsableCommand {
     )
 
     @OptionGroup var global: GlobalOptions
-    @Option(parsing: .upToNextOption, help: "Rules to fix (default: L10N001 L10N002 L10N003).") var rules: [String] = []
+    @Option(parsing: .upToNextOption, help: "Rules to fix, IDs or names, separated by spaces or commas (default: L10N001 L10N002 L10N003 L10N006).") var rules: [String] = []
     @Option(parsing: .upToNextOption, help: "Only fix these Swift files or folders.") var files: [String] = []
     @Option(parsing: .upToNextOption, help: "Only fix these finding IDs (from lint --format json).") var ids: [String] = []
     @Flag(help: "Write the changes.") var apply = false
@@ -141,7 +141,7 @@ struct Fix: AsyncParsableCommand {
                     fixPlan = try fixer.refresh(fixPlan)
                 }
             } else {
-                fixPlan = try fixer.plan(rules: rules.isEmpty ? nil : Set(rules), files: files.isEmpty ? nil : files, findingIDs: ids.isEmpty ? nil : Set(ids))
+                fixPlan = try fixer.plan(rules: rules.isEmpty ? nil : Rules.names(in: rules), files: files.isEmpty ? nil : files, findingIDs: ids.isEmpty ? nil : Set(ids))
                 if llmKeys, !fixPlan.items.isEmpty {
                     let model = try await ChatModelFactory.make(project.config.translator)
                     FileHandle.standardError.write(Data("Asking \(model.name) for key names...\n".utf8))

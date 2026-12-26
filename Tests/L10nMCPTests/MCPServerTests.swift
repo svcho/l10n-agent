@@ -263,6 +263,17 @@ struct MCPServerTests {
         #expect(isError == false && text(content).contains("profile.sample"), "\(text(content))")
     }
 
+    @Test func unknownRulesAreRefused() async throws {
+        let client = try await connect(root: try makeProject())
+        for tool in ["l10n_lint", "l10n_plan_fixes"] {
+            let (content, isError) = try await client.callTool(name: tool, arguments: ["rules": ["L10N001", "L10N0101"]])
+            #expect(isError == true)
+            #expect(text(content).contains("Unknown rule(s): \"L10N0101\""))
+            #expect(try await client.callTool(name: tool, arguments: ["rules": []]).isError == true)
+            #expect(try await client.callTool(name: tool, arguments: ["rules": ["L10N001"]]).isError != true)
+        }
+    }
+
     /// Every keyword a tool declares must be one the server enforces.
     @Test func declaredSchemasUseOnlyEnforcedKeywords() {
         func check(_ schema: Value, _ path: String) {

@@ -1,7 +1,7 @@
 import Foundation
 
 public struct LintOptions: Sendable {
-    /// Restrict to these rule IDs or names. `nil` runs every enabled rule.
+    /// Restrict to these rule IDs or names. `nil` runs every enabled rule; an empty set or an unknown name is refused.
     public var rules: Set<String>?
     /// Restrict code scanning to these paths (relative to the project root).
     public var files: [String]?
@@ -116,6 +116,7 @@ public struct Linter {
 
     /// All findings, and the catalogs that could not be parsed (also when L10N100 is off).
     func collect(_ options: LintOptions) throws -> (report: LintReport, unreadable: [String]) {
+        if let rules = options.rules { try Rules.validate(selection: rules) }
         var diagnostics: [Diagnostic] = []
         var summary = LintSummary()
         var unreadable: [String] = []

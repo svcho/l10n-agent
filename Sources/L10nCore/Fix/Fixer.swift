@@ -16,7 +16,12 @@ public struct Fixer {
 
     public func plan(rules: Set<String>? = nil, files: [String]? = nil, findingIDs: Set<String>? = nil) throws -> FixPlan {
         let linter = Linter(project: project)
+        if let rules { try Rules.validate(selection: rules) }
         let wantedRules = (rules ?? Self.fixableRules).compactMap { Rules.info($0)?.id }.filter(Self.fixableRules.contains)
+        guard !wantedRules.isEmpty else {
+            throw L10nError.invalidArgument(
+                "`fix` cannot fix \((rules ?? []).sorted().joined(separator: ", ")); it handles \(Self.fixableRules.sorted().joined(separator: ", ")).")
+        }
         let options = LintOptions(rules: Set(wantedRules), files: files, code: true, catalogs: false)
 
         var catalogs: [URL: StringCatalog] = [:]

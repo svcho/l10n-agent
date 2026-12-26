@@ -32,6 +32,46 @@ struct LinterTests {
         #expect(report.diagnostics.first { $0.rule == Rules.missingTranslation.id }?.locales == ["de"])
     }
 
+    @Test func ruleSelectionsThatNameNoRuleAreRefused() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de]\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
+            "App/View.swift": "import UIKit\nfunc a() { label.text = \"Shown text\" }\n",
+        ])
+        let project = try Project.discover(root: root)
+        func lint(_ rules: Set<String>) throws -> [String] { try Linter(project: project).run(LintOptions(rules: rules)).diagnostics.map(\.rule).sorted() }
+        func planned(_ rules: Set<String>) throws -> [String] { try Fixer(project: project).plan(rules: rules).items.map(\.rule) }
+
+        // An unknown name next to a valid one is refused too: a gate must not check less than it was told to.
+        for (rules, unknown) in [(["L10N0101"], "\"L10N0101\""), (["l10n001"], "\"l10n001\""), (["L10N101", "stale", "gone"], "\"gone\", \"stale\"")] as [(Set<String>, String)] {
+            let expected = L10nError.invalidArgument("Unknown rule(s): \(unknown). `l10n-agent rules` lists the rule IDs and names.")
+            #expect(throws: expected) { try lint(rules) }
+            #expect(throws: expected) { try planned(rules) }
+        }
+        let empty = L10nError.invalidArgument("The rule selection is empty; name at least one rule, or leave it out for the default.")
+        #expect(throws: empty) { try lint([]) }
+        #expect(throws: empty) { try planned([]) }
+
+        #expect(try lint(["L10N101", "unlocalized-string"]) == ["L10N001", "L10N101"])
+        #expect(try planned(["unlocalized-string"]) == ["L10N001"])
+        // `fix` can be given the rules of a `lint` run, but not only ones it cannot fix.
+        #expect(try planned(["L10N001", "L10N101"]) == ["L10N001"])
+        #expect(
+            throws: L10nError.invalidArgument("`fix` cannot fix L10N004, missing-translation; it handles L10N001, L10N002, L10N003, L10N006.")
+        ) { try planned(["L10N004", "missing-translation"]) }
+    }
+
+    @Test func ruleNamesMayBeSeparatedByCommas() {
+        #expect(Rules.names(in: ["L10N001,L10N101", "glossary, L10N004", "L10N002,"]) == ["L10N001", "L10N101", "glossary", "L10N004", "L10N002"])
+        #expect(Rules.names(in: ["", ","]).isEmpty)
+    }
+
+    @Test func doctorNamesRuleSettingsWithoutEffect() throws {
+        let typo = try TestSupport.project([:], config: "rules: { L10N0101: error, glosary: off, L10N105: off, unused-key: warning }\n")
+        #expect(DoctorCommand.ruleSettingsDetail(typo)?.contains("\"L10N0101\", \"glosary\"") == true)
+        #expect(DoctorCommand.ruleSettingsDetail(try TestSupport.project([:], config: "rules: { L10N105: off, unused-key: warning }\n")) == nil)
+    }
+
     @Test func staleTranslationsFromFingerprints() throws {
         let root = try TestSupport.makeProject([
             ".l10n-agent.yml": "locales: [de]\n",

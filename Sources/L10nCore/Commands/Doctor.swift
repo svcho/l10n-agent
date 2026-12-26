@@ -54,6 +54,9 @@ public enum DoctorCommand {
                     ? "No target locales. Add languages in Xcode (Project > Info > Localizations) or set `locales:` in \(L10nConfig.fileName)."
                     : "source \(project.sourceLanguage) → \(locales.joined(separator: ", "))"))
         checks.append(DoctorCheck(name: "code-style", status: .ok, detail: codeStyleDetail(project)))
+        if let detail = ruleSettingsDetail(project) {
+            checks.append(DoctorCheck(name: "rules", status: .warning, detail: detail))
+        }
         checks.append(DoctorCheck(name: "swift-files", status: .ok, detail: swiftFilesDetail(project)))
 
         let config = project.config.translator
@@ -76,6 +79,14 @@ public enum DoctorCommand {
             checks.append(DoctorCheck(name: "translator", status: .warning, detail: "\(error) (lint and fix still work; translate needs a local model)"))
         }
         return DoctorReport(checks: checks)
+    }
+
+    /// Severities set for rules that do not exist, such as a misspelled ID.
+    static func ruleSettingsDetail(_ project: Project) -> String? {
+        let unknown = Rules.unknown(in: project.config.rules.keys)
+        guard !unknown.isEmpty else { return nil }
+        return
+            "`rules:` in \(L10nConfig.fileName) sets unknown rule(s) \(unknown.map { "\"\($0)\"" }.joined(separator: ", ")), which has no effect. `l10n-agent rules` lists the rule IDs and names."
     }
 
     /// Files the scanner reads; tests and generated files are skipped and only counted.

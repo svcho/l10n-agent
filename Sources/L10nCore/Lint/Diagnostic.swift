@@ -52,6 +52,26 @@ public enum Rules {
     public static func info(_ id: String) -> RuleInfo? {
         all.first { $0.id == id || $0.name == id }
     }
+
+    /// The rule IDs and names in command-line values, which may also be separated by commas.
+    public static func names(in values: [String]) -> Set<String> {
+        Set(values.flatMap { $0.split(separator: ",") }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+
+    static func unknown(in names: some Sequence<String>) -> [String] {
+        names.filter { info($0) == nil }.sorted()
+    }
+
+    /// Refuses a selection that checks less than it says: an unknown name would match no finding.
+    static func validate(selection: Set<String>) throws {
+        guard !selection.isEmpty else {
+            throw L10nError.invalidArgument("The rule selection is empty; name at least one rule, or leave it out for the default.")
+        }
+        let unknown = unknown(in: selection)
+        guard unknown.isEmpty else {
+            throw L10nError.invalidArgument("Unknown rule(s): \(unknown.map { "\"\($0)\"" }.joined(separator: ", ")). `l10n-agent rules` lists the rule IDs and names.")
+        }
+    }
 }
 
 public struct Diagnostic: Codable, Equatable, Sendable {
