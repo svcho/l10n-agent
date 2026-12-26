@@ -53,9 +53,10 @@ public enum Rules {
         all.first { $0.id == id || $0.name == id }
     }
 
-    /// The rule IDs and names in command-line values, which may also be separated by commas.
+    /// The rule IDs and names in command-line values, each of which may list several, separated
+    /// by commas or spaces.
     public static func names(in values: [String]) -> Set<String> {
-        Set(values.flatMap { $0.split(separator: ",") }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        Set(values.flatMap { $0.split { $0 == "," || $0.isWhitespace } }.map(String.init))
     }
 
     static func unknown(in names: some Sequence<String>) -> [String] {

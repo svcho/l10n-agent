@@ -61,9 +61,9 @@ struct LinterTests {
         ) { try planned(["L10N004", "missing-translation"]) }
     }
 
-    @Test func ruleNamesMayBeSeparatedByCommas() {
-        #expect(Rules.names(in: ["L10N001,L10N101", "glossary, L10N004", "L10N002,"]) == ["L10N001", "L10N101", "glossary", "L10N004", "L10N002"])
-        #expect(Rules.names(in: ["", ","]).isEmpty)
+    @Test func ruleNamesMayBeSeparatedByCommasOrSpaces() {
+        #expect(Rules.names(in: ["L10N001,L10N101", "glossary, L10N004 L10N006", "L10N002,"]) == ["L10N001", "L10N101", "glossary", "L10N004", "L10N006", "L10N002"])
+        #expect(Rules.names(in: ["", " , "]).isEmpty)
     }
 
     @Test func doctorNamesRuleSettingsWithoutEffect() throws {
