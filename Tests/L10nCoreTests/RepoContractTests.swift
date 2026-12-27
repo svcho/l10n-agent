@@ -105,4 +105,46 @@ struct RepoContractTests {
         let staged = push("main")
         #expect(staged.0 != 0 && staged.1.contains("uncommitted"), "\(staged.1)")
     }
+
+    /// SwiftPM puts the CLI beside the test bundle in the products directory.
+    private static let cli: String = {
+        final class BundleFinder {}
+        let bundle = Bundle(for: BundleFinder.self).bundleURL
+        let products = bundle.pathExtension == "xctest" ? bundle.deletingLastPathComponent() : bundle
+        return products.appendingPathComponent("l10n-agent").path
+    }()
+
+    @Test func cliFormatsAreLimitedToTheCommandsThatRenderThem() {
+        // A missing root stops even doctor and translate before they can contact a model.
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let commands = [
+            ["fix"], ["translate"], ["set-translation"], ["status"], ["doctor"], ["migrate"],
+            ["keys", "remove", "some.key"], ["keys", "rename", "old.key", "new.key"],
+        ]
+        for format in ["xcode", "sarif"] {
+            for command in commands {
+                let args = command + ["--format", format, "--path", missing]
+                let (code, message) = TestSupport.shell([Self.cli] + args)
+                #expect(code == 64 && message.contains("--format"), "\(args) \(message)")
+            }
+        }
+        let sample = TestSupport.fixturesURL.appendingPathComponent("SampleApp")
+        for format in ["text", "json", "xcode", "sarif"] {
+            let (code, message) = TestSupport.shell([Self.cli, "lint", "--format", format, "--fail-on", "off"], cwd: sample)
+            #expect(code == 0, "\(format) \(message)")
+        }
+    }
+
+    @Test func cliFormatIsCheckedBeforeWritingTranslations() throws {
+        let root = try TestSupport.project(["home.title": TestSupport.manual("Hello")]).root
+        defer { try? FileManager.default.removeItem(at: root) }
+        let catalog = root.appendingPathComponent("L.xcstrings")
+        let before = try Data(contentsOf: catalog)
+        let args = [Self.cli, "set-translation", "--key", "home.title", "--locale", "de", "--value", "Hallo", "--format"]
+        #expect(TestSupport.shell(args + ["sarif"], cwd: root).0 == 64)
+        #expect(try Data(contentsOf: catalog) == before)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(".l10n-agent").path))
+        #expect(TestSupport.shell(args + ["json"], cwd: root).0 == 0)
+        #expect(try String(contentsOf: catalog, encoding: .utf8).contains("Hallo"))
+    }
 }

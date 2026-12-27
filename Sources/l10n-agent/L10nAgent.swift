@@ -16,6 +16,11 @@ struct GlobalOptions: ParsableArguments {
 
 extension OutputFormat: ExpressibleByArgument {}
 
+/// Only lint has Xcode and SARIF reporters.
+enum TextOrJSONFormat: String, CaseIterable, ExpressibleByArgument {
+    case text, json
+}
+
 enum ExitCodes {
     static let findings: Int32 = 1
     static let usage: Int32 = 2
@@ -68,7 +73,7 @@ struct Lint: AsyncParsableCommand {
             """)
 
     @OptionGroup var global: GlobalOptions
-    @Option(help: "Output format: text, xcode, json, sarif.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: OutputFormat = .text
     @Option(parsing: .upToNextOption, help: "Only run these rules (IDs or names, separated by spaces or commas).") var rules: [String] = []
     @Option(parsing: .upToNextOption, help: "Only scan these Swift files or folders.") var files: [String] = []
     @Flag(help: "Skip Swift code; check catalogs only.") var catalogsOnly = false
@@ -126,7 +131,7 @@ struct Fix: AsyncParsableCommand {
     @Flag(help: "Ask the local LLM for key names and translator comments.") var llmKeys = false
     @Option(help: "Write the plan as JSON to this file.") var planOut: String?
     @Option(help: "Apply a previously saved (and possibly edited) plan.") var plan: String?
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
 
     func run() async throws {
         try await execute {
@@ -187,7 +192,7 @@ struct Translate: AsyncParsableCommand {
     @Option(help: "Override translator.model.") var model: String?
     @Option(help: "Strings per request.") var batchSize: Int?
     @Flag(help: "Show what would be translated without calling the model.") var dryRun = false
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
 
     func run() async throws {
         try await execute {
@@ -266,7 +271,7 @@ struct SetTranslation: AsyncParsableCommand {
     @Option(help: "Catalog path, when the key exists in several catalogs.") var catalog: String?
     @Option(help: "JSON file with a list of translations.") var file: String?
     @Flag(help: "Replace an approved plain translation (for a broken value); the result needs review again.") var replaceApproved = false
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
 
     func run() async throws {
         try await execute {
@@ -294,7 +299,7 @@ struct SetTranslation: AsyncParsableCommand {
 struct Status: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Show translation coverage per catalog and locale.")
     @OptionGroup var global: GlobalOptions
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
     @Option(help: "Exit non-zero when any catalog/locale is below this percentage (approved + needs review), e.g. 100.") var failUnder: Int?
     @Flag(help: "With --fail-under, count only approved translations.") var approvedOnly = false
 
@@ -341,7 +346,7 @@ struct Accept: AsyncParsableCommand {
 struct Doctor: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Check Xcode, catalogs, locales and the local translator.")
     @OptionGroup var global: GlobalOptions
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
 
     func run() async throws {
         try await execute {
@@ -383,7 +388,7 @@ struct Migrate: AsyncParsableCommand {
     @OptionGroup var global: GlobalOptions
     @Flag(help: "Write the catalogs.") var apply = false
     @Flag(help: "With --apply, delete the migrated .strings/.stringsdict files (and empty .lproj folders).") var removeLegacy = false
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
 
     func run() async throws {
         try await execute {
@@ -440,7 +445,7 @@ struct RemoveKeys: AsyncParsableCommand {
     @Argument(help: "Keys to remove.") var keys: [String]
     @Option(help: "Catalog path, when a key exists in several catalogs.") var catalog: String?
     @Flag(help: "Also remove keys that code still references.") var force = false
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
 
     func run() async throws {
         try await execute {
@@ -462,7 +467,7 @@ struct RenameKey: AsyncParsableCommand {
     @Argument(help: "New key.") var new: String
     @Option(help: "Catalog path, when the key exists in several catalogs.") var catalog: String?
     @Flag(help: "Rewrite references in Swift code too.") var updateCode = false
-    @Option(help: "Output format: text or json.") var format: OutputFormat = .text
+    @Option(help: "Output format.") var format: TextOrJSONFormat = .text
 
     func run() async throws {
         try await execute {

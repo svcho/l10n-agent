@@ -125,7 +125,9 @@ Saved plans are treated as untrusted input. `apply` re-scans every file and take
 
 Exit codes: `0` success; `1` findings at `--fail-on`, coverage below `--fail-under`, refused or failed items (`set-translation`, `migrate`, `keys`), `doctor` errors, or an unexpected error; `2` a configuration, project or input error (including a busy project lock or a changed plan); `3` a translator error (server unreachable or timed out, HTTP error, Apple model unavailable) or strings that failed to translate; `64` invalid command-line usage. `doctor` reports translator problems as warnings and still exits 0, since `lint` and `fix` work without a model.
 
-All commands accept `--path <project root>` (default: current directory). `--format json` is available for `lint`, `fix`, `translate`, `set-translation`, `migrate`, `status` and `doctor`.
+All commands accept `--path <project root>` (default: current directory).
+
+`lint`, `fix`, `translate`, `set-translation`, `status`, `doctor`, `migrate`, `keys remove` and `keys rename` support `--format text` (the default) and `--format json`. Only `lint` also supports `--format xcode` and `--format sarif`. An unsupported format stops the command before it writes anything (exit code 64).
 
 ## Lint rules
 
