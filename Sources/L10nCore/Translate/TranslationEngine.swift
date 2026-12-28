@@ -212,11 +212,9 @@ public final class TranslationEngine: @unchecked Sendable {
                     var approvedNotes: Set<String> = []
                     let knownCategories = PluralRules.categories(for: locale, overrides: project.config.pluralCategories)
                     let categories = knownCategories ?? ["other"]
+                    let leaves = target?.leaves ?? []
 
                     for shape in shapes {
-                        let leaves = target?.leaves ?? []
-                        let underShape = leaves.filter { Array($0.path.prefix(shape.path.count)) == shape.path }
-
                         if let forms = shape.forms {
                             // Never guess plural rules: unknown languages are reported, whatever the target holds.
                             if knownCategories == nil {
@@ -228,12 +226,12 @@ public final class TranslationEngine: @unchecked Sendable {
                                 continue
                             }
                             // A plain approved translation where the source is plural: leave it to a human.
-                            if underShape.contains(where: { $0.path == shape.path && $0.unit.isApproved }) {
+                            if leaves.contains(where: { $0.path == shape.path && $0.unit.isApproved }) {
                                 approvedNotes.insert("the approved translation has no plural variations; add them in Xcode")
                                 complete = false
                                 continue
                             }
-                            let byCategory = Dictionary(Self.targetLeaves(target, shape: shape).map { ($0.path.last ?? "", $0) }, uniquingKeysWith: { first, _ in first })
+                            let byCategory = Dictionary(Self.pluralLeaves(leaves, shape: shape).map { ($0.path.last ?? "", $0) }, uniquingKeysWith: { first, _ in first })
                             let allPresent = categories.allSatisfy { byCategory[$0].map { !$0.unit.isMissing } ?? false }
                             var needed: [String] = []
                             var reason = "missing"
@@ -280,7 +278,7 @@ public final class TranslationEngine: @unchecked Sendable {
                             }
                             continue
                         }
-                        let leaf = underShape.first { $0.path == shape.path }
+                        let leaf = leaves.first { $0.path == shape.path }
                         let reason: String
                         if leaf == nil || leaf!.unit.isMissing {
                             reason = "missing"
@@ -360,14 +358,10 @@ public final class TranslationEngine: @unchecked Sendable {
         }
     }
 
-    static func targetLeaves(_ target: LocalizationNode?, shape: UnitShape) -> [LocalizationNode.Leaf] {
-        guard let target else { return [] }
-        let leaves = target.leaves
-        if shape.forms != nil {
-            let prefix = shape.path + ["variations", "plural"]
-            return leaves.filter { $0.path.count == prefix.count + 1 && Array($0.path.prefix(prefix.count)) == prefix }
-        }
-        return leaves.filter { $0.path == shape.path }
+    /// The direct plural cases of a plural shape among a translation's leaves.
+    static func pluralLeaves(_ leaves: [LocalizationNode.Leaf], shape: UnitShape) -> [LocalizationNode.Leaf] {
+        let prefix = shape.path + ["variations", "plural"]
+        return leaves.filter { $0.path.count == prefix.count + 1 && Array($0.path.prefix(prefix.count)) == prefix }
     }
 
     /// A translation is complete when every leaf has a value and plural keys have all
@@ -382,7 +376,7 @@ public final class TranslationEngine: @unchecked Sendable {
         return unitShapes(source, path: []).allSatisfy { shape in
             if shape.forms != nil {
                 guard let categories else { return false }
-                return hasAllCategories(targetLeaves(target, shape: shape), categories: categories)
+                return hasAllCategories(pluralLeaves(leaves, shape: shape), categories: categories)
             }
             // Plain shapes, including each device variation, must exist at their own path, or the
             // language varies the string itself (Xcode's per-language "Vary by Plural/Device").
