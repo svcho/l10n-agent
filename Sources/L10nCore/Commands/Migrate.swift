@@ -212,15 +212,11 @@ public enum MigrateCommand {
         }
 
         guard apply else { return result }
-        var transaction = FileTransaction()
-        do {
+        try FileTransaction.run { transaction in
             for (_, catalog) in catalogs.sorted(by: { $0.key < $1.key }) {
                 try transaction.write(catalog.serialized(), to: catalog.url)
             }
             try transaction.write(fingerprints.serialized(), to: fingerprints.url)
-        } catch {
-            transaction.rollBack()
-            throw error
         }
         if removeLegacy {
             for url in migratedFiles {

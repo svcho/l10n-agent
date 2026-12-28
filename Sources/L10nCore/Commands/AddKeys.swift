@@ -130,14 +130,10 @@ public enum AddKeysCommand {
                 result.added.append(item.key)
             }
             // All catalogs or none, so a failed write never leaves keys half-added.
-            var transaction = FileTransaction()
-            do {
+            try FileTransaction.run { transaction in
                 for catalog in catalogs.values.sorted(by: { $0.url.path < $1.url.path }) {
                     try transaction.write(catalog.serialized(), to: catalog.url)
                 }
-            } catch {
-                transaction.rollBack()
-                throw error
             }
             return result
         }

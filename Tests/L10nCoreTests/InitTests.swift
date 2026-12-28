@@ -104,6 +104,33 @@ import os
         #expect(try snapshot(root).mapValues { String(decoding: $0, as: UTF8.self) } == ["replaced.txt": "theirs", "created.txt": "theirs", "ours.txt": "old"])
     }
 
+    @Test func runReturnsValueAndKeepsWritesOnSuccess() throws {
+        let root = try TestSupport.makeProject(["kept.txt": "theirs"])
+        let result = try FileTransaction.run { transaction in
+            try transaction.write(Data("ours".utf8), to: root.appendingPathComponent("kept.txt"))
+            _ = try transaction.create(Data("new".utf8), at: root.appendingPathComponent("new/file.txt"))
+            return 42
+        }
+        #expect(result == 42)
+        #expect(try snapshot(root) == ["kept.txt": Data("ours".utf8), "new/file.txt": Data("new".utf8)])
+    }
+
+    @Test func runRollsBackAndRethrowsOnFailure() throws {
+        struct TestError: Error, Equatable {}
+        let root = try TestSupport.makeProject(["kept.txt": "theirs"])
+        do {
+            _ = try FileTransaction.run { transaction in
+                try transaction.write(Data("ours".utf8), to: root.appendingPathComponent("kept.txt"))
+                _ = try transaction.create(Data("new".utf8), at: root.appendingPathComponent("new/file.txt"))
+                throw TestError()
+            }
+            Issue.record("FileTransaction.run did not rethrow")
+        } catch let error as TestError {
+            #expect(error == TestError())
+        }
+        #expect(try snapshot(root) == ["kept.txt": Data("theirs".utf8)], "new file removed, existing file restored")
+    }
+
     @Test func failedReplacementOfALinkedConfigLeavesNothingBehind() async throws {
         let root = try TestSupport.makeProject([path: catalog(title: "Welcome"), "shared.yml": config])
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(".l10n-agent.yml").path, withDestinationPath: "shared.yml")

@@ -403,8 +403,7 @@ public enum KeysCommand {
     private static func commit(catalogs: CatalogSet, fingerprints: FingerprintStore, sources: [String: SourceText], project: Project, result: inout KeyChangeResult) throws {
         guard !result.removed.isEmpty || !result.renamed.isEmpty else { return }
         // Catalogs and fingerprints before code; any failed write restores everything.
-        var transaction = FileTransaction()
-        do {
+        try FileTransaction.run { transaction in
             for path in catalogs.changed.sorted() {
                 guard let catalog = catalogs.loaded[path] else { continue }
                 if try transaction.write(catalog.serialized(), to: catalog.url) { result.catalogsChanged.append(path) }
@@ -414,9 +413,6 @@ public enum KeysCommand {
                 try transaction.write(source.data, to: try PathUtil.resolveInside(file, root: project.root))
                 result.filesChanged.append(file)
             }
-        } catch {
-            transaction.rollBack()
-            throw error
         }
     }
 }

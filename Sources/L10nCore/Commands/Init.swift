@@ -51,8 +51,7 @@ public enum InitCommand {
         let baselined: Int = try ProjectLock.withLock(root: project.root) {
             // A malformed store stops init before anything is written, too.
             _ = try FingerprintStore.load(root: project.root)
-            var transaction = FileTransaction()
-            do {
+            return try FileTransaction.run { transaction in
                 if needsConfig {
                     let config = configTemplate(
                         sourceLanguage: project.sourceLanguage,
@@ -74,9 +73,6 @@ public enum InitCommand {
                 _ = try transaction.create(Data("lock\n".utf8), at: project.root.appendingPathComponent(".l10n-agent/.gitignore"))
                 // Reads the config written above.
                 return try TranslationEngine(project: try Project.discover(root: root)).recordMissingFingerprints(in: &transaction)
-            } catch {
-                transaction.rollBack()
-                throw error
             }
         }
         if created {

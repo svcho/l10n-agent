@@ -626,16 +626,12 @@ public final class TranslationEngine: @unchecked Sendable {
                 untouched.contains(locale) || catalog.entry(key)?.localization(locale) != nil
             }
         }
-        var transaction = FileTransaction()
-        do {
+        try FileTransaction.run { transaction in
             for path in catalogs.sorted() {
                 guard let catalog = loaded.catalogs[path] else { continue }
                 try transaction.write(catalog.serialized(), to: catalog.url)
             }
             try transaction.write(loaded.fingerprints.serialized(), to: loaded.fingerprints.url)
-        } catch {
-            transaction.rollBack()
-            throw error
         }
         loaded.recordLocations()
     }

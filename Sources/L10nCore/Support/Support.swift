@@ -29,6 +29,17 @@ public struct FileTransaction {
 
     public init() {}
 
+    /// Runs `body` with a new transaction and undoes its writes if `body` throws.
+    public static func run<T>(_ body: (inout FileTransaction) throws -> T) rethrows -> T {
+        var transaction = FileTransaction()
+        do {
+            return try body(&transaction)
+        } catch {
+            transaction.rollBack()
+            throw error
+        }
+    }
+
     /// Writes `data` unless the file already has exactly this content. Returns whether it wrote.
     @discardableResult
     public mutating func write(_ data: Data, to url: URL) throws -> Bool {

@@ -813,8 +813,7 @@ public struct Fixer {
 
         // 4. Commit: catalogs and fingerprints first, then code. If any write fails, every
         // file written so far is restored, so code never points at keys that were not added.
-        var transaction = FileTransaction()
-        do {
+        try FileTransaction.run { transaction in
             for (path, catalog) in catalogs.sorted(by: { $0.key < $1.key }) {
                 if try transaction.write(catalog.serialized(), to: catalog.url) {
                     result.catalogsChanged.append(path)
@@ -826,9 +825,6 @@ public struct Fixer {
             for (file, source) in pendingSources.sorted(by: { $0.key < $1.key }) {
                 _ = try transaction.write(source.data, to: try PathUtil.resolveInside(file, root: project.root))
             }
-        } catch {
-            transaction.rollBack()
-            throw error
         }
         for created in result.catalogsChanged where !projectCatalogs.contains(created) {
             let url = project.root.appendingPathComponent(created)
