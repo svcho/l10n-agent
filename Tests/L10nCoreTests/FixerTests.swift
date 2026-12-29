@@ -68,6 +68,22 @@ struct FixerTests {
         #expect(lint.diagnostics.isEmpty)
     }
 
+    @Test func selectedSkippedFindingKeepsOnlyItsFileHash() throws {
+        let source = #"let title: LocalizedStringKey = "Raw""#
+        let root = try TestSupport.makeProject([
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+            "App/Title.swift": source,
+            "App/Other.swift": #"let label = Text("Save changes")"#,
+        ])
+        let fixer = Fixer(project: try Project.discover(root: root))
+        let all = try fixer.plan()
+        #expect(all.files.count == 2)
+        let skipped = try #require(all.items.first { $0.status == .skipped })
+        let selected = try fixer.plan(findingIDs: [skipped.id])
+        #expect(selected.items.map(\.id) == [skipped.id])
+        #expect(selected.files == ["App/Title.swift": Hashing.sha256(source)])
+    }
+
     @Test func applyRefusesChangedFiles() throws {
         let root = try TestSupport.copyFixture("SampleApp")
         let project = try Project.discover(root: root)

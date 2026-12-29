@@ -46,17 +46,18 @@ public struct Fixer {
         for url in linter.selectedSwiftFiles(files) {
             let source = try SourceText.read(url)
             let relative = project.relativePath(url)
+            var scan = fixableFindings(source: source.text, relative: relative, fileURL: url, linter: linter, options: options, catalogs: catalogIndex)
+            if let findingIDs { scan.findings.removeAll { !findingIDs.contains($0.1.id) } }
+            guard !scan.findings.isEmpty else { continue }
+            fileHashes[relative] = Hashing.sha256(source.text)
+
             // Symbol naming constraints only matter where this file's rewrites use symbols.
             let fileUsesSymbols = project.usesSymbols(for: url)
-            let scan = fixableFindings(source: source.text, relative: relative, fileURL: url, linter: linter, options: options, catalogs: catalogIndex)
             var siblings = Self.referencedKeys(in: scan.sites)
             for (type, names) in ProjectIndex.implicitMembers(in: source.text) {
                 siblings[type, default: []] += names.compactMap { keysBySymbol[$0] }
             }
             for (site, diagnostic) in scan.findings {
-                if let findingIDs, !findingIDs.contains(diagnostic.id) { continue }
-                fileHashes[relative] = Hashing.sha256(source.text)
-
                 guard let catalogURL = catalogURL(for: site, fileURL: url) else {
                     items.append(
                         FixItem(
