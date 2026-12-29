@@ -358,12 +358,14 @@ public struct Linter {
 
             var manualKeys: [String] = []
             // Info.plist and App Shortcuts tables are referenced by the build, not by Swift code.
-            let checksReferences = !["InfoPlist", "AppShortcuts"].contains(catalog.tableName)
+            let checksReferences = !catalog.isBuildTable
             let references = checksReferences ? self.references(for: catalog) : ProjectIndex.References()
             for (key, entry) in catalog.entries {
                 if entry.isManual { manualKeys.append(key) }
                 if entry.isStale {
-                    add(Rules.unusedKey, "Key \"\(key)\" is no longer referenced in code (extractionState: stale)", key: key, subject: "unused")
+                    if checksReferences {
+                        add(Rules.unusedKey, "Key \"\(key)\" is no longer referenced in code (extractionState: stale)", key: key, subject: "unused")
+                    }
                     continue
                 }
                 if entry.isManual, checksReferences, !isReferenced(key, in: references) {

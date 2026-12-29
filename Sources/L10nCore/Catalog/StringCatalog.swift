@@ -46,6 +46,9 @@ public struct StringCatalog: Sendable {
     /// Table name used by `String(localized:table:)`; the file name without extension.
     public var tableName: String { url.deletingPathExtension().lastPathComponent }
 
+    /// Tables the build references directly (Info.plist keys, App Shortcuts); Swift never looks them up.
+    var isBuildTable: Bool { tableName == "InfoPlist" || tableName == "AppShortcuts" }
+
     public var sourceLanguage: String {
         get { root["sourceLanguage"]?.stringValue ?? "en" }
         set { root["sourceLanguage"] = .string(newValue) }

@@ -412,6 +412,24 @@ struct TrialRegressionTests {
         #expect(try lint(root, rules: ["L10N106"]).map(\.key) == ["unused.key", "unused.key.longer"])
     }
 
+    @Test func staleKeysInBuildTablesAreNotReportedUnused() throws {
+        let stale: [String: Any] = ["extractionState": "stale", "localizations": ["en": TestSupport.unit("Old")]]
+        let root = try TestSupport.makeProject([
+            "App/InfoPlist.xcstrings": TestSupport.catalogJSON([
+                "CFBundleDisplayName": stale,
+                "NSHumanReadableCopyright": TestSupport.manual("2026"),
+            ]),
+            "App/AppShortcuts.xcstrings": TestSupport.catalogJSON([
+                "shortcut.title": stale
+            ]),
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([
+                "stale.key": stale,
+                "unused.manual": TestSupport.manual("Unused"),
+            ]),
+        ])
+        #expect(try lint(root, rules: ["L10N106"]).map(\.key) == ["stale.key", "unused.manual"])
+    }
+
     @Test func catalogValuesThatCountSomethingAreReported() {
         #expect(Linter.catalogPluralHint("%d accounts already existed") == "%d accounts")
         #expect(Linter.catalogPluralHint("Import %lld account(s)") == "account(s)")

@@ -25,9 +25,6 @@ public struct KeyChangeResult: Codable, Equatable, Sendable {
 /// Removes and renames catalog keys together with their fingerprints and, for renames,
 /// the code that references them. Only the catalogs that change are written.
 public enum KeysCommand {
-    /// Tables the build uses directly (Info.plist keys, App Shortcuts); Swift never references them.
-    static let buildTables: Set<String> = ["InfoPlist", "AppShortcuts"]
-
     /// Validates an explicit catalog selector and returns its project-relative path.
     /// The path must resolve inside the project root and name a discovered catalog by its
     /// full relative path; a root-level catalog is addressed by its filename, which is its
@@ -69,7 +66,7 @@ public enum KeysCommand {
                 }
                 guard let target = catalogs.loaded[path], let entry = target.entry(key) else { continue }
                 if !force {
-                    if buildTables.contains(target.tableName) {
+                    if target.isBuildTable {
                         result.rejected[key] = "\(target.tableName) keys are used by the build, not by Swift code; pass --force to remove anyway"
                         continue
                     }
