@@ -981,7 +981,7 @@ private final class ScanVisitor: SyntaxVisitor {
             key: key,
             table: table,
             hasDefaultValue: hasDefaultValue,
-            enclosingType: enclosingTypeName(of: node),
+            enclosingType: ProjectIndex.enclosingTypeName(of: node, extensionName: { $0.trimmedDescription }),
             unfixableReason: unfixableReason,
             codeComment: codeComment,
             heuristic: heuristic,
@@ -1576,19 +1576,6 @@ private final class ScanVisitor: SyntaxVisitor {
             // Closures and nested scopes inside a pattern expression bind nothing here.
             !child.is(ClosureExprSyntax.self) && binds(child, name: name)
         }
-    }
-
-    private func enclosingTypeName(of node: Syntax) -> String? {
-        var current = node.parent
-        while let candidate = current {
-            if let decl = candidate.as(StructDeclSyntax.self) { return decl.name.text }
-            if let decl = candidate.as(ClassDeclSyntax.self) { return decl.name.text }
-            if let decl = candidate.as(EnumDeclSyntax.self) { return decl.name.text }
-            if let decl = candidate.as(ActorDeclSyntax.self) { return decl.name.text }
-            if let decl = candidate.as(ExtensionDeclSyntax.self) { return decl.extendedType.trimmedDescription }
-            current = candidate.parent
-        }
-        return nil
     }
 
     // MARK: Literal decoding

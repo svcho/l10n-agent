@@ -632,15 +632,21 @@ private final class IndexVisitor: SyntaxVisitor {
     }
 
     static func enclosingTypeName(of node: Syntax) -> String? {
+        ProjectIndex.enclosingTypeName(of: node, extensionName: { $0.trimmedDescription.split(separator: ".").last.map(String.init) })
+    }
+}
+
+extension ProjectIndex {
+    /// The nearest enclosing struct/class/enum/actor/extension name for `node`, or nil at top level.
+    /// `extensionName` renders an extension's extended type (full description or last component).
+    static func enclosingTypeName(of node: Syntax, extensionName: (TypeSyntax) -> String?) -> String? {
         var current = node.parent
         while let candidate = current {
             if let decl = candidate.as(StructDeclSyntax.self) { return decl.name.text }
             if let decl = candidate.as(ClassDeclSyntax.self) { return decl.name.text }
             if let decl = candidate.as(EnumDeclSyntax.self) { return decl.name.text }
             if let decl = candidate.as(ActorDeclSyntax.self) { return decl.name.text }
-            if let decl = candidate.as(ExtensionDeclSyntax.self) {
-                return decl.extendedType.trimmedDescription.split(separator: ".").last.map(String.init)
-            }
+            if let decl = candidate.as(ExtensionDeclSyntax.self) { return extensionName(decl.extendedType) }
             current = candidate.parent
         }
         return nil

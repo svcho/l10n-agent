@@ -187,4 +187,19 @@ struct ScannerTests {
         #expect(sites.allSatisfy { !$0.fixable })
         #expect(sites[1].staticText == #"Raw "quoted" text"#)
     }
+
+    @Test func extensionNestedTypeNaming() {
+        let source = """
+            extension Outer.Inner {
+                init(title: LocalizedStringKey) {}
+                var color: Color { .primary }
+                var body: some View { Text("Hello") }
+            }
+            """
+        #expect(scan(source).first?.enclosingType == "Outer.Inner")
+        let index = ProjectIndex.build(sources: [source])
+        #expect(index.localizedParameters["Inner"]?["title"] == "LocalizedStringKey")
+        #expect(index.localizedParameters["Outer.Inner"] == nil)
+        #expect(ProjectIndex.implicitMembers(in: source) == ["Inner": ["primary"]])
+    }
 }
