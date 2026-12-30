@@ -60,7 +60,12 @@ public struct LLMKeyNamer {
 
         for start in stride(from: 0, to: candidates.count, by: batchSize) {
             let indices = Array(candidates[start..<min(start + batchSize, candidates.count)])
-            let response = try await model.complete(system: systemPrompt(), user: userPrompt(indices.map { plan.items[$0] }))
+            let response: String
+            do {
+                response = try await model.complete(system: systemPrompt(), user: userPrompt(indices.map { plan.items[$0] }))
+            } catch let refusal as TranslatorContentError {
+                throw L10nError.translator(refusal.message)
+            }
             let suggestions = Self.parse(response)
 
             for index in indices {

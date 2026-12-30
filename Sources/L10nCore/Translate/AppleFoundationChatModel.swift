@@ -155,26 +155,31 @@ public struct AppleFoundationChatModel: ChatModel {
             let session = LanguageModelSession(model: model, instructions: system)
             do {
                 return try await session.respond(to: user, options: GenerationOptions(temperature: temperature)).content
-            } catch let error as LanguageModelSession.GenerationError {
-                throw L10nError.translator(message(for: error))
+            } catch let generationError as LanguageModelSession.GenerationError {
+                throw error(for: generationError)
             }
         }
 
-        static func message(for error: LanguageModelSession.GenerationError) -> String {
-            switch error {
+        /// Refusals and context-window overflow are content errors: the engine isolates the
+        /// batch into single-item requests. Everything else (assets unavailable, rate limit,
+        /// unknown) is fatal and stops the run.
+        static func error(for generationError: LanguageModelSession.GenerationError) -> Error {
+            switch generationError {
             case .exceededContextWindowSize:
-                return
+                return TranslatorContentError(
                     "The on-device Apple model's context window (about 4K tokens, prompt included) was exceeded. Lower translator.batchSize (or pass --batch-size). A single string can also be too long on its own (even with batch size 1): translate that key with provider ollama or openai, or in Xcode."
-            case .unsupportedLanguageOrLocale:
-                return "The on-device Apple model does not support this language. Translate it with provider ollama or openai, or in Xcode."
+                )
             case .guardrailViolation, .refusal:
-                return "The on-device Apple model refused this batch (\(error.localizedDescription)). Translate these strings with another provider or in Xcode."
+                return TranslatorContentError(
+                    "The on-device Apple model refused this request (\(generationError.localizedDescription)). Translate these strings with another provider or in Xcode.")
+            case .unsupportedLanguageOrLocale:
+                return L10nError.translator("The on-device Apple model does not support this language. Translate it with provider ollama or openai, or in Xcode.")
             case .assetsUnavailable:
-                return "The on-device Apple model's assets are unavailable; it may still be downloading. Try again later."
+                return L10nError.translator("The on-device Apple model's assets are unavailable; it may still be downloading. Try again later.")
             case .rateLimited, .concurrentRequests:
-                return "The on-device Apple model is busy (\(error.localizedDescription)). Try again shortly."
+                return L10nError.translator("The on-device Apple model is busy (\(generationError.localizedDescription)). Try again shortly.")
             default:
-                return "The on-device Apple model failed: \(error.localizedDescription)"
+                return L10nError.translator("The on-device Apple model failed: \(generationError.localizedDescription)")
             }
         }
     }

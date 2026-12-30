@@ -466,25 +466,36 @@ public final class TranslationEngine: @unchecked Sendable {
         }
         var done = 0
 
+        var consecutiveContentErrors = 0
+        let ordered = byLocale.keys.sorted().flatMap { byLocale[$0]! }
+        func abort(_ reason: String, remaining: [TranslationUnit]) {
+            report.aborted = "\(reason) (\(remaining.count) string(s) not attempted)"
+            for unit in remaining {
+                report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "not attempted: \(reason)"))
+            }
+        }
+
         outer: for locale in byLocale.keys.sorted() {
             for batch in Self.batches(byLocale[locale]!, size: batchSize) {
                 progress?("Translating \(LanguageNames.displayName(locale)) (\(locale)): \(done + 1)-\(done + batch.count) of \(translatable.count)")
-                let outcome: BatchOutcome
+                let outcome = await translate(batch, locale: locale, model: model, consecutiveContentErrors: &consecutiveContentErrors)
+                done += batch.count
                 do {
-                    outcome = try await translate(batch, locale: locale, model: model)
                     // Xcode does not take the project lock: continue from what is on disk now, so
                     // edits saved while the model was working are never written over.
                     try reload(&loaded)
                 } catch {
-                    report.aborted = "\(error)"
-                    for unit in batch { report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "not attempted: \(error)")) }
+                    for unit in batch.dropLast(outcome.unattempted.count) {
+                        report.failed.append(TranslationIssue(catalog: unit.catalog, key: unit.key, locale: unit.locale, reason: "could not reload the project"))
+                    }
+                    abort("\(error)", remaining: outcome.unattempted + ordered.dropFirst(done))
                     break outer
                 }
                 report.warnings += outcome.warnings
                 var touched: Set<String> = []
                 // Outside edits come first, whatever the model answered: they are reported and kept.
                 var edited: Set<String> = []
-                for unit in batch {
+                for unit in batch.dropLast(outcome.unattempted.count) {
                     let group = GroupKey(unit.catalog, unit.key, unit.locale)
                     guard let baseline = baselines[group] else { continue }
                     guard let edit = baseline.outsideEdit(of: unit, in: loaded) else { continue }
@@ -528,7 +539,10 @@ public final class TranslationEngine: @unchecked Sendable {
                 // What is missing on disk right now may be back in a moment (an undo, a branch
                 // switch); its fingerprint is what marks it as stale then. The next run prunes.
                 try saveTouched(&loaded, catalogs: touched, prune: false)
-                done += batch.count
+                if let fatalError = outcome.fatalError {
+                    abort(fatalError, remaining: outcome.unattempted + ordered.dropFirst(done))
+                    break outer
+                }
             }
         }
         return report
@@ -672,23 +686,63 @@ public final class TranslationEngine: @unchecked Sendable {
         var results: [(TranslationUnit, UnitResult)] = []
         var failures: [(TranslationUnit, String)] = []
         var warnings: [String] = []
+        /// A fatal (transport, auth, configuration) error that stopped the batch. Accepted
+        /// results are still written; `unattempted` lists units never sent to the model.
+        var fatalError: String?
+        var unattempted: [TranslationUnit] = []
     }
 
-    func translate(_ batch: [TranslationUnit], locale: String, model: ChatModel) async throws -> BatchOutcome {
+    /// How many single-item requests in a row may be refused (content error) before the run
+    /// stops, to bound requests when the server rejects everything.
+    static let maxConsecutiveContentErrors = 3
+
+    func translate(_ batch: [TranslationUnit], locale: String, model: ChatModel, consecutiveContentErrors: inout Int) async -> BatchOutcome {
         var outcome = BatchOutcome()
         var pending = batch
         var feedback: [String: String] = [:]
         let maxAttempts = project.config.translator.maxRetries + 1
+        // A rejected batch is retried in order. Only its unsent suffix is unattempted.
+        var attempted = 0
+        func stop(_ message: String) -> BatchOutcome {
+            var outcome = outcome
+            outcome.fatalError = message
+            let resolved = Set(outcome.results.map { $0.0.id } + outcome.failures.map { $0.0.id })
+            for unit in batch.prefix(attempted) where !resolved.contains(unit.id) {
+                outcome.failures.append((unit, feedback[unit.id] ?? "run stopped"))
+            }
+            outcome.unattempted = Array(batch.dropFirst(attempted))
+            return outcome
+        }
 
         for attempt in 1...maxAttempts {
             guard !pending.isEmpty else { break }
             let isLastAttempt = attempt == maxAttempts
             // The first attempt sends the whole batch; retries send one item per request so
             // a confused model cannot mix up items again.
-            let groups = attempt == 1 || pending.count == 1 ? [pending] : pending.map { [$0] }
+            var groups = attempt == 1 ? [pending] : pending.reversed().map { [$0] }
             var stillPending: [TranslationUnit] = []
-            for group in groups {
-                let response = try await model.complete(system: systemPrompt(locale: locale), user: userPrompt(group, feedback: feedback))
+            while let group = groups.popLast() {
+                if attempt == 1 { attempted += group.count }
+                let response: String
+                do {
+                    response = try await model.complete(system: systemPrompt(locale: locale), user: userPrompt(group, feedback: feedback))
+                    consecutiveContentErrors = 0
+                } catch let refusal as TranslatorContentError {
+                    if group.count > 1 {
+                        // Isolation is part of the first attempt, even with zero validation retries.
+                        attempted = 0
+                        groups = group.reversed().map { [$0] }
+                    } else {
+                        consecutiveContentErrors += 1
+                        outcome.failures.append((group[0], refusal.message))
+                        if consecutiveContentErrors >= Self.maxConsecutiveContentErrors {
+                            return stop("the translator refused \(consecutiveContentErrors) single-item requests in a row")
+                        }
+                    }
+                    continue
+                } catch {
+                    return stop("\(error)")
+                }
                 if ProcessInfo.processInfo.environment["L10N_AGENT_DEBUG"] != nil {
                     progress?("model reply (attempt \(attempt), \(group.count) item(s)):\n\(response)")
                 }

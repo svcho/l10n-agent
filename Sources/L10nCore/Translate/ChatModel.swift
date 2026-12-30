@@ -4,6 +4,21 @@ import Foundation
     import FoundationNetworking
 #endif
 
+/// The translator rejected the request content, not the transport or configuration:
+/// a refusal, an exceeded context window, or HTTP 400/413/422. The engine isolates the
+/// batch into single-item requests for these and records per-item failures instead of
+/// aborting the run. Transport, authentication and configuration errors stay
+/// `L10nError.translator` and stop the run at the first request.
+public struct TranslatorContentError: Error, CustomStringConvertible, Equatable, Sendable {
+    public let message: String
+
+    public init(_ message: String) {
+        self.message = message
+    }
+
+    public var description: String { message }
+}
+
 /// A chat-completion backend. Implementations must stay on the local machine unless
 /// the user opts into remote endpoints.
 public protocol ChatModel: Sendable {
@@ -36,6 +51,17 @@ public struct ScriptedChatModel: ChatModel {
 }
 
 public enum HTTP {
+    /// HTTP 400 (bad request), 413 (payload too large) and 422 (unprocessable entity) mean
+    /// the request content was rejected, not that the server or credentials are broken.
+    /// The engine retries those as single-item requests; every other status stays fatal.
+    static func httpError(status: Int, text: String, server: String) -> Error {
+        let message = "\(server) returned HTTP \(status): \(text.prefix(300))"
+        if status == 400 || status == 413 || status == 422 {
+            return TranslatorContentError(message)
+        }
+        return L10nError.translator(message)
+    }
+
     static func postJSON(_ url: URL, body: [String: Any], timeout: TimeInterval) async throws -> (Int, Any?, String) {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
@@ -221,7 +247,7 @@ public struct OllamaChatModel: ChatModel {
             (status, json, text) = try await HTTP.postJSON(baseURL.appendingPathComponent("api/chat"), body: body, timeout: timeout)
         }
         guard (200..<300).contains(status) else {
-            throw L10nError.translator("Ollama returned HTTP \(status): \(text.prefix(300))")
+            throw HTTP.httpError(status: status, text: text, server: "Ollama")
         }
         guard let object = json as? [String: Any], let message = object["message"] as? [String: Any],
             let content = message["content"] as? String
@@ -263,7 +289,7 @@ public struct OpenAICompatibleChatModel: ChatModel {
         ]
         let (status, json, text) = try await HTTP.postJSON(baseURL.appendingPathComponent("v1/chat/completions"), body: body, timeout: timeout)
         guard (200..<300).contains(status) else {
-            throw L10nError.translator("Server returned HTTP \(status): \(text.prefix(300))")
+            throw HTTP.httpError(status: status, text: text, server: "Server")
         }
         guard let object = json as? [String: Any], let choices = object["choices"] as? [[String: Any]],
             let message = choices.first?["message"] as? [String: Any], let content = message["content"] as? String

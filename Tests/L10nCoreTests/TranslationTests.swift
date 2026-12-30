@@ -247,6 +247,153 @@ struct TranslationTests {
         #expect(result.entry("b.hello")?.localization("de")?.stringUnit?.value == "Hallo, %@!")
     }
 
+    // MARK: Content errors vs fatal errors
+
+    /// A batch refused for content reasons (context window, refusal, HTTP 400/413/422) is
+    /// isolated into single-item requests even when maxRetries is 0.
+    @Test func batchContentErrorIsolatesIntoSinglesEvenWithZeroRetries() async throws {
+        let (root, project) = try project(
+            [
+                "a.one": TestSupport.manual("One"),
+                "a.two": TestSupport.manual("Two"),
+                "a.three": TestSupport.manual("Three"),
+            ],
+            config: "locales: [de]\ntranslator: { maxRetries: 0, batchSize: 10 }\n")
+        let log = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await log.append(user)
+            let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+            let items = request["items"] as! [[String: Any]]
+            if items.count > 1 { throw TranslatorContentError("context window exceeded") }
+            let id = items[0]["id"] as! String
+            let text = items[0]["text"] as! String
+            return #"{"translations":[{"id":"\#(id)","text":"DE \#(text)"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 3)
+        #expect(report.failed.isEmpty, "\(report.failed)")
+        #expect(report.aborted == nil)
+        // 1 batch attempt + 3 single-item requests.
+        #expect(await log.prompts.count == 4)
+        let result = try catalog(root)
+        #expect(result.entry("a.one")?.localization("de")?.stringUnit?.value == "DE One")
+        #expect(result.entry("a.two")?.localization("de")?.stringUnit?.value == "DE Two")
+        #expect(result.entry("a.three")?.localization("de")?.stringUnit?.value == "DE Three")
+    }
+
+    /// A single-item content error is recorded with its reason and the run continues with
+    /// the remaining strings. A second run plans only the failed string.
+    @Test(arguments: [1, 20]) func singleContentErrorIsRecordedAndContinues(batchSize: Int) async throws {
+        let (root, project) = try project(
+            [
+                "a.good": TestSupport.manual("Good"),
+                "a.bad": TestSupport.manual("Bad"),
+                "a.alsoGood": TestSupport.manual("Also good"),
+            ],
+            config: "locales: [de]\ntranslator: { maxRetries: 0, batchSize: 1 }\n")
+        let model = ScriptedChatModel { _, user in
+            let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+            let items = request["items"] as! [[String: Any]]
+            let text = items[0]["text"] as! String
+            if items.count > 1 || text == "Bad" { throw TranslatorContentError("refused by guardrails") }
+            let id = items[0]["id"] as! String
+            return #"{"translations":[{"id":"\#(id)","text":"DE \#(text)"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(batchSize: batchSize), model: model)
+        #expect(report.translated == 2)
+        #expect(report.failed.count == 1)
+        #expect(report.failed.first?.key == "a.bad")
+        #expect(report.failed.first?.reason.contains("refused") == true)
+        #expect(report.aborted == nil)
+        let result = try catalog(root)
+        #expect(result.entry("a.good")?.localization("de")?.stringUnit?.value == "DE Good")
+        #expect(result.entry("a.bad")?.localization("de") == nil)
+        #expect(result.entry("a.alsoGood")?.localization("de")?.stringUnit?.value == "DE Also good")
+
+        // Second run: only the failed string is planned.
+        let second = try await TranslationEngine(project: try Project.discover(root: root)).run(TranslateOptions(dryRun: true), model: nil)
+        #expect(second.planned == 1)
+        #expect(second.units?.first?.key == "a.bad")
+    }
+
+    /// Accepted results from an earlier attempt survive a fatal error on a later retry.
+    @Test func fatalErrorDuringRetryPreservesAcceptedResults() async throws {
+        let (root, project) = try project(
+            [
+                "a.one": TestSupport.manual("One"),
+                "a.two": TestSupport.manual("Two"),
+            ],
+            config: "locales: [de]\ntranslator: { maxRetries: 1, batchSize: 10 }\n")
+        let callCount = Counter()
+        let model = ScriptedChatModel { _, user in
+            let call = await callCount.next()
+            if call == 1 {
+                // First batch: item 1 succeeds, item 2 gets an empty (invalid) answer.
+                return #"{"translations":[{"id":"1","text":"DE One"},{"id":"2","text":""}]}"#
+            }
+            // Retry of item 2: fatal transport error.
+            throw L10nError.translator("connection reset")
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 1)
+        #expect(report.aborted?.contains("connection reset") == true)
+        let result = try catalog(root)
+        #expect(result.entry("a.one")?.localization("de")?.stringUnit?.value == "DE One")
+        #expect(result.entry("a.two")?.localization("de") == nil)
+    }
+
+    /// A fatal error reports every unit never sent to the model, across the remaining
+    /// batches of the current locale and all later locales.
+    @Test func fatalErrorReportsUnattemptedAcrossRemainingBatchesAndLocales() async throws {
+        var strings: [String: Any] = [:]
+        for i in 1...5 { strings["key.\(i)"] = TestSupport.manual("String \(i)") }
+        let (_, project) = try project(strings, config: "locales: [de, fr]\ntranslator: { maxRetries: 0, batchSize: 2 }\n")
+        let callCount = Counter()
+        let model = ScriptedChatModel { _, user in
+            let call = await callCount.next()
+            if call == 1 {
+                let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+                let items = request["items"] as! [[String: Any]]
+                let translations = items.map { item in
+                    ["id": item["id"] as! String, "text": "DE " + (item["text"] as! String)]
+                }
+                let data = try JSONSerialization.data(withJSONObject: ["translations": translations])
+                return String(decoding: data, as: UTF8.self)
+            }
+            throw L10nError.translator("server exploded")
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.translated == 2)  // First batch of de (key.1, key.2)
+        #expect(report.aborted?.contains("server exploded") == true)
+        // key.3 and key.4 were sent (the request failed): recorded as failures, not unattempted.
+        // Unattempted: key.5 (rest of de) + all 5 fr = 6.
+        let notAttempted = report.failed.filter { $0.reason.hasPrefix("not attempted") }
+        #expect(notAttempted.count == 6, "\(report.failed)")
+        #expect(notAttempted.filter { $0.locale == "de" }.count == 1)
+        #expect(notAttempted.filter { $0.locale == "fr" }.count == 5)
+    }
+
+    /// After `maxConsecutiveContentErrors` single-item refusals in a row, the run stops
+    /// instead of refusing every remaining string one by one.
+    @Test(arguments: [1, 2, 10]) func consecutiveContentErrorsAreBounded(batchSize: Int) async throws {
+        var strings: [String: Any] = [:]
+        for i in 1...10 { strings["key.\(i)"] = TestSupport.manual("String \(i)") }
+        let (_, project) = try project(strings, config: "locales: [de]\ntranslator: { maxRetries: 0, batchSize: 10 }\n")
+        let log = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await log.append(user)
+            throw TranslatorContentError("always refused")
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(batchSize: batchSize), model: model)
+        #expect(report.translated == 0)
+        #expect(report.aborted?.contains("7 string(s) not attempted") == true)
+        #expect(await log.prompts.count == (batchSize == 1 ? 3 : batchSize == 2 ? 5 : 4))
+        let contentFailures = report.failed.filter { !$0.reason.hasPrefix("not attempted") }
+        let notAttempted = report.failed.filter { $0.reason.hasPrefix("not attempted") }
+        #expect(contentFailures.count == TranslationEngine.maxConsecutiveContentErrors)
+        #expect(notAttempted.count == 10 - TranslationEngine.maxConsecutiveContentErrors)
+    }
+
     @Test func brokenMachineTranslationsAreRepairedButApprovedOnesAreNot() async throws {
         let (root, project) = try project(
             [

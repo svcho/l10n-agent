@@ -79,7 +79,8 @@ struct AppleFoundationModelTests {
             temperature: 0.2, availability: .available,
             backend: { system, prompt, _ in
                 await calls.append(system)
-                if fails { throw L10nError.translator("context window exceeded") }
+                // Matches the real bridge: exceededContextWindowSize is a content error.
+                if fails { throw TranslatorContentError("context window exceeded") }
                 let input = prompt.components(separatedBy: "Input:\n").last ?? ""
                 return try await echo.complete(system: system, user: input)
             }, localeSupport: { $0 != "sw" })
@@ -149,11 +150,17 @@ struct AppleFoundationModelTests {
         let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model(calls: calls, fails: true))
         #expect(report.translated == 0)
         if source == "en" {
+            // sw is unsupported and reported before any request. de is supported but every
+            // request hits a content error (context window): the batch is isolated into
+            // singles, each recorded as a failure, and the run continues without aborting.
             #expect(report.failed.filter { $0.locale == "sw" }.count == 2)
-            #expect(report.aborted?.contains("context window") == true)
+            #expect(report.aborted == nil)
             #expect(report.warnings.count == 1 && report.warnings.first?.hasPrefix(swahiliWarning) == true)
-            #expect(report.failed.filter { $0.locale == "de" }.allSatisfy { $0.reason.hasPrefix("not attempted") })
-            #expect(await calls.prompts.count == 1)
+            let deFailures = report.failed.filter { $0.locale == "de" }
+            #expect(deFailures.count == 2)
+            #expect(deFailures.allSatisfy { $0.reason.contains("context window") })
+            // 1 batch request + 2 single-item requests after the batch was refused.
+            #expect(await calls.prompts.count == 3)
         } else {
             #expect(report.aborted == nil)
             #expect(report.failed.map(\.locale) == ["de", "de", "fr", "fr"])
