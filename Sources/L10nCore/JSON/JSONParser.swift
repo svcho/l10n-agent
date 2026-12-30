@@ -220,7 +220,7 @@ public struct JSONParser {
 
     private mutating func parseHex4() throws -> UInt32 {
         guard index + 4 <= bytes.count, let text = String(bytes: bytes[index..<index + 4], encoding: .ascii),
-            let value = UInt32(text, radix: 16)
+            text.allSatisfy(\.isHexDigit), let value = UInt32(text, radix: 16)
         else { throw error("Invalid unicode escape") }
         index += 4
         return value

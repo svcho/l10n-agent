@@ -4,6 +4,7 @@ All notable changes to `l10n-agent` are documented here.
 
 ## Unreleased
 
+- The JSON parser now rejects signs in Unicode escapes. Previously it could read `\u+065` as the letter e and `\u-000` as a null character, silently changing catalog keys or values on write.
 - L10N106 now skips stale keys in `InfoPlist` and `AppShortcuts`, just as it already skipped manual keys. The build can use these keys without a Swift reference.
 - Commands other than `lint` now reject `--format xcode` and `--format sarif` before writing anything (exit code 64). They used to advertise these formats in `--help` and silently fall back to text. For example, `set-translation --format sarif` could write a translation and report success in plain text. In scripts, omit the option for text or use `--format json`.
 - `translate --catalog` refuses a catalog the project does not have (exit code 2) and lists the ones it has. A misspelled name selected nothing, so the command reported 0 strings and succeeded, and next to a valid name it was ignored.

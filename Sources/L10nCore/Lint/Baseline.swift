@@ -113,8 +113,7 @@ public struct LintBaseline: Sendable {
     init(data: Data) throws {
         func malformed(_ detail: String) -> Malformed { Malformed(description: "it is not a valid lint baseline (\(detail))") }
         let root: JSONValue
-        // The parser, which also reads catalogs, takes `\u+065` for an escape and has no limit for
-        // nesting; a damaged file must neither hide a finding nor crash.
+        // Check nesting before calling the recursive parser, which has no depth limit.
         guard (try? JSONSerialization.jsonObject(with: data)) != nil else { throw malformed("invalid JSON") }
         do { root = try JSONParser.parse(data) } catch { throw malformed("\(error)") }
         // Another program's file may have these two fields too.

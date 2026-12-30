@@ -86,6 +86,12 @@ struct CatalogTests {
         #expect(positions == positions.sorted())
     }
 
+    @Test func unicodeEscapesRequireFourHexDigits() throws {
+        #expect(throws: JSONParseError.self) { try JSONParser.parse(#"{"\u+065":1}"#) }
+        #expect(throws: JSONParseError.self) { try JSONParser.parse(#""\u-000""#) }
+        #expect(try JSONParser.parse(#""\u00e9\uD83D\uDe00""#) == .string("é😀"))
+    }
+
     @Test func parserRejectsDuplicateKeysAndAcceptsBOM() throws {
         #expect(throws: JSONParseError.self) { try JSONParser.parse(#"{"a":1,"a":2}"#) }
         var data = Data([0xEF, 0xBB, 0xBF])

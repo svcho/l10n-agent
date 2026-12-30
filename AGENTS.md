@@ -55,7 +55,7 @@ Out of scope:
 - `*` widths/precisions (`%*d`) count as integer arguments; strings with them are never reordered. The space flag (`% d`) counts only when the conversion ends the word, so prose such as "100% discount" stays text.
 - L10N110 and fix-time symbol checks apply only where symbols are generated (per catalog / per rewritten file).
 - Plural translations are restored and validated against their own source form (`other` only for categories the source lacks). Positional named substitutions such as `%2$#@COUNT@` are masked as `⟦@COUNT⟧` (distinct spellings of the same name get numbered tokens such as `⟦@COUNT#2⟧`) and restored with their original spelling, including the explicit index.
-- The JSON parser accepts only RFC 8259 numbers; malformed or blank catalogs are reported (L10N100), never rewritten. Only nonexistent catalog paths start empty.
+- The JSON parser accepts only RFC 8259 numbers and four hexadecimal digits per Unicode escape; malformed or blank catalogs are reported (L10N100), never rewritten. Only nonexistent catalog paths start empty.
 - `init` validates all catalogs before writing anything and writes `catalog:` only when the project has a single candidate catalog. It records only missing fingerprints and never changes a recorded one, `--force` included, so running it again does not clear L10N103 (only `accept` does), and it keeps a config that appeared while it probed for a model unless `--force` is given.
 - A key/locale fingerprint is only re-stamped when no approved translation of it was left unreviewed. A stale translation that `fix` moves to a semantic key keeps its old fingerprint.
 - Migrating translations into an existing key merges only the leaves it lacks; existing leaves always win.

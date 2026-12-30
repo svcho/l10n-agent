@@ -139,7 +139,7 @@ All commands accept `--path <project root>` (default: current directory).
 | L10N004 | missing-key | error | `String(localized: "a.key")` / `Text("a.key")` with no such key in the catalog |
 | L10N005 | plural-candidate | info | `"\(count) items"`: needs a plural variation |
 | L10N006 | non-text-literal | info | A literal without letters that Xcode extracts as a key (`Text("\(count)")`, `Text("%@ · %@")`); `fix` marks it *Don't translate* |
-| L10N100 | catalog-parse | error | Catalog is not valid JSON |
+| L10N100 | catalog-parse | error | Catalog is not valid JSON. Unicode escapes require four hexadecimal digits after `\u`. |
 | L10N101 | missing-translation | warning | Key not translated for a target locale, including missing required device cases and plural categories |
 | L10N102 | needs-review | info | Translation waiting for review |
 | L10N103 | stale-translation | warning | Source text changed since the translation was made |
