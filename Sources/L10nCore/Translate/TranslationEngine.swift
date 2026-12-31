@@ -158,7 +158,7 @@ public final class TranslationEngine: @unchecked Sendable {
         }
     }
 
-    func load(_ options: TranslateOptions) throws -> Loaded {
+    func load(_ options: TranslateOptions, validatingTranslation: Bool = false) throws -> Loaded {
         let paths = project.catalogURLs.map(project.relativePath)
         let names = paths + project.catalogURLs.map(\.lastPathComponent)
         if let unknown = options.catalogs?.first(where: { !names.contains($0) }) {
@@ -177,6 +177,18 @@ public final class TranslationEngine: @unchecked Sendable {
         }
         // Target locales come from the whole project, even when only some catalogs are processed.
         let allLocales = project.targetLocales(catalogs: allCatalogs)
+        if validatingTranslation {
+            if let locale = options.locales?.first(where: { !allLocales.contains($0) }) {
+                let reason = locale == project.sourceLanguage ? "is the source language, not a target locale" : "is not a target locale"
+                let targets = allLocales.isEmpty ? "none" : allLocales.joined(separator: ", ")
+                throw L10nError.invalidArgument(
+                    "\"\(locale)\" \(reason). Target locales: \(targets). Add a language under locales: in \(L10nConfig.fileName) or in the Xcode project's languages.")
+            }
+            // Check membership by exact bytes before planning filters out completed entries.
+            if let key = options.keys?.first(where: { key in !catalogs.values.contains { $0.contains(key) } }) {
+                throw L10nError.invalidArgument("\"\(key)\" is not a key in any selected catalog")
+            }
+        }
         // Repeated locales (`--locale sw sw`, or a config that lists one twice) count once.
         var seen: Set<String> = []
         let locales = (options.locales.map { requested in requested.filter { $0 != project.sourceLanguage } } ?? allLocales)
@@ -411,21 +423,37 @@ public final class TranslationEngine: @unchecked Sendable {
     // MARK: Running
 
     public func run(_ options: TranslateOptions, model: ChatModel?) async throws -> TranslateReport {
+        try await run(options, dryRunModel: model) { model }
+    }
+
+    package func runConfigured(_ options: TranslateOptions, modelOverride: String? = nil) async throws -> TranslateReport {
+        try await run(options, dryRunModel: nil) {
+            try await ChatModelFactory.make(self.project.config.translator, modelOverride: modelOverride)
+        }
+    }
+
+    private func run(_ options: TranslateOptions, dryRunModel: ChatModel?, makeModel: () async throws -> ChatModel?) async throws -> TranslateReport {
         if options.dryRun {
-            var loaded = try load(options)
+            var loaded = try load(options, validatingTranslation: true)
             let planned = plan(&loaded, options: options, adoptBaselines: false)
             return TranslateReport(
-                model: model?.name, dryRun: true, planned: planned.units.count, translated: 0, perLocale: [:], failed: planned.unsupported, approvedSkipped: planned.staleApproved,
+                model: dryRunModel?.name, dryRun: true, planned: planned.units.count, translated: 0, perLocale: [:], failed: planned.unsupported,
+                approvedSkipped: planned.staleApproved,
                 warnings: [], units: planned.units, aborted: nil)
         }
-        guard let model else { throw L10nError.translator("No translation model configured") }
+        // Discovery can send HTTP requests and taking the lock creates a file. Reject bad
+        // selectors first, then reload and revalidate under the lock in case catalogs changed.
+        if options.locales != nil || options.keys != nil || options.catalogs != nil {
+            _ = try load(options, validatingTranslation: true)
+        }
+        guard let model = try await makeModel() else { throw L10nError.translator("No translation model configured") }
         return try await ProjectLock.withLock(root: project.root) {
             try await self.runLocked(options, model: model)
         }
     }
 
     private func runLocked(_ options: TranslateOptions, model: ChatModel) async throws -> TranslateReport {
-        var loaded = try load(options)
+        var loaded = try load(options, validatingTranslation: true)
         // Resolved before planning: an unsupported locale gets no request, no catalog write and
         // no fingerprint change (not even baseline adoption for approved values), and is
         // reported before any request can abort the run.

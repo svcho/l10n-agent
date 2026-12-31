@@ -4,6 +4,7 @@ All notable changes to `l10n-agent` are documented here.
 
 ## Unreleased
 
+- `translate` and MCP `l10n_translate` now reject non-target locales (including the source language) and keys missing from all selected catalogs before contacting the translator. This also applies to dry runs. Previously a typo could create translations for an unintended locale or silently select no keys.
 - `translate` now retries refused or oversized batches one string at a time and saves accepted answers even if a retry fails. It continues past individual refusals, stops after three consecutive single-string refusals or immediately on a server outage, and reports how many strings remain unattempted across all locales.
 - The JSON parser now rejects signs in Unicode escapes. Previously it could read `\u+065` as the letter e and `\u-000` as a null character, silently changing catalog keys or values on write.
 - L10N106 now skips stale keys in `InfoPlist` and `AppShortcuts`, just as it already skipped manual keys. The build can use these keys without a Swift reference.

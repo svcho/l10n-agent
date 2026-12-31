@@ -204,11 +204,10 @@ struct Translate: AsyncParsableCommand {
                 dryRun: dryRun,
                 batchSize: batchSize
             )
-            let chatModel = dryRun ? nil : try await ChatModelFactory.make(project.config.translator, modelOverride: model)
             let engine = TranslationEngine(project: project) { message in
                 FileHandle.standardError.write(Data("\(message)\n".utf8))
             }
-            var report = try await engine.run(options, model: chatModel)
+            var report = try await engine.runConfigured(options, modelOverride: model)
             // Tell now, not on the real run, when the translator would be refused.
             if dryRun, report.planned > 0 {
                 report.warnings += await TranslationEngine.dryRunWarnings(

@@ -291,4 +291,47 @@ struct MCPServerTests {
         }
         for tool in L10nMCPServer.tools { check(tool.inputSchema, tool.name) }
     }
+
+    /// `l10n_translate` refuses an explicit non-target locale (source language included, also
+    /// next to valid ones) and a key absent from every selected catalog, before the model
+    /// discovery request or the project lock. The error names the bad selector, the target
+    /// list and how to add a locale.
+    @Test func translateRefusesBadSelectorsBeforeModelAndLock() async throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A translator that would fail discovery: the refusal must happen before it.
+        try "locales: [de]\ntranslator:\n  baseURL: https://translator.invalid\n".write(to: root.appendingPathComponent(".l10n-agent.yml"), atomically: true, encoding: .utf8)
+        let client = try await connect(root: root)
+        let catalog = try bytes(root, "App/Localizable.xcstrings")
+        let lockPath = root.appendingPathComponent(".l10n-agent/lock").path
+
+        let cases: [(arguments: [String: Value], bad: String, reason: String)] = [
+            (["locales": ["en"]], "en", "source language"),
+            (["locales": ["xx"]], "xx", "not a target locale"),
+            (["locales": ["de", "xx"]], "xx", "not a target locale"),
+            (["keys": ["no.such.key"]], "no.such.key", "not a key"),
+        ]
+        for (arguments, bad, reason) in cases {
+            for dryRun in [true, false] {
+                var args = arguments
+                if dryRun { args["dry_run"] = true }
+                let (content, isError) = try await client.callTool(name: "l10n_translate", arguments: args)
+                #expect(isError == true, "\(args)")
+                let message = text(content)
+                #expect(message.contains("\"\(bad)\""), "\(message)")
+                #expect(message.contains(reason), "\(message)")
+                if arguments["locales"] != nil {
+                    #expect(message.contains("de"), "\(message)")
+                    #expect(message.contains("locales:") && message.contains(L10nConfig.fileName), "\(message)")
+                }
+                #expect(!FileManager.default.fileExists(atPath: lockPath), "lock taken for \(args)")
+            }
+        }
+        #expect(try bytes(root, "App/Localizable.xcstrings") == catalog)
+
+        // Valid selectors pass validation; the dry run then reports the unreachable
+        // translator as a warning, not an error.
+        let (valid, validError) = try await client.callTool(name: "l10n_translate", arguments: ["locales": ["de"], "dry_run": true])
+        #expect(validError == false, "\(text(valid))")
+    }
 }

@@ -319,8 +319,9 @@ public struct L10nMCPServer: Sendable {
             case "l10n_translate":
                 let input = try decode(TranslateInput.self, arguments)
                 let dryRun = input.dryRun ?? false
-                let model = dryRun ? nil : try await ChatModelFactory.make(project.config.translator)
-                var report = try await TranslationEngine(project: project).run(TranslateOptions(locales: input.locales, keys: input.keys, dryRun: dryRun), model: model)
+                let engine = TranslationEngine(project: project)
+                let options = TranslateOptions(locales: input.locales, keys: input.keys, dryRun: dryRun)
+                var report = try await engine.runConfigured(options)
                 if dryRun, report.planned > 0 {
                     report.warnings += await TranslationEngine.dryRunWarnings(
                         project.config.translator, sourceLanguage: project.sourceLanguage, locales: (report.units ?? []).map(\.locale))

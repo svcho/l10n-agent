@@ -870,6 +870,103 @@ struct TranslationTests {
         #expect(try catalogBytes(project) == catalogs)
         #expect(!FileManager.default.fileExists(atPath: FingerprintStore.path(root: project.root).path))
     }
+
+    // MARK: Selector validation
+
+    /// An explicit locale that is not a target locale (the source language included, also next
+    /// to valid ones) is refused before the model is asked or the project lock is taken, naming
+    /// the bad locale, the target list and how to add a locale.
+    @Test func translateRefusesANonTargetLocaleBeforeModelAndLock() async throws {
+        let project = try twoCatalogProject()
+        let engine = TranslationEngine(project: project)
+        let catalogs = try catalogBytes(project)
+        let lockPath = project.root.appendingPathComponent(".l10n-agent/lock").path
+        let model = ScriptedChatModel { _, _ in
+            Issue.record("Asked the model")
+            return "{}"
+        }
+        // Source language, unknown locale, and a bad one next to a valid one.
+        let cases: [(locales: [String], bad: String, reason: String)] = [
+            (["en"], "en", "source language"),
+            (["xx"], "xx", "not a target locale"),
+            (["de", "xx"], "xx", "not a target locale"),
+            (["en", "de"], "en", "source language"),
+        ]
+        for (locales, bad, reason) in cases {
+            for dryRun in [true, false] {
+                do {
+                    _ = try await engine.run(TranslateOptions(locales: locales, dryRun: dryRun), model: dryRun ? nil : model)
+                    Issue.record("Accepted \(locales) (dryRun: \(dryRun))")
+                } catch L10nError.invalidArgument(let message) {
+                    #expect(message.contains("\"\(bad)\""), "\(message)")
+                    #expect(message.contains(reason), "\(message)")
+                    #expect(message.contains("de") && message.contains("fr"), "\(message)")
+                    #expect(message.contains("locales:") && message.contains(L10nConfig.fileName), "\(message)")
+                }
+                #expect(!FileManager.default.fileExists(atPath: lockPath), "lock taken for \(locales)")
+            }
+        }
+        #expect(try catalogBytes(project) == catalogs)
+        #expect(!FileManager.default.fileExists(atPath: FingerprintStore.path(root: project.root).path))
+    }
+
+    /// A key absent by exact bytes from every selected catalog is refused, naming it, before the
+    /// model is asked or anything is written. A key that exists but has no work left stays valid.
+    @Test func translateRefusesAMissingKeyBeforeModelAndLock() async throws {
+        let project = try twoCatalogProject()
+        let engine = TranslationEngine(project: project)
+        let catalogs = try catalogBytes(project)
+        let lockPath = project.root.appendingPathComponent(".l10n-agent/lock").path
+        let model = ScriptedChatModel { _, _ in
+            Issue.record("Asked the model")
+            return "{}"
+        }
+        for dryRun in [true, false] {
+            do {
+                _ = try await engine.run(TranslateOptions(keys: ["no.such.key"], dryRun: dryRun), model: dryRun ? nil : model)
+                Issue.record("Accepted missing key (dryRun: \(dryRun))")
+            } catch L10nError.invalidArgument(let message) {
+                #expect(message.contains("\"no.such.key\""), "\(message)")
+                #expect(message.contains("not a key"), "\(message)")
+            }
+            #expect(!FileManager.default.fileExists(atPath: lockPath))
+        }
+        await #expect(throws: L10nError.invalidArgument("\"\(red)\" is not a key in any selected catalog")) {
+            try await engine.run(TranslateOptions(keys: [blue, red], catalogs: [mac], dryRun: true), model: nil)
+        }
+        // A key that exists in only one of the selected catalogs is valid.
+        let report = try await engine.run(TranslateOptions(keys: [red], dryRun: true), model: nil)
+        #expect(report.units?.allSatisfy { $0.key == red } == true)
+        // A key that exists but is fully translated (no work left) is valid too.
+        let noWork = try await engine.run(TranslateOptions(locales: ["de"], keys: [blue], dryRun: true), model: nil)
+        #expect(noWork.planned == 0)
+        #expect(try catalogBytes(project) == catalogs)
+        #expect(!FileManager.default.fileExists(atPath: FingerprintStore.path(root: project.root).path))
+    }
+
+    @Test func translateMatchesKeyBytesExactly() async throws {
+        let root = try TestSupport.makeProject([ios: TestSupport.catalogJSON(["café": TestSupport.manual("Coffee")])])
+        let engine = TranslationEngine(project: try Project.discover(root: root))
+        _ = try await engine.run(TranslateOptions(keys: ["café"], dryRun: true), model: nil)
+        let other = "cafe\u{301}"
+        await #expect(throws: L10nError.invalidArgument("\"\(other)\" is not a key in any selected catalog")) {
+            try await engine.run(TranslateOptions(keys: [other], dryRun: true), model: nil)
+        }
+    }
+
+    /// Repeated valid locales still count once, and `accept` keeps its lenient reading of
+    /// locales (it filters the source language instead of refusing it).
+    @Test func repeatedValidLocalesCountOnceAndAcceptStaysLenient() async throws {
+        let project = try twoCatalogProject()
+        let engine = TranslationEngine(project: project)
+        // Repeated valid locales are deduped, not refused.
+        let report = try await engine.run(TranslateOptions(locales: ["fr", "fr"], dryRun: true), model: nil)
+        #expect(report.planned == 2)
+        // `accept` passes locales through `load`, which filters the source language silently.
+        _ = try engine.accept(keys: nil, locales: ["en", "de"])
+        // A missing key in `accept` is not refused either (it matches nothing).
+        _ = try engine.accept(keys: ["no.such.key"], locales: nil)
+    }
 }
 
 actor Counter {
