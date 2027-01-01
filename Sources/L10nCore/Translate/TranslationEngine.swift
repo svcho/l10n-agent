@@ -720,9 +720,13 @@ public final class TranslationEngine: @unchecked Sendable {
         var unattempted: [TranslationUnit] = []
     }
 
-    /// How many single-item requests in a row may be refused (content error) before the run
-    /// stops, to bound requests when the server rejects everything.
+    /// Count consecutive single-item refusals across batches and locales.
     static let maxConsecutiveContentErrors = 3
+
+    /// Only used to build a request. Never add this item to the plan or process its reply.
+    static let probeUnit = TranslationUnit(
+        id: "probe", catalog: "", key: "probe", locale: "", path: [],
+        source: "OK", sourceForms: nil, categories: nil, comment: nil, reason: "probe")
 
     func translate(_ batch: [TranslationUnit], locale: String, model: ChatModel, consecutiveContentErrors: inout Int) async -> BatchOutcome {
         var outcome = BatchOutcome()
@@ -764,7 +768,16 @@ public final class TranslationEngine: @unchecked Sendable {
                         consecutiveContentErrors += 1
                         outcome.failures.append((group[0], refusal.message))
                         if consecutiveContentErrors >= Self.maxConsecutiveContentErrors {
-                            return stop("the translator refused \(consecutiveContentErrors) single-item requests in a row")
+                            // Check whether the model also refuses a short, neutral string.
+                            do {
+                                _ = try await model.complete(
+                                    system: systemPrompt(locale: locale), user: userPrompt([Self.probeUnit], feedback: [:]))
+                                consecutiveContentErrors = 0
+                            } catch is TranslatorContentError {
+                                return stop("the translator refused \(consecutiveContentErrors) single-item requests in a row and the harmless probe too")
+                            } catch {
+                                return stop("\(error)")
+                            }
                         }
                     }
                     continue

@@ -316,6 +316,65 @@ struct TranslationTests {
         #expect(second.units?.first?.key == "a.bad")
     }
 
+    /// Three consecutive single-item refusals used to stop the run even when only those
+    /// strings were refused: one key refused in ar, de and fr aborted before the fourth
+    /// locale was ever asked. After the third refusal a short harmless probe through the
+    /// unchanged prompt tells content-specific refusals from a model that refuses everything.
+    @Test func threeRefusedLocalesDoNotAbortTheFourth() async throws {
+        let (root, project) = try project(
+            ["greet": TestSupport.manual("Hello")],
+            config: "locales: [ar, de, fr, uk]\ntranslator: { maxRetries: 0, batchSize: 1 }\n")
+        let model = ScriptedChatModel { system, user in
+            let locale = system.firstMatch(of: /\(([a-zA-Z-]+)\)\./).map { String($0.1) } ?? "?"
+            let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+            let items = request["items"] as! [[String: Any]]
+            let text = items[0]["text"] as! String
+            if text == "Hello", locale != "uk" { throw TranslatorContentError("refused in \(locale)") }
+            let id = items[0]["id"] as! String
+            return #"{"translations":[{"id":"\#(id)","text":"\#(locale): \#(text)"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.aborted == nil)
+        #expect(report.planned == 4)
+        #expect(report.translated == 1)
+        #expect(report.failed.map(\.locale).sorted() == ["ar", "de", "fr"])
+        #expect(report.failed.allSatisfy { $0.reason == "refused in \($0.locale)" })
+        let result = try catalog(root)
+        #expect(result.entry("greet")?.localization("uk")?.stringUnit?.value == "uk: Hello")
+        for locale in ["ar", "de", "fr"] {
+            #expect(result.entry("greet")?.localization(locale) == nil)
+        }
+    }
+
+    /// Refusing the first strings of a plan used to abort the run before a later good key
+    /// was ever asked, at any batch size. The probe after the third refusal resets the
+    /// streak, so the run reaches the good key.
+    @Test(arguments: [1, 20]) func refusalsBeforeAGoodKeyDoNotAbortTheRun(batchSize: Int) async throws {
+        let (root, project) = try project(
+            [
+                "bad.one": TestSupport.manual("Bad one"),
+                "bad.three": TestSupport.manual("Bad three"),
+                "bad.two": TestSupport.manual("Bad two"),
+                "good.key": TestSupport.manual("Good"),
+            ],
+            config: "locales: [de]\ntranslator: { maxRetries: 0, batchSize: 20 }\n")
+        let model = ScriptedChatModel { _, user in
+            let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+            let items = request["items"] as! [[String: Any]]
+            if items.count > 1 { throw TranslatorContentError("batch too large") }
+            let text = items[0]["text"] as! String
+            if text.hasPrefix("Bad") { throw TranslatorContentError("refused: \(text)") }
+            let id = items[0]["id"] as! String
+            return #"{"translations":[{"id":"\#(id)","text":"DE \#(text)"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(batchSize: batchSize), model: model)
+        #expect(report.aborted == nil)
+        #expect(report.translated == 1)
+        #expect(report.failed.count == 3)
+        #expect(report.failed.allSatisfy { $0.reason.hasPrefix("refused: Bad") })
+        #expect(try catalog(root).entry("good.key")?.localization("de")?.stringUnit?.value == "DE Good")
+    }
+
     /// Accepted results from an earlier attempt survive a fatal error on a later retry.
     @Test func fatalErrorDuringRetryPreservesAcceptedResults() async throws {
         let (root, project) = try project(
@@ -373,8 +432,10 @@ struct TranslationTests {
         #expect(notAttempted.filter { $0.locale == "fr" }.count == 5)
     }
 
-    /// After `maxConsecutiveContentErrors` single-item refusals in a row, the run stops
-    /// instead of refusing every remaining string one by one.
+    /// After `maxConsecutiveContentErrors` single-item refusals in a row, a probe asks the
+    /// model to translate one short harmless item. A model that refuses everything, the probe
+    /// included, stops the run after a bounded number of requests, independent of how many
+    /// strings are planned; every refusal keeps its exact reason.
     @Test(arguments: [1, 2, 10]) func consecutiveContentErrorsAreBounded(batchSize: Int) async throws {
         var strings: [String: Any] = [:]
         for i in 1...10 { strings["key.\(i)"] = TestSupport.manual("String \(i)") }
@@ -387,11 +448,119 @@ struct TranslationTests {
         let report = try await TranslationEngine(project: project).run(TranslateOptions(batchSize: batchSize), model: model)
         #expect(report.translated == 0)
         #expect(report.aborted?.contains("7 string(s) not attempted") == true)
-        #expect(await log.prompts.count == (batchSize == 1 ? 3 : batchSize == 2 ? 5 : 4))
+        #expect(report.aborted?.contains("harmless probe") == true)
+        // One probe request per stop, on top of the refused requests.
+        #expect(await log.prompts.count == (batchSize == 1 ? 4 : batchSize == 2 ? 6 : 5))
         let contentFailures = report.failed.filter { !$0.reason.hasPrefix("not attempted") }
         let notAttempted = report.failed.filter { $0.reason.hasPrefix("not attempted") }
         #expect(contentFailures.count == TranslationEngine.maxConsecutiveContentErrors)
+        #expect(contentFailures.allSatisfy { $0.reason == "always refused" })
         #expect(notAttempted.count == 10 - TranslationEngine.maxConsecutiveContentErrors)
+    }
+
+    /// The probe goes through the unchanged prompt and leaves no trace: no report entry, no
+    /// catalog key or value, no fingerprint. Its answer is discarded.
+    @Test func probeLeavesNoTraceInReportCatalogOrFingerprints() async throws {
+        let (root, project) = try project(
+            [
+                "bad.one": TestSupport.manual("Bad one"),
+                "bad.three": TestSupport.manual("Bad three"),
+                "bad.two": TestSupport.manual("Bad two"),
+                "good.key": TestSupport.manual("Good"),
+            ],
+            config: "locales: [de]\ntranslator: { maxRetries: 0, batchSize: 1 }\n")
+        let systems = CallLog()
+        let users = CallLog()
+        let model = ScriptedChatModel { system, user in
+            await systems.append(system)
+            await users.append(user)
+            let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+            let items = request["items"] as! [[String: Any]]
+            let text = items[0]["text"] as! String
+            if text.hasPrefix("Bad") { throw TranslatorContentError("refused: \(text)") }
+            let id = items[0]["id"] as! String
+            return #"{"translations":[{"id":"\#(id)","text":"DE \#(text)"}]}"#
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.aborted == nil)
+        #expect(report.planned == 4)
+        #expect(report.translated == 1)
+        #expect(report.failed.count == 3)
+        #expect(report.failed.allSatisfy { $0.reason.hasPrefix("refused: Bad") })
+        #expect(report.warnings.isEmpty)
+
+        // 3 refusals + 1 probe + 1 good key; the probe uses the same system prompt.
+        let userPrompts = await users.prompts
+        let systemPrompts = await systems.prompts
+        #expect(userPrompts.count == 5)
+        #expect(Set(systemPrompts).count == 1, "the probe uses the unchanged prompt")
+        #expect(userPrompts.filter { $0.contains("probe") }.count == 1)
+
+        let result = try catalog(root)
+        #expect(result.keys.sorted() == ["bad.one", "bad.three", "bad.two", "good.key"])
+        #expect(result.entry("good.key")?.localization("de")?.stringUnit?.value == "DE Good")
+        for key in result.keys {
+            for leaf in result.entry(key)?.localization("de")?.leaves ?? [] {
+                #expect(leaf.unit.value != "DE OK", "the probe answer was discarded")
+            }
+        }
+        let fingerprints = try String(contentsOf: FingerprintStore.path(root: root), encoding: .utf8)
+        #expect(!fingerprints.contains("probe"))
+    }
+
+    /// A transport error on the probe stops the run immediately, like on any other request.
+    @Test func transportErrorOnProbeAbortsImmediately() async throws {
+        let (root, project) = try project(
+            [
+                "bad.one": TestSupport.manual("Bad one"),
+                "bad.three": TestSupport.manual("Bad three"),
+                "bad.two": TestSupport.manual("Bad two"),
+                "good.key": TestSupport.manual("Good"),
+            ],
+            config: "locales: [de]\ntranslator: { maxRetries: 0, batchSize: 1 }\n")
+        let users = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await users.append(user)
+            let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+            let items = request["items"] as! [[String: Any]]
+            let text = items[0]["text"] as! String
+            if text == "OK" { throw L10nError.translator("connection reset") }
+            throw TranslatorContentError("refused: \(text)")
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.aborted?.contains("connection reset") == true)
+        #expect(report.translated == 0)
+        // 3 refusals + the probe; the good key is reported as not attempted.
+        #expect(await users.prompts.count == 4)
+        let notAttempted = report.failed.filter { $0.reason.hasPrefix("not attempted") }
+        #expect(notAttempted.map(\.key) == ["good.key"])
+        #expect(try catalog(root).entry("good.key")?.localization("de") == nil)
+    }
+
+    /// A model that answers only the tiny probe but refuses every real string keeps the run
+    /// going through the finite plan: one probe per three refusals, no arbitrary cap blocking
+    /// a later good key, and every refusal keeps its exact reason.
+    @Test func tinyProbeOnlyResponderRunsThroughTheFinitePlan() async throws {
+        var strings: [String: Any] = [:]
+        for i in 1...7 { strings["key.\(i)"] = TestSupport.manual("String \(i)") }
+        let (root, project) = try project(strings, config: "locales: [de]\ntranslator: { maxRetries: 0, batchSize: 1 }\n")
+        let users = CallLog()
+        let model = ScriptedChatModel { _, user in
+            await users.append(user)
+            let request = try JSONSerialization.jsonObject(with: Data(user.utf8)) as! [String: Any]
+            let items = request["items"] as! [[String: Any]]
+            let text = items[0]["text"] as! String
+            if text == "OK" { return #"{"translations":[{"id":"1","text":"OK"}]}"# }
+            throw TranslatorContentError("refused: \(text)")
+        }
+        let report = try await TranslationEngine(project: project).run(TranslateOptions(), model: model)
+        #expect(report.aborted == nil)
+        #expect(report.translated == 0)
+        #expect(report.failed.count == 7)
+        #expect(report.failed.allSatisfy { $0.reason.hasPrefix("refused: String") })
+        // 7 refusals + one probe after the 3rd and the 6th refusal.
+        #expect(await users.prompts.count == 9)
+        #expect(try catalog(root).entry("key.1")?.localization("de") == nil)
     }
 
     @Test func brokenMachineTranslationsAreRepairedButApprovedOnesAreNot() async throws {
