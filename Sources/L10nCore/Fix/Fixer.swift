@@ -34,16 +34,31 @@ public struct Fixer {
         }
         let catalogIndex = Linter.CatalogKeyIndex(project.catalogURLs.compactMap { catalogs[$0] })
         let suggester = KeySuggester(policy: project.config.keys)
+        // Per-catalog key data, computed once per catalog: manual keys, source matches
+        // and symbol names, so findings never rescan or re-sort a catalog.
+        var summaries: [URL: CatalogKeySummary] = [:]
+        for url in project.catalogURLs {
+            if let catalog = catalogs[url] { summaries[url] = CatalogKeySummary(catalog: catalog) }
+        }
+        func summary(for catalogURL: URL, catalog: StringCatalog) -> CatalogKeySummary {
+            if let cached = summaries[catalogURL] { return cached }
+            let created = CatalogKeySummary(catalog: catalog)
+            summaries[catalogURL] = created
+            return created
+        }
         // Generated symbol → key, so symbol-style code also shows which keys a type uses.
+        // The first key in catalog order wins, as when scanning entries per catalog.
         var keysBySymbol: [String: String] = [:]
         for url in project.catalogURLs {
-            for (key, entry) in catalogs[url]?.entries ?? [] where entry.isManual {
-                if let symbol = SymbolNaming.bareName(for: key), keysBySymbol[symbol] == nil { keysBySymbol[symbol] = key }
+            guard let summary = summaries[url] else { continue }
+            for (index, key) in summary.manualKeys.enumerated() {
+                if let symbol = summary.symbolNames[index], keysBySymbol[symbol] == nil { keysBySymbol[symbol] = key }
             }
         }
 
         var items: [FixItem] = []
         var plannedKeys: [String: [ByteKey: String]] = [:]  // catalog → key → sourceValue
+        var plannedSymbols: [String: [String: Set<ByteKey>]] = [:]  // catalog → symbol name → planned keys
         var plannedGroups: [PlannedGroup: String] = [:]  // same catalog, scope, role and text → key
         var fileHashes: [String: String] = [:]
         var unmatched = findingIDs ?? []
@@ -104,26 +119,29 @@ public struct Fixer {
 
                 let placeholders = Self.placeholders(for: site)
                 let sourceValue = Self.sourceValue(segments: site.segments, placeholders: placeholders)
+                let summary = summary(for: catalogURL, catalog: catalog)
 
                 // New keys follow the keys this type (or file) already uses, e.g. `mac.settings.hotkey`.
-                let prefix = suggester.projectPrefix(for: site, siblings: siblings, catalogKeys: catalog.entries.filter { $0.entry.isManual }.map(\.key))
+                let prefix = suggester.projectPrefix(for: site, siblings: siblings, errorScope: summary.errorScope, dominantFirstSegment: summary.dominantFirstSegment)
                 let scope = prefix ?? suggester.effectiveScope(for: site)
                 let group = PlannedGroup(catalog: catalogPath, scope: scope, role: site.role, sourceValue: ByteKey(sourceValue))
 
                 // Reuse an existing manual key or a key planned earlier for the same text.
                 var key: String?
                 var reuses = false
-                let symbolIsClean: (String) -> Bool = { key in
-                    !fileUsesSymbols || SymbolNaming.manualKeySymbolIssue(for: key, in: catalog) == nil
+                // Existing keys are reused only within the same screen scope or from `common.`,
+                // and only where their generated symbol is clean (symbol style). Of several
+                // keys with the same text, the code-point minimum wins, so the choice does
+                // not depend on the catalog's key order.
+                var reuse: String?
+                for index in summary.valueMembers[sourceValue] ?? [] {
+                    let candidate = summary.manualKeys[index]
+                    guard candidate.hasPrefix(scope + ".") || candidate.hasPrefix("common.") else { continue }
+                    if fileUsesSymbols && !summary.symbolClean[index] { continue }
+                    if reuse.map({ XcodeJSONWriter.codePointLess(candidate, $0) }) ?? true { reuse = candidate }
                 }
-                // Existing keys are reused only within the same screen scope or from `common.`.
-                let scopeMatches: (String) -> Bool = { key in key.hasPrefix(scope + ".") || key.hasPrefix("common.") }
-                // Of several keys with the same text, the choice must not depend on the catalog's key order.
-                let candidates = catalog.entries.filter {
-                    $0.entry.isManual && scopeMatches($0.key) && $0.entry.localization(catalog.sourceLanguage)?.stringUnit?.value == sourceValue && symbolIsClean($0.key)
-                }
-                if let existing = candidates.min(by: { XcodeJSONWriter.codePointLess($0.key, $1.key) }) {
-                    key = existing.key
+                if let reuse {
+                    key = reuse
                     reuses = true
                 } else if let planned = plannedGroups[group] {
                     key = planned
@@ -134,14 +152,16 @@ public struct Fixer {
                     migrateFrom = textKey
                 }
 
-                let plannedInCatalog = (plannedKeys[catalogPath] ?? [:]).keys
                 let finalKey =
                     key
                     ?? suggester.suggest(for: site, prefix: prefix) { candidate in
                         catalog.contains(candidate) || plannedKeys[catalogPath]?[ByteKey(candidate)] != nil
-                            || (fileUsesSymbols && SymbolNaming.manualKeySymbolIssue(for: candidate, in: catalog, additionalKeys: plannedInCatalog) != nil)
+                            || (fileUsesSymbols && summary.symbolIssue(for: candidate, planned: plannedSymbols[catalogPath] ?? [:]))
                     }
                 plannedKeys[catalogPath, default: [:]][ByteKey(finalKey)] = sourceValue
+                if let symbol = SymbolNaming.bareName(for: finalKey) {
+                    plannedSymbols[catalogPath, default: [:]][symbol, default: []].insert(ByteKey(finalKey))
+                }
                 plannedGroups[group] = finalKey
 
                 var comment = site.codeComment ?? suggester.comment(for: site, placeholders: placeholders)

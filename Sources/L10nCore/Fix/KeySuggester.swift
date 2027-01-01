@@ -57,21 +57,25 @@ public struct KeySuggester: Sendable {
     /// The dotted prefix shared by the keys the enclosing type (else the file) already uses,
     /// so new keys follow the project's scheme (`mac.settings.hotkey`). Generic words keep
     /// the `common` scope. `nil` when there is nothing to follow.
-    /// When the type and file use no keys, `catalogKeys` (the catalog's manual keys) may
-    /// still share one first segment (`mac.` in a Mac target's catalog); the type-derived
-    /// scope then goes under it (`mac.appSettings`).
+    /// When the type and file use no keys, the catalog's manual keys may still share one
+    /// first segment (`mac.` in a Mac target's catalog); the type-derived scope then goes
+    /// under it (`mac.appSettings`).
     public func projectPrefix(for site: StringSite, siblings: [String: [String]], catalogKeys: [String] = []) -> String? {
+        projectPrefix(for: site, siblings: siblings, errorScope: Self.errorScope(catalogKeys), dominantFirstSegment: Self.dominantFirstSegment(catalogKeys))
+    }
+
+    func projectPrefix(for site: StringSite, siblings: [String: [String]], errorScope: String?, dominantFirstSegment: String?) -> String? {
         let fallbackScope = effectiveScope(for: site)
         if fallbackScope == "common" { return nil }
         // Error descriptions go where the catalog keeps its errors (`error.…`).
-        if site.api.hasPrefix("userInfo["), let errorScope = Self.errorScope(catalogKeys),
+        if site.api.hasPrefix("userInfo["), let errorScope,
             policy.scopes.isEmpty || policy.scopes.contains(errorScope)
         {
             return errorScope
         }
         var keys = siblings[site.enclosingType ?? ""] ?? []
         if keys.isEmpty { keys = siblings.values.flatMap { $0 } }
-        if keys.count < 2, let dominant = Self.dominantFirstSegment(catalogKeys), dominant != fallbackScope {
+        if keys.count < 2, let dominant = dominantFirstSegment, dominant != fallbackScope {
             if !policy.scopes.isEmpty, !policy.scopes.contains(dominant) { return nil }
             // `macAppSettings` under `mac` becomes `mac.appSettings`.
             var words = Self.splitCamel(fallbackScope)
@@ -219,5 +223,70 @@ public struct KeySuggester: Sendable {
         }
         if !current.isEmpty { parts.append(current) }
         return parts
+    }
+}
+
+/// Per-catalog key data computed once per planning run, so findings never rescan or
+/// re-sort the catalog: the manual keys in entry order, their source values and
+/// generated symbol names, and the catalog-wide scopes `projectPrefix` follows.
+/// Comparisons keep the semantics of the per-finding scans they replace: source
+/// values match with Swift `String` == (canonical), keys compare by exact bytes
+/// (`ByteKey`) where symbol collisions are checked.
+struct CatalogKeySummary: Sendable {
+    /// Manual keys in the catalog's entry (Xcode) order.
+    let manualKeys: [String]
+    /// Source-language plain value → indices into `manualKeys`, in entry order.
+    let valueMembers: [String: [Int]]
+    /// Bare generated-symbol name of each manual key, aligned with `manualKeys`;
+    /// nil when the key cannot generate a symbol.
+    let symbolNames: [String?]
+    /// Bare symbol name → the distinct byte keys of the manual keys generating it.
+    let symbolOwners: [String: Set<ByteKey>]
+    /// Whether each manual key generates a symbol no other manual key generates,
+    /// aligned with `manualKeys`.
+    let symbolClean: [Bool]
+    /// `error` or `errors` when at least 3 manual keys start with it.
+    let errorScope: String?
+    /// The first segment at least 80% of (5 or more) manual keys share.
+    let dominantFirstSegment: String?
+
+    init(catalog: StringCatalog) {
+        var manualKeys: [String] = []
+        var valueMembers: [String: [Int]] = [:]
+        var symbolNames: [String?] = []
+        var symbolOwners: [String: Set<ByteKey>] = [:]
+        for (key, entry) in catalog.entries where entry.isManual {
+            let index = manualKeys.count
+            manualKeys.append(key)
+            if let value = entry.localization(catalog.sourceLanguage)?.stringUnit?.value {
+                valueMembers[value, default: []].append(index)
+            }
+            let name = SymbolNaming.bareName(for: key)
+            symbolNames.append(name)
+            if let name { symbolOwners[name, default: []].insert(ByteKey(key)) }
+        }
+        self.manualKeys = manualKeys
+        self.valueMembers = valueMembers
+        self.symbolNames = symbolNames
+        self.symbolOwners = symbolOwners
+        self.symbolClean = symbolNames.map { name in
+            guard let name, let owners = symbolOwners[name] else { return false }
+            return owners.count == 1
+        }
+        self.errorScope = KeySuggester.errorScope(manualKeys)
+        self.dominantFirstSegment = KeySuggester.dominantFirstSegment(manualKeys)
+    }
+
+    /// Whether `key` cannot generate a unique Swift symbol among the catalog's manual
+    /// keys and the `planned` keys (bare symbol name → planned byte keys), comparing
+    /// keys by exact bytes like `SymbolNaming.manualKeySymbolIssue`.
+    func symbolIssue(for key: String, planned: [String: Set<ByteKey>]) -> Bool {
+        guard let bare = SymbolNaming.bareName(for: key) else { return true }
+        let candidate = ByteKey(key)
+        for owners in [symbolOwners[bare], planned[bare]] {
+            guard let owners, !owners.isEmpty else { continue }
+            if owners.count > 1 || !owners.contains(candidate) { return true }
+        }
+        return false
     }
 }
