@@ -166,4 +166,56 @@ struct FixerTests {
             ])
         #expect(status == 0, "\(output)")
     }
+
+    /// `fix --ids` refuses finding IDs that no current finding has, naming each unknown
+    /// one, even next to valid ones. `fix --files` refuses nonexistent paths likewise.
+    @Test func planValidatesFindingIDsAndPaths() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "codeStyle: literal\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON([:]),
+            "App/View.swift": "import UIKit\nfunc a() { label.text = \"Shown text\" }\n",
+            "App/Lookup.swift": #"let value = String(localized: "absent.key")"#,
+            "App/Other.swift": "import UIKit\nfunc b() { label.text = \"More text\" }\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = try Project.discover(root: root)
+        let fixer = Fixer(project: project)
+
+        // Plan without filters to get the current finding IDs.
+        let all = try fixer.plan()
+        #expect(all.items.count == 2)
+        let validID = try #require(all.items.first).id
+
+        // Unknown finding IDs are refused, naming each one, even next to valid ones.
+        #expect(
+            throws: L10nError.invalidArgument("Unknown finding ID(s): \"L10N001-deadbeef\". Run `lint --format json` to list current IDs.")
+        ) { try fixer.plan(findingIDs: ["L10N001-deadbeef"]) }
+        #expect(
+            throws: L10nError.invalidArgument("Unknown finding ID(s): \"L10N001-aaaaaaaa\", \"L10N001-bbbbbbbb\". Run `lint --format json` to list current IDs.")
+        ) { try fixer.plan(findingIDs: [validID, "L10N001-aaaaaaaa", "L10N001-bbbbbbbb"]) }
+
+        // A real lint ID can refer to a finding the fixer cannot handle.
+        let report = try Linter(project: project).run()
+        let lookup = try #require(report.diagnostics.first { $0.rule == "L10N004" })
+        #expect(try fixer.plan(findingIDs: [validID, lookup.id]).items.map(\.id) == [validID])
+        #expect(
+            throws: L10nError.invalidArgument("Unknown finding ID(s): \"nope\". Run `lint --format json` to list current IDs.")
+        ) { try fixer.plan(findingIDs: [validID, lookup.id, "nope"]) }
+
+        // A valid finding ID works.
+        let selected = try fixer.plan(findingIDs: [validID])
+        #expect(selected.items.map(\.id) == [validID])
+
+        // Nonexistent file paths are refused, naming each one.
+        #expect(
+            throws: L10nError.invalidArgument("Path(s) not found: \"App/Missing.swift\"")
+        ) { try fixer.plan(files: ["App/Missing.swift"]) }
+        #expect(
+            throws: L10nError.invalidArgument("Path(s) not found: \"Nope.swift\"")
+        ) { try fixer.plan(files: ["App/View.swift", "Nope.swift"]) }
+
+        // Existing paths that select no scannable Swift file are allowed.
+        let withSkipped = try fixer.plan(files: ["App/View.swift", "App/Localizable.xcstrings"])
+        #expect(withSkipped.items.allSatisfy { $0.file == "App/View.swift" })
+    }
 }

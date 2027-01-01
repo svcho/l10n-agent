@@ -232,4 +232,70 @@ struct LinterTests {
         #expect(errorsOnly.summary.errors == 2)
         #expect(errorsOnly.exitCode(failOn: .error) == 1)
     }
+
+    /// `lint --files` and `fix --files` refuse every nonexistent path, naming each one,
+    /// even next to valid ones. Paths that exist but select no scannable Swift file
+    /// (excluded files, non-Swift files, empty folders) are allowed and counted as
+    /// skipped. Relative, `./`, absolute and folder paths all work.
+    @Test func fileSelectionValidatesPaths() throws {
+        let root = try TestSupport.makeProject([
+            ".l10n-agent.yml": "locales: [de]\nexclude: [\"App/Helper.swift\"]\n",
+            "App/Localizable.xcstrings": TestSupport.catalogJSON(["home.title": TestSupport.manual("Home")]),
+            "App/View.swift": "import UIKit\nfunc a() { label.text = \"Shown text\" }\n",
+            "App/Helper.swift": "import UIKit\nfunc b() { label.text = \"More text\" }\n",
+            "App/notes.txt": "not swift\n",
+            "Resources/logo.png": "fake png\n",
+            "EmptyFolder/.gitkeep": "",
+            "Suite.swift": "import XCTest",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = try Project.discover(root: root)
+        let linter = Linter(project: project)
+
+        #expect(try project.selectSwiftFiles(["Suite.swift"]).skippedPaths(in: project) == ["Suite.swift"])
+        #expect(try project.selectSwiftFiles(["."]).files.count == 2)
+
+        // Nonexistent paths are refused, naming each one, even next to valid ones.
+        #expect(
+            throws: L10nError.invalidArgument("Path(s) not found: \"App/Missing.swift\"")
+        ) { try project.selectSwiftFiles(["App/Missing.swift"]) }
+        #expect(
+            throws: L10nError.invalidArgument("Path(s) not found: \"Nope.swift\", \"AlsoMissing.swift\"")
+        ) { try project.selectSwiftFiles(["App/View.swift", "Nope.swift", "AlsoMissing.swift"]) }
+
+        // A path outside the project root is refused too.
+        #expect(throws: L10nError.self) { try project.selectSwiftFiles(["../../etc/passwd"]) }
+
+        // Valid paths work: relative, ./, absolute, and folder forms.
+        let relative = try project.selectSwiftFiles(["App/View.swift"])
+        #expect(relative.files.map { project.relativePath($0) } == ["App/View.swift"])
+        #expect(try relative.skippedPaths(in: project).isEmpty)
+
+        let dotSlash = try project.selectSwiftFiles(["./App/View.swift"])
+        #expect(dotSlash.files.map { project.relativePath($0) } == ["App/View.swift"])
+
+        let absolute = try project.selectSwiftFiles([root.appendingPathComponent("App/View.swift").path])
+        #expect(absolute.files.map { project.relativePath($0) } == ["App/View.swift"])
+
+        let folder = try project.selectSwiftFiles(["App"])
+        #expect(folder.files.map { project.relativePath($0) } == ["App/View.swift"])
+
+        // Existing paths that select no scannable Swift file are skipped, not refused:
+        // a non-Swift file, a folder with only non-Swift files, an empty folder, and
+        // a Swift file excluded by the config.
+        let mixed = try project.selectSwiftFiles(["App/View.swift", "App/notes.txt", "Resources", "EmptyFolder", "App/Helper.swift"])
+        #expect(mixed.files.map { project.relativePath($0) } == ["App/View.swift"])
+        #expect(Set(try mixed.skippedPaths(in: project)) == ["App/notes.txt", "Resources", "EmptyFolder", "App/Helper.swift"])
+
+        // Running lint with a nonexistent path throws before producing a report.
+        #expect(throws: L10nError.self) {
+            try linter.run(LintOptions(files: ["App/Missing.swift"]))
+        }
+
+        // Running lint with skipped paths succeeds and scans only the valid files.
+        let report = try linter.run(LintOptions(files: ["App/View.swift", "App/notes.txt", "EmptyFolder"]))
+        #expect(report.summary.swiftFiles == 1)
+        let codeDiagnostics = report.diagnostics.filter { $0.file.hasSuffix(".swift") }
+        #expect(codeDiagnostics.allSatisfy { $0.file == "App/View.swift" })
+    }
 }

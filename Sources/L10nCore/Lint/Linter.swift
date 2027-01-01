@@ -117,6 +117,7 @@ public struct Linter {
     /// All findings, and the catalogs that could not be parsed (also when L10N100 is off).
     func collect(_ options: LintOptions) throws -> (report: LintReport, unreadable: [String]) {
         if let rules = options.rules { try Rules.validate(selection: rules) }
+        if !options.code, let files = options.files { _ = try selectedSwiftFiles(files) }
         var diagnostics: [Diagnostic] = []
         var summary = LintSummary()
         var unreadable: [String] = []
@@ -160,28 +161,21 @@ public struct Linter {
     public func scanSites(files: [String]? = nil) throws -> [StringSite] {
         let scanner = self.scanner
         var sites: [StringSite] = []
-        for url in selectedSwiftFiles(files) {
+        for url in try selectedSwiftFiles(files) {
             let source = try String(contentsOf: url, encoding: .utf8)
             sites += scanner.scan(source: source, path: project.relativePath(url))
         }
         return sites
     }
 
-    /// Swift files to scan: the selection, without files of test-only targets.
-    func selectedSwiftFiles(_ files: [String]?) -> [URL] {
-        let scannable = project.swiftFiles.filter { !project.isTestSource($0) }
-        guard let files, !files.isEmpty else { return scannable }
-        let wanted = Set(files.map { project.relativePath((try? PathUtil.resolveInside($0, root: project.root)) ?? project.root.appendingPathComponent($0)) })
-        return scannable.filter { url in
-            let relative = project.relativePath(url)
-            return wanted.contains(relative) || wanted.contains { relative.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
-        }
+    func selectedSwiftFiles(_ files: [String]?) throws -> [URL] {
+        try project.selectSwiftFiles(files).files
     }
 
     func lintCode(catalogs: [StringCatalog], options: LintOptions) throws -> ([Diagnostic], Int) {
         let scanner = self.scanner
         var diagnostics: [Diagnostic] = []
-        let files = selectedSwiftFiles(options.files)
+        let files = try selectedSwiftFiles(options.files)
         let catalogIndex = CatalogKeyIndex(catalogs)
         var scanned = 0
 
@@ -585,5 +579,49 @@ public struct Linter {
             lineNumber += 1
         }
         return result
+    }
+}
+
+extension Project {
+    package struct FileSelection {
+        let files: [URL]
+        let paths: [(given: String, relative: String)]
+
+        /// Only the CLI needs a count. Stop checking a folder once a scannable file matches.
+        package func skippedPaths(in project: Project) throws -> [String] {
+            var remaining = Set(paths.map(\.relative))
+            for url in files {
+                if remaining.isEmpty { break }
+                let relative = project.relativePath(url)
+                let matches = remaining.filter { $0 == "." || $0 == relative || relative.hasPrefix($0 + "/") }
+                guard !matches.isEmpty else { continue }
+                let source = try SourceText.read(url)
+                if !SwiftScanner.isSkipped(path: relative, source: source.text) {
+                    remaining.subtract(matches)
+                }
+            }
+            return paths.filter { remaining.contains($0.relative) }.map(\.given)
+        }
+    }
+
+    package func selectSwiftFiles(_ paths: [String]?) throws -> FileSelection {
+        let scannable = swiftFiles.filter { !isTestSource($0) }
+        guard let paths, !paths.isEmpty else { return FileSelection(files: scannable, paths: []) }
+
+        var missing: [String] = []
+        let requested = try paths.map { path in
+            let url = try PathUtil.resolveInside(path, root: root)
+            if path.isEmpty || !FileManager.default.fileExists(atPath: url.path) { missing.append(path) }
+            return (given: path, relative: relativePath(url))
+        }
+        guard missing.isEmpty else {
+            throw L10nError.invalidArgument("Path(s) not found: \(missing.map { "\"\($0)\"" }.joined(separator: ", "))")
+        }
+        let wanted = Set(requested.map(\.relative))
+        let files = scannable.filter { url in
+            let file = relativePath(url)
+            return wanted.contains(".") || wanted.contains(file) || wanted.contains { file.hasPrefix($0 + "/") }
+        }
+        return FileSelection(files: files, paths: requested)
     }
 }

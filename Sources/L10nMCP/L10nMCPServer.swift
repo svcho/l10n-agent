@@ -290,7 +290,6 @@ public struct L10nMCPServer: Sendable {
             case "l10n_lint":
                 let input = try decode(LintInput.self, arguments)
                 let scope = input.scope ?? "all"
-                for path in input.paths ?? [] { _ = try PathUtil.resolveInside(path, root: root) }
                 let report = try Linter(project: project).run(
                     LintOptions(
                         rules: input.rules.map(Set.init),
@@ -303,7 +302,6 @@ public struct L10nMCPServer: Sendable {
                 return success(try StatusCommand.run(project: project))
             case "l10n_plan_fixes":
                 let input = try decode(PlanInput.self, arguments)
-                for path in input.paths ?? [] { _ = try PathUtil.resolveInside(path, root: root) }
                 var plan = try Fixer(project: project).plan(rules: input.rules.map(Set.init), files: input.paths, findingIDs: input.findingIDs.map(Set.init))
                 if input.llmKeys == true, !plan.items.isEmpty {
                     plan = try await LLMKeyNamer(project: project, model: try await ChatModelFactory.make(project.config.translator)).improve(plan)

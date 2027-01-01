@@ -334,4 +334,53 @@ struct MCPServerTests {
         let (valid, validError) = try await client.callTool(name: "l10n_translate", arguments: ["locales": ["de"], "dry_run": true])
         #expect(validError == false, "\(text(valid))")
     }
+
+    /// `l10n_lint` and `l10n_plan_fixes` refuse nonexistent paths and unknown finding
+    /// IDs, naming each one, even next to valid ones. Paths that exist but select no
+    /// scannable Swift file are allowed.
+    @Test func lintAndPlanRefuseNonexistentPathsAndUnknownFindingIDs() async throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await connect(root: root)
+
+        // l10n_lint refuses a nonexistent path, naming it.
+        let (lintContent, lintError) = try await client.callTool(name: "l10n_lint", arguments: ["paths": .array([.string("App/Missing.swift")])])
+        #expect(lintError == true)
+        #expect(text(lintContent).contains("Path(s) not found"), "\(text(lintContent))")
+        #expect(text(lintContent).contains("App/Missing.swift"), "\(text(lintContent))")
+
+        // l10n_lint refuses a nonexistent path next to a valid one.
+        let (mixedContent, mixedError) = try await client.callTool(name: "l10n_lint", arguments: ["paths": .array([.string("App/SettingsView.swift"), .string("Nope.swift")])])
+        #expect(mixedError == true)
+        #expect(text(mixedContent).contains("Nope.swift"), "\(text(mixedContent))")
+
+        // l10n_lint allows a path that exists but selects no scannable Swift file.
+        let (skippedContent, skippedError) = try await client.callTool(name: "l10n_lint", arguments: ["paths": .array([.string("App/Localizable.xcstrings")])])
+        #expect(skippedError == false, "\(text(skippedContent))")
+
+        // l10n_plan_fixes refuses a nonexistent path.
+        let (planContent, planError) = try await client.callTool(name: "l10n_plan_fixes", arguments: ["paths": .array([.string("App/Missing.swift")])])
+        #expect(planError == true)
+        #expect(text(planContent).contains("Path(s) not found"), "\(text(planContent))")
+        #expect(text(planContent).contains("App/Missing.swift"), "\(text(planContent))")
+
+        // l10n_plan_fixes refuses an unknown finding ID, naming it.
+        let (idContent, idError) = try await client.callTool(name: "l10n_plan_fixes", arguments: ["finding_ids": .array([.string("L10N001-deadbeef")])])
+        #expect(idError == true)
+        #expect(text(idContent).contains("Unknown finding ID(s)"), "\(text(idContent))")
+        #expect(text(idContent).contains("L10N001-deadbeef"), "\(text(idContent))")
+
+        // l10n_plan_fixes refuses an unknown finding ID next to a valid one.
+        let (lintReport, _) = try await client.callTool(name: "l10n_lint", arguments: ["scope": "code"])
+        let report = try JSONDecoder().decode(LintReport.self, from: Data(text(lintReport).utf8))
+        let validID = report.diagnostics[0].id
+        let (mixedIDContent, mixedIDError) = try await client.callTool(
+            name: "l10n_plan_fixes", arguments: ["finding_ids": .array([.string(validID), .string("L10N001-aaaaaaaa")])])
+        #expect(mixedIDError == true)
+        #expect(text(mixedIDContent).contains("L10N001-aaaaaaaa"), "\(text(mixedIDContent))")
+
+        // A valid finding ID works.
+        let (validContent, validError) = try await client.callTool(name: "l10n_plan_fixes", arguments: ["finding_ids": .array([.string(validID)])])
+        #expect(validError == false, "\(text(validContent))")
+    }
 }

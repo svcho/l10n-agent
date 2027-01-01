@@ -24,6 +24,10 @@ public struct Fixer {
         }
         let options = LintOptions(rules: Set(wantedRules), files: files, code: true, catalogs: false)
 
+        // Validate file paths before loading catalogs or scanning: a nonexistent path
+        // must stop the command before any work, naming every bad path.
+        let selection = try project.selectSwiftFiles(files)
+
         var catalogs: [URL: StringCatalog] = [:]
         for url in project.catalogURLs {
             catalogs[url] = try StringCatalog.load(url)
@@ -42,12 +46,16 @@ public struct Fixer {
         var plannedKeys: [String: [ByteKey: String]] = [:]  // catalog → key → sourceValue
         var plannedGroups: [PlannedGroup: String] = [:]  // same catalog, scope, role and text → key
         var fileHashes: [String: String] = [:]
+        var unmatched = findingIDs ?? []
 
-        for url in linter.selectedSwiftFiles(files) {
+        for url in selection.files {
             let source = try SourceText.read(url)
             let relative = project.relativePath(url)
             var scan = fixableFindings(source: source.text, relative: relative, fileURL: url, linter: linter, options: options, catalogs: catalogIndex)
-            if let findingIDs { scan.findings.removeAll { !findingIDs.contains($0.1.id) } }
+            if let findingIDs {
+                scan.findings.removeAll { !findingIDs.contains($0.1.id) }
+                for (_, diagnostic) in scan.findings { unmatched.remove(diagnostic.id) }
+            }
             guard !scan.findings.isEmpty else { continue }
             fileHashes[relative] = Hashing.sha256(source.text)
 
@@ -196,6 +204,17 @@ public struct Fixer {
                 item.replacement = Self.replacement(for: item, usesSymbols: project.usesSymbols(for: url), table: catalog.tableName, moduleBundle: isInSwiftPackage(url))
                 items.append(item)
             }
+        }
+
+        // A lint selection can include findings this command cannot fix. Only
+        // run the broader checks when the planning scan left IDs unresolved.
+        if !unmatched.isEmpty {
+            let report = try linter.run(LintOptions(rules: rules, files: files))
+            unmatched.subtract(report.diagnostics.map(\.id))
+        }
+        if !unmatched.isEmpty {
+            let unknown = unmatched.sorted().map { "\"\($0)\"" }.joined(separator: ", ")
+            throw L10nError.invalidArgument("Unknown finding ID(s): \(unknown). Run `lint --format json` to list current IDs.")
         }
 
         let style = project.codeStyleSummary(files: fileHashes.keys.sorted().map { project.root.appendingPathComponent($0) })

@@ -42,6 +42,18 @@ func execute(_ body: () async throws -> Int32) async throws {
     }
 }
 
+private func reportSkippedPaths(_ files: [String], project: Project, text: Bool) throws {
+    guard !files.isEmpty else { return }
+    let skipped = try project.selectSwiftFiles(files).skippedPaths(in: project)
+    guard !skipped.isEmpty else { return }
+    let message = "\(skipped.count) path(s) skipped (no scannable Swift files)."
+    if text {
+        print(message)
+    } else {
+        FileHandle.standardError.write(Data("\(message)\n".utf8))
+    }
+}
+
 @main
 struct L10nAgent: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -108,6 +120,7 @@ struct Lint: AsyncParsableCommand {
                 catalogs: !codeOnly
             )
             let linter = Linter(project: project)
+            try reportSkippedPaths(files, project: project, text: format == .text)
             let report = try known.map { try linter.run(options, baseline: $0) } ?? linter.run(options)
             let output = Reporter.render(report, format: format, root: project.root)
             if !output.isEmpty { print(output) }
@@ -139,6 +152,9 @@ struct Fix: AsyncParsableCommand {
             let fixer = Fixer(project: project)
             var fixPlan: FixPlan
             if let planPath = plan {
+                guard files.isEmpty, ids.isEmpty else {
+                    throw L10nError.invalidArgument("--plan cannot be combined with --files or --ids: \((files + ids).joined(separator: ", "))")
+                }
                 let data = try Data(contentsOf: URL(fileURLWithPath: planPath))
                 fixPlan = try JSONDecoder().decode(FixPlan.self, from: data)
                 if !apply {
@@ -146,6 +162,7 @@ struct Fix: AsyncParsableCommand {
                     fixPlan = try fixer.refresh(fixPlan)
                 }
             } else {
+                try reportSkippedPaths(files, project: project, text: format == .text)
                 fixPlan = try fixer.plan(rules: rules.isEmpty ? nil : Rules.names(in: rules), files: files.isEmpty ? nil : files, findingIDs: ids.isEmpty ? nil : Set(ids))
                 if llmKeys, !fixPlan.items.isEmpty {
                     let model = try await ChatModelFactory.make(project.config.translator)

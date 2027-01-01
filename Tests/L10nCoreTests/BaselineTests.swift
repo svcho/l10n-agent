@@ -254,7 +254,7 @@ struct BaselineTests {
         let (root, url) = try Self.makeProject()
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try Self.write(root, url)
-        for options in [LintOptions(rules: ["L10N002"]), LintOptions(files: ["App/Other"]), LintOptions(code: false), LintOptions(catalogs: false)] {
+        for options in [LintOptions(rules: ["L10N002"]), LintOptions(files: ["App/Localizable.xcstrings"]), LintOptions(code: false), LintOptions(catalogs: false)] {
             let report = try Self.lint(root, url, options)
             #expect(report.diagnostics.isEmpty)
             #expect(report.summary.outdatedBaseline == nil)
